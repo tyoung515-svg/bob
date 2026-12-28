@@ -259,7 +259,8 @@ def test_turn_error_surfaces_friendly_reply(tmp_path):
         return update
 
     update = _run(main())
-    assert any("BoB turn failed" in r["text"] for r in update.message.replies)
+    assert any("Check the conversation in the app" in r["text"] for r in update.message.replies)
+    assert all("restarting" not in r["text"] for r in update.message.replies)
 
 
 # ── /stop ─────────────────────────────────────────────────────────────────

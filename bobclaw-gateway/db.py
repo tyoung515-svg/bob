@@ -168,13 +168,15 @@ async def validate_and_rotate_refresh_token(old_token: str) -> Optional[str]:
     return new_token
 
 
-async def invalidate_refresh_token(token: str) -> None:
-    """Remove a refresh token from the store (logout)."""
+async def invalidate_refresh_token(token: str) -> Optional[str]:
+    """Remove a refresh token and identify the account signing out."""
     async with _sqlite_connection() as db:
-        await db.execute(
-            "DELETE FROM refresh_tokens WHERE token = ?", (token,)
-        )
+        async with db.execute(
+            "DELETE FROM refresh_tokens WHERE token = ? RETURNING user_id", (token,)
+        ) as cursor:
+            row = await cursor.fetchone()
         await db.commit()
+        return row[0] if row else None
 
 
 # ── TOTP replay protection ───────────────────────────────────────────

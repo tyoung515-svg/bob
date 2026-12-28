@@ -48,6 +48,8 @@ def capabilities():
             owner_session_required=False, owner_context_required=True, credential_retry='never',
             request_key_required=not name.endswith('binding'), receipt_socket_version=1,
             native_sensitive_required=True)
+    from routers.agent_models import capabilities as model_capabilities
+    result.update(model_capabilities())
     return result
 
 

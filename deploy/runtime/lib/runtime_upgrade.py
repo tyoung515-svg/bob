@@ -89,6 +89,80 @@ def durable(path):
             os.fsync(stream.fileno())
 
 
+def linked_server_controls(folder=Path('/etc/bob/linked-servers')):
+    """Owner links as stored, with their group IDs, for manual disaster recovery.
+
+    They live outside every replaceable payload root, so an update never touches
+    them. This copy is taken as plain text and never validated: a damaged link
+    file must not stop an update, and the update process loads no core module.
+    """
+    links = {}
+    if folder.is_dir():
+        for path in sorted(folder.glob('*.json')):
+            info = path.lstat()
+            if path.is_symlink() or not path.is_file() or info.st_size > 4 * 1024 * 1024:
+                continue
+            links[path.name] = dict(text=path.read_text(encoding='utf-8', errors='replace'),
+                                    gid=info.st_gid)
+    return links
+
+
+def backup_channels(folder, controls=Path('/etc/bob/channels'), state=Path('/var/lib/bob-channels')):
+    """Opaque copy of phone-channel settings and private state; no schema interpretation.
+
+    An update never changes the live files, so a copy that fails is recorded and
+    skipped. It must not stop the update: the service may be writing its database
+    while the first copy is taken."""
+    record = {}
+    for source, leaf in ((controls, 'channel-controls'), (state, 'channel-state')):
+        saved = folder / leaf
+        try:
+            remove(saved)
+            if source.exists():
+                copy(source, saved)
+                durable(saved)
+            record[leaf] = 'copied' if source.exists() else 'absent'
+        except OSError as exc:
+            record[leaf] = 'skipped: ' + type(exc).__name__
+            try:
+                remove(saved)
+            except OSError:
+                pass
+    write(folder / 'channel-backup.json', canonical(record))
+    return record
+
+
+def helper_source(name, payload):
+    """Where a helper module of this engine is read from when a journal is made.
+
+    bob-runtime runs the engine from the installed library, where its helpers
+    lie beside it. The desktop instead loads the engine out of the verified
+    archive and extracts only this file and upgrade_payload, so nothing else is
+    beside it and the installed library is still the old release's. The helper
+    is then taken from the same archive's unpacked, manifest-checked payload.
+    """
+    beside = Path(__file__).with_name(name)
+    return beside if beside.is_file() else payload / 'usr/local/lib/bob_runtime' / name
+
+
+def runner_helper(folder, name):
+    """A helper module, loaded from the journal's own runner copy.
+
+    That copy exists however the engine was started: by bob-runtime, by the
+    desktop's launcher or by the retained recovery runner. The module search
+    path cannot be relied on, since before the swap it names the old release's
+    library. A journal without the copy falls back to an ordinary import.
+    """
+    import importlib.util
+    path = folder / 'runner' / (name + '.py')
+    if not path.is_file():
+        return importlib.import_module(name)
+    spec = importlib.util.spec_from_file_location('bob_upgrade_runner_' + name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def version_at(root):
     path = root / VERSION
     return json.loads(path.read_bytes()) if path.exists() else dict(
@@ -219,6 +293,8 @@ class Upgrade:
             runner = folder / 'runner'
             runner.mkdir()
             shutil.copy2(__file__, runner / 'runtime_upgrade.py')
+            shutil.copy2(helper_source('agent_model_backup.py', folder / 'payload'),
+                         runner / 'agent_model_backup.py')
             import upgrade_payload
             shutil.copy2(upgrade_payload.__file__, runner / 'upgrade_payload.py')
             durable(folder)
@@ -488,6 +564,8 @@ class LinuxOperations:
                                  'bob-runtime-upgrade.service'})
 
     def backup_controls(self, folder):
+        write(folder / 'linked-server-controls.json', canonical(linked_server_controls()))
+        backup_channels(folder)
         embedder = {}
         for name in ('/etc/bob/embedder.env', '/etc/systemd/system/bob-embedder.service.d/selection.conf'):
             path = Path(name)
@@ -501,6 +579,7 @@ class LinuxOperations:
             copy(path, folder / 'worker-controls')
         from lane import lanes
         from worker import load_identity
+        runner_helper(folder, 'agent_model_backup').backup(folder, lanes())
         controls = {}
         for name, _ in lanes():
             key = load_identity(name)['lane_id']
@@ -564,6 +643,9 @@ class LinuxOperations:
             output.flush()
             os.fsync(output.fileno())
         os.replace(temporary, folder / 'bob.dump')
+        # dump is repeated after all writers stop; replace the earlier live
+        # channel snapshot with the quiesced SQLite files and journal sidecars.
+        backup_channels(folder)
         sync_dir(folder)
 
     def restore_db(self, folder):
@@ -670,7 +752,7 @@ class LinuxOperations:
             if unit not in state['start_new']:
                 state['start_new'].append(unit)
                 persist()
-            if (unit.startswith('bob-egress-proxy@')
+            if (unit.startswith(('bob-egress-proxy@', 'bob-phone@'))
                     or unit.startswith('bob-claude-turn@') and unit.endswith('.socket')):
                 enabled = subprocess.run(['systemctl', 'is-enabled', unit], capture_output=True)
                 if enabled.returncode and unit not in state['enabled']:

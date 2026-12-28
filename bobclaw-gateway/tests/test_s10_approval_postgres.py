@@ -2,8 +2,8 @@
 import uuid
 import pytest
 
-from tests.test_builder_workspace_postgres import builder, base_builder, create, allow
-from tests.test_builder_postgres import mode
+from tests.test_builder_workspace_postgres import create, allow
+from tests.test_builder_postgres import builder, mode
 from tests.test_durable_runs_v2 import pg
 from core.builder.service import Builder
 import asyncio
@@ -66,4 +66,7 @@ async def test_compound_program_allowances_are_durable_and_read_only_commands_ar
         result=await Builder(h.pg).tool(h.auth,h.conversation,'shell_run',{'command':command})
         record=await Builder(h.pg).command(h.auth,'builder.approval.get',{'approval_id':result['approval_id']})
         assert record['state']=='allowed' and record['execution_state']=='completed'
-    assert await h.pg.fetchval('SELECT count(*) FROM builder_allowances WHERE conversation_id=$1',uuid.UUID(h.conversation))==2
+    # Two commands, and the note that a missing saved version was already accepted. The note allows nothing by itself.
+    from core.builder.service import NO_VERSION_ALLOWANCE
+    kept=[tuple(r) for r in await h.pg.fetch('SELECT * FROM builder_allowances WHERE conversation_id=$1',uuid.UUID(h.conversation))]
+    assert len(kept)==3 and sum(NO_VERSION_ALLOWANCE in r for r in kept)==1

@@ -18,6 +18,17 @@ def workspace_path(path, *, empty=False):
         return False
 
 
+def file_path(path):
+    from .files import file_parts
+    from core.execution.models import ExecutionError
+    from core.portal_resources import ResourceError
+    try:
+        file_parts(path)
+        return True
+    except (ResourceError, ExecutionError):
+        return False
+
+
 def command_segments(command):
     """Deliberately incomplete shell grammar. None means exact approval only.
 
@@ -153,7 +164,7 @@ def safe_command(command):
 def allowance_keys(kind, detail):
     from core.execution.models import digest
     context = [detail.get('workspace', ''), detail.get('cwd', ''), bool(detail.get('network'))]
-    if kind in {'write', 'edit'} and workspace_path(detail.get('path')):
+    if kind in {'write', 'edit'} and file_path(detail.get('path')):
         if detail.get('operation') in {'fs_write','fs_edit'}:
             return [task_allowance(detail.get('workspace',''))]
         # Delete/restore never inherit a task write grant.
@@ -175,7 +186,7 @@ def allowance_key(kind, detail):
 def session_allowed(kind, detail, allowances):
     if detail.get('operation') in {'fs_delete','checkpoint_restore'}:
         return False
-    if kind in {'write', 'edit'} and detail.get('operation') != 'checkpoint_restore' and not workspace_path(detail.get('path')):
+    if kind in {'write', 'edit'} and detail.get('operation') != 'checkpoint_restore' and not file_path(detail.get('path')):
         return False
     if (kind == 'command' and not detail.get('network') and not detail.get('exact_only_reason')
             and task_check(detail.get('command')) and workspace_path(detail.get('cwd',''),empty=True)
@@ -203,7 +214,7 @@ def task_check(command):
     return len(words)==3 and words[:2]==['node','--check'] and workspace_path(words[2])
 
 
-def decide(mode, kind, detail, session_allowances=()):
+def decide(mode, kind, detail, session_allowances=(), *, active_workflow=False):
     now = time.time()
     if isinstance(mode, dict):
         mode = 'auto' if mode['mode'] == 'yolo' and (mode.get('expires_at') or 0) <= now else mode['mode']
@@ -215,6 +226,11 @@ def decide(mode, kind, detail, session_allowances=()):
         return 'run' if mode == 'yolo' else 'ask'
     if mode == 'yolo' or session_allowed(kind, detail, session_allowances):
         return 'run'
+    # The owner started this workflow run in auto. A command with no network runs
+    # in the worker, which Landlock holds to the run's own workspace, without a card.
+    if (active_workflow and mode == 'auto' and kind == 'command'
+            and not detail.get('network') and not detail.get('exact_only_reason')):
+        return 'run'
     if kind == 'command' and not detail.get('network') and not detail.get('exact_only_reason') and read_only_command(detail.get('command')):
         return 'run'
     if mode == 'auto' and (kind in {'write', 'edit'} or
@@ -223,7 +239,7 @@ def decide(mode, kind, detail, session_allowances=()):
     return 'ask'
 
 
-def command_scope_reason(root, detail):
+def command_scope_reason(root, detail, *, workflow_auto=False):
     """Do not inherit broad command approval through a symlink operand or cwd.
 
     This is conservative admission, not the execution boundary. The existing
@@ -231,17 +247,26 @@ def command_scope_reason(root, detail):
     """
     import stat
     from pathlib import Path
-    segments = command_segments(detail.get('command'))
-    if not segments or not all(program(words) for words, _ in segments):
-        return 'Shell syntax or paths cannot be safely scoped; only this exact command is covered.'
-    lexer = shlex.shlex(detail['command'], posix=True, punctuation_chars=';&|<>')
-    lexer.whitespace = ' \t'
-    lexer.commenters = ''
     cwd = detail.get('cwd', '')
     if not workspace_path(cwd, empty=True):
         return 'Working directory is outside the workspace scope.'
-    operands = [cwd] + [str(Path(cwd) / token.split('=', 1)[-1]) for token in lexer
-                        if token and token[0] not in ';&|<>\n' and token != '/dev/null']
+    command = detail.get('command')
+    if workflow_auto:
+        # Admission for an owner-started auto run checks where the command starts.
+        # What it may touch from there is the worker's Landlock, not this text scan:
+        # the scan cannot read a script (a here-document, a pipeline, a substitution)
+        # and refused every real check the owner's first run made.
+        paths = []
+    else:
+        segments = command_segments(command)
+        if not segments or not all(program(words) for words, _ in segments):
+            return 'Shell syntax or paths cannot be safely scoped; only this exact command is covered.'
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=';&|<>')
+        lexer.whitespace = ' \t'
+        lexer.commenters = ''
+        paths = [token.split('=', 1)[-1] for token in lexer
+                 if token and token[0] not in ';&|<>\n' and token != '/dev/null']
+    operands = [cwd] + [str(Path(cwd) / path) for path in paths]
     for operand in operands:
         target = Path(root)
         for part in Path(operand).parts:

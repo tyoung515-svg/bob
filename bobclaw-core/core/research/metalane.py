@@ -7,7 +7,7 @@ executable primitive is the JSONL ledger (I-LEDGER); everything else is wiring o
 ``core/council`` + Send + ``core/verify``. Step 0 measures schema RECALL (fail-fast < 0.70) and
 the corpus-anchorable fraction (the < 0.40 go/no-go). Shares the V1 claim-identity discipline.
 
-BLOCKED (needs Travis, §6): adopt the corpus-anchor constraint; ratify the closed predicate set;
+BLOCKED (needs the owner, §6): adopt the corpus-anchor constraint; ratify the closed predicate set;
 the pilot task; the per-generation budget cap; the termination path. The mechanism is built on the
 PROPOSED predicate set; the pilot RUN + the go/no-go verdict await those ratifications.
 """
@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Optional
 
-# PROPOSED closed predicate set (SPEC §2 candidate — ratification is a Travis decision, §6).
+# PROPOSED closed predicate set (SPEC §2 candidate — ratification is an owner decision, §6).
 CLOSED_PREDICATES = frozenset({
     "implements", "depends_on", "violates", "entails", "refutes", "subsumes",
     "conflicts_with", "satisfies",

@@ -47,30 +47,30 @@ async function unmount(){await flush(()=>root.unmount());root=null;}
     assert.equal(document.querySelector('.portal').classList.contains('simple'),experience==='simple');
     assert.ok(!document.getElementById('activity-panel').contains(entry()),'composer picker is outside hidden routing');
     assert.match(selected(),/Default.*deepseek-v4-flash/);
-    assert.match(document.querySelector('.conversation-header').textContent,/deepseek-v4-flash.*default/);
+    assert.match(document.querySelector('.model-menu > summary').textContent,/deepseek-v4-flash.*default/);
     assert.equal(entry().options.length,4);
     const down=[...entry().options].find(o=>o.value==='down');assert.ok(down.disabled);assert.match(down.textContent,/Key expired/);
     const gpt=[...entry().options].find(o=>o.textContent.includes('GPT from the account'));assert.ok(gpt);
-    await choose(gpt.value);assert.match(selected(),/GPT from the account/);assert.match(document.querySelector('.conversation-header').textContent,/visible-gpt/);
+    await choose(gpt.value);assert.match(selected(),/GPT from the account/);assert.match(document.querySelector('.model-menu > summary').textContent,/visible-gpt/);
     assert.equal(document.getElementById('portal-model').value,gpt.value,'Pro control shares pin state');
     assert.equal(document.getElementById('portal-chat-model-choice').value,'visible-gpt','one click pins provider default');
     assert.equal(document.getElementById('portal-model-choice').value,'visible-gpt');
     await open('Second');await open('First');assert.equal(entry().value,gpt.value,'unsent choice survives leaving and reopening');
     const box=document.getElementById('composer');await flush(()=>{Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype,'value').set.call(box,'Hello');box.dispatchEvent(new Event('input',{bubbles:true}));});
-    await flush(()=>button('Send to Bob').click());
+    await flush(()=>button('Send').click());
     const sends=calls.filter(c=>c.cmd==='portal_send');assert.equal(sends.length,1);assert.equal(sends[0].args.model,'visible-gpt');assert.equal(sends[0].args.backend,'openai_codex');
     assert.ok(entry().disabled);assert.ok(document.getElementById('portal-model').disabled);
     await flush(()=>{for(const fn of listeners)fn({payload:JSON.stringify({event:'stopped',data:{request_id:'r1',code:'stopped'}})});});
     assert.ok(!entry().disabled);await unmount();await mount(experience);assert.equal(entry().value,gpt.value,'server pins restore after remount');
     await choose('');assert.match(selected(),/Default.*visible-gpt/,'Default names the effective server pin');await unmount();
-    known=false;pins={};await mount(experience,false);assert.ok(entry().disabled);assert.match(document.querySelector('.composer-actions').textContent,/Open or start a session/);assert.match(selected(),/server.project default/);await unmount();
+    known=false;pins={};await mount(experience,false);assert.ok(entry().disabled);assert.match(document.querySelector('.composer-actions').textContent,/Open or start a chat/);assert.match(selected(),/Default model/);await unmount();
     empty=true;await mount(experience,false);assert.match(selected(),/No model set up/);assert.ok(button('Add a provider'));await unmount();
   }
   // Project overrides are read through the existing project catalog, never guessed.
   empty=false;known=true;pins={};sessions[0].project_id='project';projectBackend='openai_codex';
   catalog.backends.push({id:'openai_codex',model:'visible-gpt',available:true});
   await mount('simple');assert.match(selected(),/Default.*visible-gpt/);await unmount();
-  projectReadFails=true;await mount('simple');assert.match(selected(),/server.project default/,'unread project settings cannot be replaced by a guessed lane default');await unmount();
+  projectReadFails=true;await mount('simple');assert.match(selected(),/Default model/,'unread project settings cannot be replaced by a guessed lane default');await unmount();
   delete sessions[0].project_id;projectReadFails=false;projectBackend=null;catalog.backends.pop();
   const css=fs.readFileSync(path.join(__dirname,'../src/portal/portal.css'),'utf8');
   assert.match(css,/simple details.pin-bar[^}]*display: none/);assert.ok(!entry());

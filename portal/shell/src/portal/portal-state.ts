@@ -29,6 +29,7 @@ export type PendingState = { conversation_id: string; text: string; request_id: 
 export type TerminalKind = 'complete' | 'stopped' | 'error' | 'transport';
 
 export type TerminalNote = {
+  failure?: {action:string;text:string;partial:boolean;at:number;showTime:boolean};
   stopped_reason?: string | null;
   step_extensions?: number;
   unanswered_question?: boolean;
@@ -67,6 +68,7 @@ export type TurnEvent =
       type: 'terminal';
       request_id: string;
       kind: 'complete' | 'stopped' | 'error';
+      failure?: TerminalNote['failure'];
       message_id?: string | null;
       code: string | null;
       detail: string | null;
@@ -84,7 +86,7 @@ export type TurnEvent =
   | { type: 'note'; line: string }
   | { type: 'reset' };
 
-export const STOPPED_BY_USER_LINE = 'stopped by you — partial output kept';
+export const STOPPED_BY_USER_LINE = 'You stopped this.';
 export const STOPPED_REMOTE_LINE =
   'the turn ended without a complete frame — partial output may be kept; outcome unknown, inspect history';
 export const TRANSPORT_LINE = 'stream ended unexpectedly — outcome unknown, inspect history';
@@ -92,8 +94,8 @@ export const SEND_TRANSPORT_LINE = 'the send did not return — outcome unknown,
 export const COMPLETE_LINE = 'answered — the server reported complete; history re-read from the server';
 export const COMPLETE_UNREAD_LINE = 'answered — the server reported complete, but the history readback failed';
 
-export function errorLine(code: string | null): string {
-  return `stream ended with an error (${code ?? 'no code reported'}) — nothing was resent; inspect history for the server record`;
+export function errorLine(_code: string | null): string {
+  return `The reply ended with an error. Nothing was resent. Check the conversation history for the saved reply.`;
 }
 
 export const INITIAL_TURN: TurnState = { stream: null, pending: null, terminal: null };
@@ -191,6 +193,7 @@ export function turnReducer(state: TurnState, event: TurnEvent): TurnState {
         stream: null,
         pending: null,
         terminal: { ...noteFrom(event.kind, conversation_id, request_id, event.code, event.detail, stream.content, line), message_id: event.message_id,
+          ...(event.failure ? { failure:event.failure } : {}),
           stopped_reason: event.stopped_reason, step_extensions: event.step_extensions,
           ...(event.unanswered_question ? { unanswered_question: true } : {}) },
       };

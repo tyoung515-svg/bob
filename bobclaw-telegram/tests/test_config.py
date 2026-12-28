@@ -47,7 +47,7 @@ def test_empty_allowlist_fails_closed(tmp_path):
 
 def test_non_numeric_allowlist_entry_fails_closed(tmp_path):
     # usernames / garbage are never accepted — the whole config is rejected
-    for raw in ("@travis", "111,@travis", "abc", "111;222"):
+    for raw in ("@sam", "111,@sam", "abc", "111;222"):
         with pytest.raises(ConfigError, match="not a numeric user id"):
             load_config(
                 environ={"TELEGRAM_BOT_TOKEN": "123:abc", "TELEGRAM_ALLOWED_USERS": raw},

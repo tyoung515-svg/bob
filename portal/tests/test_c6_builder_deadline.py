@@ -49,8 +49,9 @@ def test_absolute_approval_expiry_still_ends_wait(module,monkeypatch):
     events,sent,_=drive(module,monkeypatch,iter([
         (2,{'type':'builder_wait','waiting':True,'expires_at':1005}),
         (4,{'type':'builder_wait','waiting':True,'expires_at':1600})]))
-    assert events[-1]==('stopped',{'request_id':'r','code':'approval_expired'})
-    assert not sent
+    assert events[-1]==('stopped',{'request_id':'r','code':'approval_expired','conversation_id':'c'})
+    # An expired approval also tells the service to stop the turn it was holding.
+    assert sent==[{'type':'stop_generation','conversation_id':'c'}]
 
 
 def test_active_budget_after_approval_stops_server_generation(module,monkeypatch):
@@ -68,4 +69,4 @@ def test_disconnect_is_reported_without_replaying_mutations(module,monkeypatch):
     job.ws=SimpleNamespace(recv=lambda:('close',b'',1006))
     job.deadline=module.time.monotonic()+120
     job._read_loop()
-    assert events==[('stopped',{'request_id':'r','code':'connection_closed'})]
+    assert events==[('stopped',{'request_id':'r','code':'connection_closed','conversation_id':'c'})]

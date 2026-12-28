@@ -15,6 +15,7 @@ import pyotp
 from config import config
 from db import _sqlite_connection
 from core.execution.api import lane_id
+from core.execution.limits import value as limit_value
 from core.execution.models import ExecutionError, only, text, decode_integers
 from core.execution.owner import (AUDIENCE, OWNER_OPERATIONS, SESSION_OPERATIONS,
                                   WORK_APPROVAL_OPERATIONS, owner_mapping, unavailable_reason, session_operations)
@@ -22,6 +23,9 @@ from core.execution.owner import (AUDIENCE, OWNER_OPERATIONS, SESSION_OPERATIONS
 router = web.RouteTableDef()
 clock = time.time
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS channel_decisions(id TEXT PRIMARY KEY,principal TEXT NOT NULL,
+ account_id_stated TEXT NOT NULL,account_verified_by_gateway INTEGER NOT NULL DEFAULT 0,
+ operation TEXT NOT NULL,resource TEXT NOT NULL,created_at REAL NOT NULL,outcome TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS owner_epochs(lane TEXT,owner TEXT,epoch INTEGER NOT NULL DEFAULT 1,
  PRIMARY KEY(lane,owner));
 CREATE TABLE IF NOT EXISTS owner_challenges(id TEXT PRIMARY KEY,lane TEXT,owner TEXT,epoch INTEGER,
@@ -72,9 +76,49 @@ def metadata(row):
             "credential_epoch": row["epoch"]}
 
 
+async def channel_authority(request, operation):
+    """One request, one operation, no owner bearer leaves the gateway.
+
+    Core validates the same durable session row as the app. The random hash has
+    no corresponding issued token. proxy deletes the row in its finally block.
+    """
+    from channel_auth import check, OWNER_OPERATIONS, principal, account
+    if operation not in OWNER_OPERATIONS or check(request, operation, write=True) is not None:
+        raise ExecutionError('channel_not_allowed', 403)
+    claims = request['user']
+    if not owner_mapping(claims.get('sub')):
+        raise ExecutionError('channel_not_allowed', 403)
+    from core.execution.owner import current_epoch
+    epoch = await current_epoch(lane_id(), claims['sub'])
+    identifier = secrets.token_hex(32)
+    link = secrets.token_hex(16)
+    async with _sqlite_connection() as db:
+        await db.execute("INSERT INTO owner_sessions(token_hash,lane,owner,epoch,portal_id,link_nonce,expires_at,revoked,allowed_operations) VALUES (?,?,?,?,?,?,?,0,?)",
+            (identifier,lane_id(),claims['sub'],epoch,claims['jti'],link,clock()+900,json.dumps([operation])))
+        await db.commit()
+    request['_channel_session'] = identifier
+    return {'sub':claims['sub'],'token_type':'human','session_kind':'owner_stepup',
+        'audience':AUDIENCE,'jti':identifier,'credential_epoch':epoch,
+        'portal_credential_id':claims['jti'],'broker_link_nonce':link,
+        'allowed_operations':[operation],'scope':{},
+        'channel_principal':principal(claims),'channel_account_stated':account(request),
+        'channel_kind':claims['channel_kind'],'channel_generation':claims['channel_generation'],
+        'channel_approvals':claims['approvals']}
+
+
+async def release_channel_authority(request):
+    identifier = request.pop('_channel_session', None)
+    if identifier:
+        async with _sqlite_connection() as db:
+            await db.execute('DELETE FROM owner_sessions WHERE token_hash=?', (identifier,))
+            await db.commit()
+
+
 async def authenticate(request, operation):
     from credential_auth import require_loaded
     require_loaded()
+    if request.get("user", {}).get("token_type") == "channel":
+        return await channel_authority(request, operation)
     header = request.headers.get("Authorization", "")
     token = header[7:] if header.startswith("Bearer bos1.") else ""
     async with _sqlite_connection() as db:
@@ -261,10 +305,11 @@ async def confirm(request):
             token = "bos1." + secrets.token_urlsafe(48)
             operations = (WORK_APPROVAL_OPERATIONS | {"owner.status", "owner.lock", "owner.logout"}) if signed_in else SESSION_OPERATIONS
             allowed = json.dumps(sorted(operations))
+            expires_at = now + limit_value('owner.session_seconds')
             await db.execute("INSERT INTO owner_sessions(token_hash,lane,owner,epoch,portal_id,link_nonce,expires_at,revoked,allowed_operations) VALUES (?,?,?,?,?,?,?,0,?)",
-                             (token_hash(token), lane_id(), claims["sub"], row["epoch"], claims["jti"], link, now + 300, allowed))
+                             (token_hash(token), lane_id(), claims["sub"], row["epoch"], claims["jti"], link, expires_at, allowed))
             from security_notice import notice
-            result = {**notice(), "owner_bearer": token, "owner_session": metadata({**dict(row), "expires_at": now + 300, 'allowed_operations': allowed})}
+            result = {**notice(), "owner_bearer": token, "owner_session": metadata({**dict(row), "expires_at": expires_at, 'allowed_operations': allowed})}
         require_loaded()
         await db.commit()
     if failure:

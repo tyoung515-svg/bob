@@ -1,3 +1,4 @@
+import { portalMessage, recordText } from './portal-protocol';
 import { useEffect, useState } from 'react';
 import type { PortalClient, FlagResolve } from './portal-client';
 import type { Catalog, FlagDetail, FlagSummary, Run, RunEvent, WireInteger } from './portal-protocol';
@@ -6,7 +7,7 @@ import { compatibilityError, executionRefused, mutationDone, mutationKey, openFl
 import { useOwnerAction } from './OwnerControls';
 
 function Evidence({ label, value }: { label: string; value: unknown }) {
-  return <details><summary>{label}</summary><pre>{value == null ? 'not reported' : JSON.stringify(value, null, 2)}</pre></details>;
+  return <details><summary>{label}</summary><pre>{value == null ? 'not reported' : recordText(value)}</pre></details>;
 }
 export function FlagBadge({ run }: { run: Pick<Run, 'flags' | 'owner_flag'> }) {
   const count = openFlags(run.flags).length;
@@ -42,7 +43,7 @@ export function RunFlags({ client, catalog, run, scope, owner, onResolved }: { c
   const [pending, setPending] = useState<Omit<FlagResolve, 'request_key'> | null>(null);
   const reason = (op: string) => blocked[op] || operationReason(catalog, op);
   function fault(op: string, e: unknown) {
-    const t = toPortalError(e); setError(t.code + ': ' + t.detail);
+    const t = toPortalError(e); setError(portalMessage(t));
     if (compatibilityError(t.code, t.detail)) setBlocked(prior => ({ ...prior, [op]: 'Update Bob on the server to use ' + op + '.' }));
   }
   async function load(next?: string) {
@@ -92,9 +93,9 @@ export function RunFlags({ client, catalog, run, scope, owner, onResolved }: { c
   return <section aria-label="Run flags"><h4>Owner flags</h4>{action.dialog}<FlagBadge run={{ flags: items, owner_flag: run.owner_flag && !items.length }} />
     <button disabled={busy || !!reason('flags.list')} onClick={() => void load()}>Refresh flags</button>
     {['flags.list','flags.get', ...(owner ? ['flags.resolve'] : [])].map(op => reason(op) && <p key={op} role="status">{reason(op)}</p>)}
-    {items.map(f => <article key={f.id}><p>{f.status} · {f.cause} · {f.phase} · {f.id}</p><button disabled={busy || !!reason('flags.get')} onClick={() => void inspect(f.id)}>Inspect flag {f.id}</button></article>)}
+    {items.map(f => <article key={f.id}><p>{f.status} · {f.cause.replaceAll('_',' ')} · {f.phase} · {f.id}</p><button disabled={busy || !!reason('flags.get')} onClick={() => void inspect(f.id)}>Inspect flag {f.id}</button></article>)}
     {cursor && <button disabled={busy || !!reason('flags.list')} onClick={() => void load(cursor)}>More flags</button>}
-    {flag && <article aria-label="Flag detail"><h4>{flag.cause} · {flag.status}</h4>
+    {flag && <article aria-label="Flag detail"><h4>{flag.cause.replaceAll('_',' ')} · {flag.status}</h4>
       <p>Flag {flag.id} · run {flag.run_id} · project {flag.project_id ?? 'none'} · thread {flag.conversation_id ?? 'none'}</p>
       <p>Stopped phase {flag.phase} · step {flag.ordinal ?? 'not reported'} · created {flag.created_at} · updated {flag.updated_at}</p>
       <p>Effects: {flag.effects} · cleanup pending: {String(flag.cleanup_pending)} · source {flag.cleanup_source}</p>

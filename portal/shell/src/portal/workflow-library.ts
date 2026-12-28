@@ -3,7 +3,7 @@ import { newSketch, type Sketch, type SketchNode } from './library';
 import { workflowInteger } from './workflow-types';
 
 export const stageLabel = (kind: string) => ({agent:'Agent work',repair:'Build, review and fix',foreach:'Work on each planned item',check:'Run checks',gate:'Your review',report:'Report'}[kind] ?? kind);
-export const faceLabel = (face: string) => ({assistant:'Assistant',planner:'Planner',orchestrator:'Orchestrator',builder:'Builder',reviewer:'Reviewer',fixer:'Fixer'}[face] ?? face.replaceAll('_',' '));
+export const faceLabel = (face: string) => ({assistant:'Assistant',planner:'Planner',orchestrator:'Orchestrator',builder:'Builder',reviewer:'Reviewer',fixer:'Fixer',researcher:'Researcher'}[face] ?? face.replaceAll('_',' '));
 export const policyLabel = (policy: string) => ({any:'Any model may review',different_model:'A different model must review',different_family:'A different model family must review'}[policy] ?? policy);
 export const cloneDefinition = (d: WorkflowDefinition): WorkflowDefinition => JSON.parse(JSON.stringify(d));
 export function orderedWorkflowStages(stages: WorkflowStage[]): WorkflowStage[] {

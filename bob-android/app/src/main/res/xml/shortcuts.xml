@@ -1,0 +1,7 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="recommended_look"
+        android:icon="@mipmap/ic_launcher" android:shortcutShortLabel="@string/recommended">
+        <intent android:action="app.look.RECOMMENDED"
+            android:targetPackage="app.bob.companion" android:targetClass="app.bob.companion.MainActivity" />
+    </shortcut>
+</shortcuts>

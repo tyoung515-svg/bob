@@ -18,6 +18,8 @@ const monaco = {
   languages: { getLanguages: () => [], register() {}, setMonarchTokensProvider() {} },
   Uri: { file: (path) => path, parse: (path) => path },
   editor: {
+    defineTheme(name, theme) { assert.equal(name, "bob"); assert.match(theme.colors["editor.background"], /^#[a-f0-9]{6}$/); },
+    setTheme(name) { assert.equal(name, "bob"); },
     createModel(content) {
       const row = { content, disposed: false, getValue() { return this.content; }, getValueInRange() { return this.content; },
         dispose() { this.disposed = true; }, getAlternativeVersionId() { return 1; }, onDidChangeContent() { return disposable; } };
@@ -28,7 +30,7 @@ const monaco = {
         onDidChangeCursorPosition() { return disposable; }, getSelection() { return null; }, focus() {}, dispose() {} };
       editors.push(row); return row;
     },
-    createDiffEditor: () => ({ setModel() {}, dispose() {} }),
+    createDiffEditor: () => ({ updateOptions() {}, setModel() {}, dispose() {} }),
   },
 };
 const graph = new Proxy({}, { get: (_, key) => (...args) => { if (key === 'graphData') graphData = args[0]; return graph; } });
@@ -171,7 +173,7 @@ async function mountedContracts() {
   await click('hello.txt');
   assert.equal(editors.at(-1).options.readOnly, true, 'server Monaco model read-only');
   assert.ok(document.body.textContent.includes('Read-only server file'));
-  assert.ok(document.body.textContent.includes('No file open to include'), 'no server file attached to agent');
+  assert.ok(!document.querySelector('.attach-chip'), 'no server file attached to agent');
   await flush(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true })));
   assert.equal(calls.filter((c) => c.cmd === 'ide_write_file').length, 1, 'Ctrl+S cannot save server tab');
   assert.ok(document.querySelector('button[title="New terminal in the open PC folder"]').disabled);

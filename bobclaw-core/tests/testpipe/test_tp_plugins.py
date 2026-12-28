@@ -2,7 +2,7 @@
 
 MS5-P1 scope: the plugin INTERFACE is what's proven tonight; the dataset load is
 lazy/guarded (``evalplus`` is not a bobclaw dependency), so ``load`` raises a clear
-:class:`EvalPlusNotAvailable` here (the LIVE sweep is Travis's, deferred).
+:class:`EvalPlusNotAvailable` here (the LIVE sweep is the owner's, deferred).
 """
 from __future__ import annotations
 

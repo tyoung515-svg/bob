@@ -1,7 +1,8 @@
+import { Protected } from './look/Protected';
 import { useEffect, useRef, useState } from 'react';
 import type { PortalClient } from './portal-client';
 import type { Catalog, PasswordResult } from './portal-protocol';
-import { isRateLimited, toPortalError } from './portal-protocol';
+import { isRateLimited, portalMessage, toPortalError } from './portal-protocol';
 import { operationReason } from './durable-runs';
 import { useOwnerAction } from './OwnerControls';
 
@@ -37,7 +38,7 @@ export function PasswordChange({ client, catalog, scope }: { client: PortalClien
     void client.passwordPending().then(pending => {
       if (!active) return;
       if (pending) { remember(pending.request_key); setUncertain(true); setMessage('Outcome unknown; checking receipt. Credentials were not retried.'); if (!statusReason) void status(pending.request_key); }
-    }).catch(e => { if (active) { setUncertain(true); setMessage('Safe pending receipt unavailable (' + toPortalError(e).code + '). Reconnect before changing the password.'); } }).finally(() => { if (active) setLoading(false); });
+    }).catch(e => { if (active) { setUncertain(true); setMessage('Safe pending receipt unavailable. ' + portalMessage(e) + ' Reconnect before changing the password.'); } }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; clear(); };
   }, [client, storageId]);
   function remember(key: string) { setLookup(key); try { localStorage.setItem(storageId, key); } catch { /* retain in memory */ } }
@@ -56,7 +57,7 @@ export function PasswordChange({ client, catalog, scope }: { client: PortalClien
       if (!live.current) return;
       if (['ready', 'failed'].includes(reply.phase) && reply.result) result(reply.result);
       else setMessage('Outcome unknown. Checking receipt: ' + reply.phase + '. Credentials were not retried.');
-    } catch (e) { if (live.current) setMessage('Outcome unknown. Safe receipt unavailable (' + toPortalError(e).code + '). Check the receipt again; credentials were not retried.'); }
+    } catch (e) { if (live.current) setMessage('Outcome unknown. Safe receipt unavailable. ' + portalMessage(e) + ' Check the receipt again; credentials were not retried.'); }
   }
   async function submit() {
     if (inFlight.current || loading || uncertain || reason || lookup || changed || Date.now() < retryAt) { clear(); return; }
@@ -78,7 +79,7 @@ export function PasswordChange({ client, catalog, scope }: { client: PortalClien
       if (isRateLimited(error) || refusals.has(error.code)) {
         forget(); setUncertain(false);
         if (error.retry_after) setRetryAt(Date.now() + error.retry_after * 1000);
-        setMessage(isRateLimited(error) ? error.detail : 'Password not changed: ' + error.code + (error.retry_after ? ' · Retry-After: ' + error.retry_after + ' seconds.' : '.'));
+        setMessage(isRateLimited(error) ? error.detail : 'Password not changed. ' + portalMessage({ code: error.code }) + (error.retry_after ? ' Try again in ' + error.retry_after + ' seconds.' : ''));
       } else {
         setUncertain(true); setMessage('Outcome unknown; checking receipt. Credentials were not retried.');
         if (error.request_key && !statusReason) await status(error.request_key);
@@ -92,11 +93,11 @@ export function PasswordChange({ client, catalog, scope }: { client: PortalClien
       // Reuse Confirm it's you for a real owner read after epoch invalidation.
       await action.run('grants.list', {}, () => client.grantsList(), undefined, 'Sign in again');
       if (live.current) setSignedIn(true);
-    } catch (e) { if (live.current) setMessage('Password changed. Sign-in was not completed (' + toPortalError(e).code + ').'); }
+    } catch (e) { if (live.current) setMessage('Password changed. Sign-in was not completed. ' + portalMessage(e)); }
     finally { if (live.current) setBusy(false); }
   }
   const disabled = loading || uncertain || busy || !!reason || !!lookup || changed || now < retryAt;
-  return <section className="set-card" aria-label="Change Bob password">{action.dialog}
+  return <Protected label="Change password"><section className="set-card" aria-label="Change Bob password">{action.dialog}
     <h3>Bob sign-in: password and two-factor</h3>
     <p>Enter your current password, a new password twice, and a fresh authenticator code. They are verified once. The fields clear when submitted. Password rules are checked by the server.</p>
     {reason && <p role="status">{reason}</p>}
@@ -114,5 +115,5 @@ export function PasswordChange({ client, catalog, scope }: { client: PortalClien
     {changed && <><p>Other sessions were signed out. This session must sign in again with the new password and a fresh authenticator code.</p>
       {signedIn ? <p role="status">This owner session is signed in again.</p> : <><button type="button" disabled={busy || !!signInReason} onClick={() => void signIn()}>Sign in again</button>{signInReason && <p>{signInReason} Confirm again when using owner controls.</p>}</>}
     </>}
-  </section>;
+  </section></Protected>;
 }

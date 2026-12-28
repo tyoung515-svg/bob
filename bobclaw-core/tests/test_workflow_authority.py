@@ -28,6 +28,13 @@ def mock_redis():
 
 class MemoryStore:
     lane='lane'
+    async def wf_children(self,*args,**kwargs): return dict(items=[],next_cursor=None,total=0,counts={})
+    async def wf_child_active(self,*args): pass
+    async def wf_child_checkpoint(self,*args): pass
+    async def wf_run_spend(self,c,auth,r):
+        b=r['run']['budget']; consumed=dict(calls=b['consumed_calls'],job_attempts=b['job_attempts'],job_seconds=b['job_seconds'],active_seconds=b['active_seconds'])
+        return {k:dict(allocated=b['limit']['max_job_attempts' if k=='job_attempts' else k],spent=v,
+            reserved=0,unknown=0,available=b['limit']['max_job_attempts' if k=='job_attempts' else k]-v,returned=0) for k,v in consumed.items()}
     def __init__(self):
         self.data={}; self.receipts={}; self.events={}; self.artifacts={}; self.messages=[]
         self.starts=0; self.lock=asyncio.Lock()
@@ -66,6 +73,11 @@ class MemoryStore:
         elif auth.token_type=='agent':
             boundary = r.get('boundary') or Authority(**r['frozen']['initiator']).boundary
             if boundary!=auth.boundary: return
+        if kind=='run':
+            from core.execution.workflow_receipts import compact_stage_envelopes
+            compact_stage_envelopes(r)
+            events=self.events.get((auth.lane,auth.owner,id),[])
+            r['run']['event_seq']=events[-1]['seq'] if events else 0
         return r
 
     async def wf_definition(self,c,auth,r):
@@ -223,7 +235,8 @@ async def test_proposal_stale_catalog_evidence_workspace_or_expiry(setup):
     s,a,click=setup; p=await proposed(s,a); s.runtime.epoch=2
     with pytest.raises(ExecutionError,match='proposal_stale'): await start(s,click,p)
     assert not s.store.starts
-    s.runtime.epoch=1; s.clock=lambda:datetime(2026,11,16,12,16,tzinfo=timezone.utc)
+    from core.execution.workflows import utc
+    s.runtime.epoch=1; s.clock=lambda:utc(p['expires_at'])+timedelta(seconds=1)
     with pytest.raises(ExecutionError,match='proposal_expired'): await start(s,click,p)
 
 
@@ -508,7 +521,7 @@ async def test_golden_fixtures(setup,monkeypatch):
     fixtures['error-unavailable']={'operation':'workflows.catalog','request':{'contract_version':1},'status':storage_error.value.status,
         'result':{'error':{'code':storage_error.value.code,'detail':storage_error.value.detail}}}
     if os.environ.get('WORKFLOW_WRITE_FIXTURES')=='1':
-        dest=Path(__file__).resolve().parents[3]/'runs/golive/workflow-fixtures'
+        dest=Path(__file__).resolve().parents[2]/'portal/shell/harness/fixtures/workflow'
         dest.mkdir(parents=True,exist_ok=True)
         for name,record in fixtures.items():
             for part in ('request','result'):

@@ -41,6 +41,14 @@ async def network_set(request): return await dispatch(request,'network.set')
 @router.post('/api/builder/{operation}')
 async def command(request):
     operation=request.match_info['operation']
+    if operation in {"preview", "project.result"}:
+        from .look import is_look_owner
+        if not is_look_owner(request.get("user", {})):
+            from channel_auth import refusal
+            return refusal()
+    from channel_auth import check
+    denied=check(request,'builder.'+operation)
+    if denied is not None:return denied
     if operation not in {'mode.get','preview','approval.get','approvals.get','network_log','task.end','project.result'}:
         return web.json_response({'error':{'code':'unsupported_operation'}},status=404)
     return await dispatch(request,operation)

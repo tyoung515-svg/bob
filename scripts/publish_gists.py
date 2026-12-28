@@ -17,7 +17,7 @@ Design invariants (mirror scripts/check_hygiene.py + scripts/check_gists.py hous
     the target, so a re-run over the same target produces no filesystem change (no diff,
     unchanged mtimes). The mirror is copy-only; it NEVER deletes at the target.
   * bob-GUARD (attended-release-cut safety): the script REFUSES to write if the target
-    resolves inside `C:\\dev\\projects\\bob` unless `--i-am-travis` is passed. The guard
+    resolves inside `C:\\dev\\projects\\bob` unless `--i-am-owner` is passed. The guard
     is a pure path-containment test (no disk write, no stat of the bob tree), so it can
     be exercised against a synthetic path in-suite without ever touching the real tree.
 """
@@ -41,8 +41,8 @@ if str(_SCRIPT_DIR) not in sys.path:
 import check_gists  # noqa: E402  (sibling script; imported read-only for its parser)
 
 # ── the bob-guard tree (§1 addendum invariant: never write here in-sprint) ────
-# The public OSS clean-room. The mirror step Travis runs attended at a release cut is
-# the ONE sanctioned write into this tree, gated behind --i-am-travis.
+# The public OSS clean-room. The mirror step the owner runs attended at a release cut is
+# the ONE sanctioned write into this tree, gated behind --i-am-owner.
 BOB_TREE = Path(r"C:\dev\projects\bob")
 
 # The publishable set (GIST-SHAPES.md §9/D19): status published AND distribution public.
@@ -51,7 +51,7 @@ PUBLISH_DISTRIBUTION = "public"
 
 
 class BobGuardRefusal(RuntimeError):
-    """Raised when a publish target resolves inside the bob tree without --i-am-travis."""
+    """Raised when a publish target resolves inside the bob tree without --i-am-owner."""
 
 
 # ── path containment (pure, hermetic — no disk I/O, no writes) ────────────────
@@ -165,7 +165,7 @@ def publish_gists(
     target: Path | str,
     *,
     public_tree: bool = False,
-    i_am_travis: bool = False,
+    i_am_owner: bool = False,
     bob_tree: Path | str = BOB_TREE,
 ) -> PublishResult:
     """Mirror the published+public gists from `source` into `target`.
@@ -174,17 +174,17 @@ def publish_gists(
       landings (evidence for an eligible gist) are mirrored too; otherwise landings stay
       internal and are not copied (GIST-SHAPES §9).
     - bob-guard: refuses (BobGuardRefusal) if `target` is inside `bob_tree` unless
-      `i_am_travis`. Checked FIRST, before any directory is created — a refused run
+      `i_am_owner`. Checked FIRST, before any directory is created — a refused run
       writes nothing.
     """
     source = Path(source)
     target = Path(target)
 
     # bob-guard FIRST — a refusal must create nothing at or near the target.
-    if resolves_inside_bob(target, bob_tree) and not i_am_travis:
+    if resolves_inside_bob(target, bob_tree) and not i_am_owner:
         raise BobGuardRefusal(
             f"refusing to publish into the bob tree: target {target} resolves inside "
-            f"{Path(bob_tree)} (pass --i-am-travis for the attended release cut only)"
+            f"{Path(bob_tree)} (pass --i-am-owner for the attended release cut only)"
         )
 
     if not source.is_dir():
@@ -265,7 +265,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="the receiver is a public tree ⇒ also mirror matching landings",
     )
     parser.add_argument(
-        "--i-am-travis",
+        "--i-am-owner",
         action="store_true",
         help="bypass the bob-guard for the attended release cut into C:\\dev\\projects\\bob",
     )
@@ -277,7 +277,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             args.source,
             args.target,
             public_tree=args.public_tree,
-            i_am_travis=args.i_am_travis,
+            i_am_owner=args.i_am_owner,
         )
     except BobGuardRefusal as exc:
         print(f"REFUSED (bob-guard) {exc}")

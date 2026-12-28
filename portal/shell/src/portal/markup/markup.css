@@ -1,0 +1,81 @@
+.markup {
+  --mk-accent: var(--action);
+  --mk-border: var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  font: var(--text-14)/var(--leading) var(--body-font);
+  padding: var(--gap-16);
+  border: var(--stroke) solid var(--mk-border);
+  border-radius: var(--radius-large);
+  color-scheme: var(--scheme);
+}
+.markup * { box-sizing: border-box; }
+.markup header, .markup fieldset, .markup .mk-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--gap-7);
+}
+.markup header strong:first-child { font-size: var(--text-20); }
+.markup header button:first-of-type { margin-left: auto; }
+.markup p { margin: var(--gap-10) 0; }
+.markup [role="alert"] { color: var(--danger); font-weight: 600; }
+.markup fieldset { margin: 0 0 var(--gap-13); padding: 0; border: none; min-width: 0; }
+.markup .mk-row { width: 100%; }
+.markup button, .markup select, .markup textarea {
+  border: var(--stroke) solid var(--mk-border);
+  border-radius: var(--radius-small);
+  background: var(--field);
+  color: inherit;
+  padding: var(--gap-7) var(--gap-10);
+  font: inherit;
+}
+.markup button { cursor: pointer; min-height: 36px; }
+.markup button:disabled { opacity: .55; cursor: default; }
+.markup button:enabled:hover { border-color: var(--mk-accent); }
+.markup .mk-primary, .markup button[aria-pressed="true"]:not(.mk-color) {
+  color: var(--actionInk);
+  background: var(--mk-accent);
+  border-color: var(--mk-accent);
+}
+.markup :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.markup kbd { opacity: .75; font: var(--text-12) var(--mono); }
+.markup .mk-color { width: 28px; min-height: 28px; border-radius: var(--circle); }
+.markup .mk-color[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--paper), 0 0 0 4px var(--mk-accent); }
+.markup .mk-row label { margin: 0 var(--gap-6); }
+.markup .mk-stage {
+  position: relative;
+  margin: auto;
+  background: repeating-conic-gradient(var(--raised) 0 25%, var(--paper) 0 50%) 0 0 / 24px 24px;
+  box-shadow: 0 0 0 1px var(--mk-border);
+}
+.markup canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  touch-action: none;
+  cursor: crosshair;
+}
+.markup .mk-cursor {
+  position: absolute;
+  pointer-events: none;
+  width: 14px;
+  height: 14px;
+  transform: translate(-50%, -50%);
+  border: 2px solid var(--print);
+  border-radius: var(--circle);
+  box-shadow: 0 0 0 2px var(--paper);
+}
+.markup .mk-editor {
+  z-index: 1;
+  position: absolute;
+  width: min(18rem, 90vw);
+  padding: var(--gap-12);
+  border: var(--stroke) solid var(--mk-border);
+  border-radius: var(--radius-medium);
+  background: var(--field);
+  box-shadow: 0 4px 24px var(--shadow);
+}
+.markup .mk-editor textarea { display: block; width: 100%; resize: vertical; margin: var(--gap-6) 0; }
+.markup .mk-editor .mk-row { margin-top: var(--gap-8); }
+.markup .mk-comment { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

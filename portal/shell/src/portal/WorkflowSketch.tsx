@@ -170,7 +170,7 @@ export function WorkflowSketch({
             {from && pointer && <path d={curve(from.x + NODE_W, from.y + PORT_Y, pointer.x, pointer.y)} className="line pending" />}
             <defs>
               <marker id="sk-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
-                <path d="M0,0 L10,5 L0,10 z" fill="#8a949c" />
+                <path d="M0,0 L10,5 L0,10 z" fill="var(--outline)" />
               </marker>
             </defs>
           </svg>

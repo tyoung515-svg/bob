@@ -1,15 +1,15 @@
 import type { PortalClient, RunStartV2 } from './portal-client';
 import type { AcceptanceContract, AcceptanceCriterion, Catalog, Identity, RunBudget, WireInteger, SavedTeam, TeamDefinition, JobCoverage, JobGrantPolicy, FlagSummary } from './portal-protocol';
-import { toPortalError } from './portal-protocol';
+import { portalMessage, toPortalError } from './portal-protocol';
 
 export const BUDGET_LEVELS = [10, 50, 100, 200];
-export const UPGRADE_REASON = 'Update Bob on the server to use saved teams and execution v2. The request was not reduced or resent.';
+export const UPGRADE_REASON = 'Update Bob on the server to use saved teams. Nothing was changed or sent again.';
 export const LOOP = 'agent-loop/v1';
 export const FOUR_STEP = 'four-step-readonly/v1';
 export function operationReason(catalog: Catalog | null | undefined, op: string, version = 2): string {
   const cap = catalog?.capabilities.operations?.[op];
-  if (!cap?.contract_versions?.includes(version)) return cap?.reason || `Update Bob on the server to use ${op}.`;
-  return cap.available === false || cap.implemented === false ? cap.reason || `${op} unavailable` : '';
+  if (!cap?.contract_versions?.includes(version)) return cap?.reason ? portalMessage(cap.reason, 'This option is unavailable.') : `Update Bob on the server to use ${op}.`;
+  return cap.available === false || cap.implemented === false ? portalMessage(cap.reason, 'This option is unavailable.') : '';
 }
 export function ownerEligible(identity: Identity | null | undefined, catalog?: Catalog | null): boolean {
   return humanOwner(identity) || (identity?.token_type === 'portal' && identity.owner_controls_eligible === true && !operationReason(catalog, 'owner.begin'));
@@ -68,7 +68,7 @@ export function executionReason(catalog: Catalog | null | undefined): string {
   if (!supportsV2(catalog)) return UPGRADE_REASON;
   const caps = catalog!.capabilities.execution_v2!;
   return caps.execution_enabled === false || caps.storage_available === false
-    ? (caps.blocked_reasons?.join(', ') || 'Server execution is unavailable') : '';
+    ? (caps.blocked_reasons?.map(reason => portalMessage(reason, 'Server execution is unavailable')).join(', ') || 'Server execution is unavailable') : '';
 }
 export function compatibilityError(code: string, detail = ''): boolean {
   return ['unknown_op', 'client_upgrade_required', 'unsupported_run_contract'].includes(code) ||

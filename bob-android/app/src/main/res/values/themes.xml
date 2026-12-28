@@ -1,0 +1,9 @@
+<resources>
+    <color name="launcher">#121517</color>
+    <color name="splash">#FFFFFF</color>
+    <style name="Theme.Bob" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowSplashScreenBackground">@color/splash</item>
+        <item name="android:windowBackground">@color/splash</item>
+        <item name="android:colorAccent">#0C6C90</item>
+    </style>
+</resources>

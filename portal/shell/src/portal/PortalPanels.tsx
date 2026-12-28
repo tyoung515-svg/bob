@@ -1,6 +1,10 @@
+import { Protected } from './look/Protected';
+import { canonical } from './durable-runs';
+import { useContext } from 'react';
+import { ApprovalCard, CHANGED, Decisions, DecisionRow, description, plainDetails, UNCERTAIN } from './ApprovalCard';
 import { ReadFaultText } from './provider-restart';
 import { useCallback, useEffect, useState } from 'react';
-import { CONTRACT_GAPS, gapText, toPortalError, txt } from './portal-protocol';
+import { CONTRACT_GAPS, gapText, portalMessage, recordText, toPortalError, txt } from './portal-protocol';
 import type {
   Approval,
   Hello,
@@ -17,8 +21,8 @@ import type { PortalClient } from './portal-client';
 function Fault({ error, onRetry }: { error: PortalError; onRetry?: () => void }) {
   return (
     <div role="alert" className="portal-fault">
-      <ReadFaultText error={error} fallback={<><p><code>{error.code}</code> {error.detail}</p>
-        {error.hint && <p className="hint">{error.hint}</p>}</>} />
+      <ReadFaultText error={error} fallback={<><p>{portalMessage(error)}</p>
+        {error.hint && <p className="hint">{portalMessage(error.hint, '')}</p>}</>} />
       {onRetry && (
         <button type="button" onClick={onRetry}>
           Reload this panel
@@ -28,27 +32,9 @@ function Fault({ error, onRetry }: { error: PortalError; onRetry?: () => void })
   );
 }
 
-function detailsText(details: unknown): string {
-  try {
-    const text = typeof details === 'string' ? details : JSON.stringify(details);
-    return text.length > 400 ? `${text.slice(0, 400)}…` : text;
-  } catch {
-    return 'not renderable';
-  }
-}
-
-/** Full details for an expanded row: pretty JSON, nothing clipped. */
-function fullDetails(details: unknown): string {
-  try {
-    return typeof details === 'string' ? details : JSON.stringify(details, null, 2);
-  } catch {
-    return 'not renderable';
-  }
-}
-
 /** Something in Needs-you the owner wants an agent to fix or plan; nothing is sent until they press Send. */
 export type WorkItem = { kind: 'approval' | 'gap'; title: string; body: string; conversation_id?: string };
-export type WorkMode = 'fix' | 'plan';
+export type WorkMode = 'fix' | 'plan' | 'ask';
 
 export function WorkOnIt({ item, onWorkOn }: { item: WorkItem; onWorkOn?: (item: WorkItem, mode: WorkMode) => void }) {
   if (!onWorkOn) return null;
@@ -65,17 +51,12 @@ export function WorkOnIt({ item, onWorkOn }: { item: WorkItem; onWorkOn?: (item:
   );
 }
 
-type DecisionView = { decision: string; agent_resume: string; status: string; refreshed: boolean };
-
-// R9-3: the panel is mounted only while Approvals is the open tab, so component
-// state died on one click on Memory/Runs — the owner lost the verdict, its
-// agent_resume, the re-read status and the caveat (the exact loss R7-2 was filed
-// against). The maps now live one level up, on this app instance, and the hook
-// writes through to them so a remounted panel still shows what the server said.
+type DecisionView = { text:string; title:string; refreshed:boolean };
 export type ApprovalSessionStore = {
   decided: Record<string, DecisionView>;
   refusals: Record<string, PortalError>;
   conversations?: Record<string, string>;
+  pending?: Set<string>;
 };
 
 function useSessionMap<T>(store: Record<string, T>) {
@@ -97,67 +78,41 @@ function useSessionMap<T>(store: Record<string, T>) {
   return [state, set] as const;
 }
 
-/** One recorded verdict or typed refusal, with its caveat. Rendered the same way
- *  whether the row is still in the pending page or only in this session's list,
- *  so a verdict cannot lose its meaning by moving (R7-2). */
-function Verdict({ decision, refusal }: { decision?: DecisionView; refusal?: PortalError }) {
-  return (
-    <>
-      {refusal && (
-        <p role="alert" className="typed-refusal">
-          <ReadFaultText error={refusal} fallback={<><code>{refusal.code}</code> {refusal.detail}</>} />
-          <br />
-          <span className="hint">{refusal.hint}</span>
-        </p>
-      )}
-      {decision && (
-        <div className="decision">
-          <p>
-            decision: <strong>{decision.decision}</strong> · agent_resume: <strong>{decision.agent_resume}</strong> · row status:{' '}
-            <strong>{decision.status}</strong> {decision.refreshed ? '(re-read from the server)' : '(re-read failed)'}
-          </p>
-          <p className="caveat">
-            A recorded decision is not proof of effect. This app has no effect readback; the approval row was re-read and the resumed
-            output (if any) must be inspected in the conversation.
-          </p>
-        </div>
-      )}
-    </>
-  );
+function Verdict({decision,refusal}:{decision?:DecisionView;refusal?:PortalError}) {
+  return <>
+    {refusal && <p className="typed-refusal" role="alert"><ReadFaultText error={refusal} fallback={<>{portalMessage(refusal)} {portalMessage(refusal.hint, '')}</>}/></p>}
+    {decision && <p role="status">{decision.title} {decision.text} {!decision.refreshed && 'Could not check the latest status.'}</p>}
+  </>;
 }
 
-/** The broker still returns the server's run when its own ledger write fails; the
- *  run is real but history is not recorded, so it must never look normal. */
 function ledgerWarning(warnings?: string[]): string {
   if (!warnings || warnings.length === 0) return '';
-  return ` Not recorded in the portal ledger: ${warnings.join('; ')} — this run will be missing from recorded runs until it is read again.`;
+  return ` Not recorded in the portal ledger. This run will be missing from recorded runs until it is read again.`;
 }
 
 export function ApprovalsPanel({
   client,
-  onOpenConversation,
-  onBusy,
-  session,
-  onWorkOn,
-  conversationId,
-  conversationLabel,
+  onBusy, session, conversationId, conversationLabel, frames = {}, single,
 }: {
+  single?:Approval;
+  frames?: Record<string,{about?:unknown; details?:unknown}>;
   client: PortalClient;
   onOpenConversation: (id: string) => void;
-  onBusy?: (busy: boolean, conversationId?: string) => void;
+  onBusy?: (busy:boolean,conversationId?:string,done?:string) => void;
   session: ApprovalSessionStore;
   conversationId?: string;
   conversationLabel?: (id: string) => string;
   onWorkOn?: (item: WorkItem, mode: WorkMode) => void;
 }) {
+  const context=useContext(Decisions);
   const [items, setItems] = useState<Approval[]>([]);
-  const [excluded, setExcluded] = useState(0);
+
   const [error, setError] = useState<PortalError | null>(null);
   const [busy, setBusy] = useState(false);
   const [decided, setDecided] = useSessionMap(session.decided);
   const [refusals, setRefusals] = useSessionMap(session.refusals);
   const [notice, setNotice] = useState('');
-  const [open, setOpen] = useState<string | null>(null);
+
 
   const load = useCallback(async () => {
     setBusy(true);
@@ -165,9 +120,9 @@ export function ApprovalsPanel({
     try {
       const page = await client.approvals('pending', 50);
       session.conversations ??= {};
-      for (const row of page.items) session.conversations[row.id] = row.conversation_id;
+      for (const row of page.items) session.conversations[row.id] = row.conversation_id ?? '';
       setItems(page.items);
-      setExcluded(page.excluded ?? 0);
+
     } catch (e) {
       setError(toPortalError(e));
     } finally {
@@ -175,155 +130,79 @@ export function ApprovalsPanel({
     }
   }, [client]);
 
+  const frameKeys=Object.keys(frames).join(',');
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (!single) void load();
+  }, [load,single,frameKeys]);
 
   async function decide(approval: Approval, decision: 'approve' | 'reject') {
-    setBusy(true);
-    onBusy?.(true, approval.conversation_id);
-    setError(null);
-    setNotice('');
-    setRefusals((prior) => {
-      const next = { ...prior };
-      delete next[approval.id];
-      return next;
-    });
+    const locks=session.pending ??= new Set();
+    if(locks.has(approval.id) || session.decided[approval.id]) return;
+    locks.add(approval.id);
+    const id=approval.conversation_id ?? '';
+    setBusy(true); onBusy?.(true,id); setError(null); setNotice('');
+    setRefusals(prior=>{const next={...prior};delete next[approval.id];return next});
+    let done=false;
     try {
-      const result = await client.approvalDecide(approval.id, decision);
-      let status = result.approval?.status ?? 'unknown';
-      let refreshed = false;
-      try {
-        const reread = await client.approvalGet(approval.id);
-        status = reread.approval.status;
-        refreshed = true;
-      } catch {
-        // The decision itself was recorded; a failed re-read is reported, not hidden.
+      const {approval:fresh}=await client.approvalGet(approval.id);
+      const snapshot=(a:Approval)=>[a.id,a.conversation_id,a.status,a.action_type,a.details,a.about];
+      if(!fresh || fresh.status!=='pending' || canonical(snapshot(fresh))!==canonical(snapshot(approval))){
+        setNotice(CHANGED); context.report(CHANGED,id);
+        if (!single) setItems(rows=>rows.flatMap(row=>row.id!==approval.id?[row]:fresh?.status==='pending' && fresh.id===row.id && fresh.conversation_id===row.conversation_id?[fresh]:[]));
+        return;
       }
-      setDecided((prior) => ({
-        ...prior,
-        [approval.id]: { decision: result.decision, agent_resume: result.agent_resume, status, refreshed },
-      }));
-      // The recorded verdict is repeated in the panel's own notice: the pending
-      // page reload below drops the row from `items` (R7-2).
-      setNotice(
-        `Decision recorded for ${approval.id}: ${result.decision} · agent_resume: ${result.agent_resume} · row status: ${status}` +
-          `${refreshed ? ' (re-read from the server)' : ' (re-read failed)'}. A recorded decision is not proof of effect.`,
-      );
-      await load();
-    } catch (e) {
-      setRefusals((prior) => ({ ...prior, [approval.id]: toPortalError(e) }));
+      const result=await client.approvalDecide(approval.id,decision);
+      done=true;
+      const title=description(approval.about)?.title ?? approval.action_type.replaceAll('_',' ');
+      const text=decision==='reject' ? 'Denied.' :
+        approval.action_type==='look_change' ? 'Approved. Your look has changed.' :
+        ['ok','resumed'].includes(result.agent_resume) ? 'Approved. Bob is carrying on.' :
+        result.agent_resume==='failed' ? 'Approved, but Bob did not continue. Send a message to carry on.' : 'Approved.';
+      context.report(text,id,title,decision!=='reject' && result.agent_resume==='failed');
+      let refreshed=false;
+      try { await client.approvalGet(approval.id); refreshed=true; } catch { /* The write already succeeded. */ }
+      setDecided(prior=>({...prior,[approval.id]:{text,title,refreshed}}));
+      if (!single) await load();
+    } catch(e) {
+      const fault=toPortalError(e);
+      setRefusals(prior=>({...prior,[approval.id]:fault}));
+      context.report(UNCERTAIN,id);
     } finally {
-      setBusy(false);
-      onBusy?.(false, approval.conversation_id);
+      locks.delete(approval.id);
+      setBusy(false); onBusy?.(false,id,done?approval.id:undefined);
     }
   }
 
-  // Verdicts for rows the pending page no longer lists (R7-2). `load()` above
-  // replaces `items` with the still-pending page, so a decided row would
-  // otherwise vanish together with what the server said about it.
-  const visible = conversationId ? items.filter(row => row.conversation_id === conversationId) : items;
-  const listed = new Set(visible.map((row) => row.id));
-  const sessionVerdicts = [...new Set([...Object.keys(decided), ...Object.keys(refusals)])].filter((id) => !listed.has(id) && (!conversationId || session.conversations?.[id] === conversationId));
-
-  return (
-    <section aria-label="Approvals" tabIndex={-1} className="portal-panel-body">
-      <header className="panel-header">
-        <h2>Approvals</h2>
-        <button type="button" onClick={() => void load()} disabled={busy}>
-          Reload
-        </button>
-      </header>
-      <p className="subtle">
-        Click an item to read all of it, or hand it to an agent to fix or plan.
-        {excluded > 0 ? ` ${excluded} row(s) belonging to another user are hidden.` : ''}
-      </p>
-      <details className="aside-note">
-        <summary>How approvals work here</summary>
-        <p>
-          Pending approvals, filtered row by row on the row&apos;s own <code>user_id</code> against this identity. Only owned, pending
-          rows are decidable; a refusal is a typed state (<code>approval_foreign</code>, <code>approval_stale</code>,
-          <code>approval_not_found</code>, <code>approval_not_permitted</code> when the broker runs without approval support) and
-          not an app bug. A recorded decision is not proof of effect.
-        </p>
-      </details>
-      {error && <Fault error={error} onRetry={() => void load()} />}
-      {notice && <p className="notice">{notice}</p>}
-      {!visible.length && !error && <p className="subtle">No pending approvals.</p>}
-      {visible.map((approval) => {
-        const decision = decided[approval.id];
-        const refusal = refusals[approval.id];
-        return (
-          <article id={'approval-'+approval.id} tabIndex={-1} key={approval.id} className={`approval-row${open === approval.id ? ' open' : ''}`}>
-            <button
-              type="button"
-              className="row-toggle"
-              aria-expanded={open === approval.id}
-              onClick={() => setOpen(open === approval.id ? null : approval.id)}
-            >
-              <span className="twisty">{open === approval.id ? '▾' : '▸'}</span>
-              <strong>{txt(approval.action_type)}</strong>
-              {conversationLabel && <span>{conversationLabel(approval.conversation_id)}</span>}
-              <small>{String(approval.created_at).slice(0, 16).replace('T', ' ')}</small>
-              {open !== approval.id && (
-                <span className="summary">
-                  <code>{approval.id}</code> · {detailsText(approval.details)}
-                </span>
-              )}
-            </button>
-            {open === approval.id && (
-              <>
-                <p className="subtle">
-                  <code>{approval.id}</code> · conversation{' '}
-                  <button type="button" className="link" onClick={() => onOpenConversation(approval.conversation_id)}>
-                    {approval.conversation_id}
-                  </button>
-                </p>
-                <pre className="details full">{fullDetails(approval.details)}</pre>
-                <WorkOnIt
-                  item={{
-                    kind: 'approval',
-                    title: txt(approval.action_type),
-                    body: `Approval ${approval.id} (${approval.created_at}), from conversation ${approval.conversation_id}:\n${fullDetails(approval.details)}`,
-                    conversation_id: approval.conversation_id,
-                  }}
-                  onWorkOn={onWorkOn}
-                />
-              </>
-            )}
-            {!decision && (
-              <div className="row-actions">
-                <button type="button" className="primary" disabled={busy} onClick={() => void decide(approval, 'approve')}>
-                  Approve
-                </button>
-                <button type="button" disabled={busy} onClick={() => void decide(approval, 'reject')}>
-                  Reject
-                </button>
-              </div>
-            )}
-            {(decision || refusal) && <Verdict decision={decision} refusal={refusal} />}
-          </article>
-        );
-      })}
-      {sessionVerdicts.length > 0 && (
-        <section aria-label="Decided in this session" className="decided-session">
-          <h3>Decided in this session</h3>
-          <p className="subtle">
-            The list above is the server&apos;s <em>pending</em> page, so a row leaves it once it is decided. These verdicts are what the
-            server returned to this window and are kept here; they are not re-read on Reload.
-          </p>
-          {sessionVerdicts.map((id) => (
-            <article key={id} className="approval-row decided">
-              <h4>
-                <code>{id}</code>
-              </h4>
-              <Verdict decision={decided[id]} refusal={refusals[id]} />
-            </article>
-          ))}
-        </section>
-      )}
-    </section>
-  );
+  const visible=single?[single]:conversationId?items.filter(row=>row.conversation_id===conversationId):items;
+  const listed=new Set(visible.map(row=>row.id));
+  const previous=[...new Set([...Object.keys(decided),...Object.keys(refusals)])].filter(id=>!listed.has(id) && (!conversationId || session.conversations?.[id]===conversationId));
+  const cards=visible.map(approval=>{
+    const title=approval.action_type?.replaceAll('_',' ') || 'Review this request';
+    return <article id={single?undefined:'approval-'+approval.id} tabIndex={-1} key={approval.id} className="approval-row">
+      <Protected label={description(approval.about)?.title ?? title} when={!decided[approval.id]}
+        context={approval.conversation_id && conversationLabel && <strong>{conversationLabel(approval.conversation_id)}</strong>}>
+      <ApprovalCard about={approval.about} raw={approval.details}>
+        <h3>{title}</h3><details className="row-toggle"><summary>Show the details</summary><pre>{plainDetails(approval.details)}</pre></details>
+      </ApprovalCard>
+      {!decided[approval.id] && <DecisionRow about={approval.about} title={title} conversationId={approval.conversation_id ?? undefined} disabled={busy}
+        decide={yes=>decide(approval,yes?'approve':'reject')} />}
+      <Verdict decision={decided[approval.id]} refusal={refusals[approval.id]} /></Protected>
+    </article>;
+  });
+  if(single) return <>{cards}</>;
+  return <section aria-label="Approvals" tabIndex={-1} className="portal-panel-body">
+    <header className="panel-header"><h2>Approvals{conversationId && conversationLabel && ' · '+conversationLabel(conversationId)}</h2><button type="button" disabled={busy} onClick={()=>void load()}>Refresh</button></header>
+    {error && <Fault error={error} onRetry={()=>void load()}/>}
+    {notice && <p role="status">{notice}</p>}
+    {Object.entries(frames).map(([id,frame])=>!listed.has(id) && !decided[id] &&
+      <ApprovalCard key={id} about={frame.about} raw={frame.details} />)}
+    {!visible.length && !Object.keys(frames).length && !error && <p role="status">{busy?'Loading…':'No pending approvals.'}</p>}
+    {cards}
+    {!!previous.length && <section aria-label="Decided in this session" className="decided-session">
+      <h3>Decided in this session</h3>
+      {previous.map(id=><article key={id} className="approval-row decided"><Verdict decision={decided[id]} refusal={refusals[id]}/></article>)}
+    </section>}
+  </section>;
 }
 
 export function MemoryPanel({ client }: { client: PortalClient }) {
@@ -434,7 +313,7 @@ export function MemoryPanel({ client }: { client: PortalClient }) {
             {txt(hit.kind)} · {txt(hit.owner)}
           </h3>
           <p className="subtle">
-            <code>{txt(hit.source_id)}</code> · provenance {txt(hit.provenance)}
+            <code>{txt(hit.source_id)}</code> · provenance {recordText(hit.provenance)}
             {hit.truncated ? ' · excerpt truncated' : ''}
           </p>
           <p>{txt(hit.excerpt, 'no excerpt')}</p>
@@ -894,12 +773,12 @@ export function ProjectsPanel({
                 Assign to current conversation
               </button>
               {confirmDelete === project.id ? (
-                <>
+                <Protected label="Review project deletion" context={<p>{project.name}</p>}>
                   <button type="button" className="danger" disabled={busy} onClick={() => void remove(project)}>
                     Confirm delete
                   </button>
                   <button type="button" onClick={() => setConfirmDelete(null)}>Keep</button>
-                </>
+                </Protected>
               ) : (
                 <button type="button" disabled={busy} onClick={() => setConfirmDelete(project.id)}>
                   Delete…

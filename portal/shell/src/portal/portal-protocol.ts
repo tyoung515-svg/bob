@@ -1,7 +1,7 @@
 // Types for the server Bob portal (CONTRACT §3). Everything here is a
 // projection of what the broker actually returned; nothing is invented.
 
-export type PortalError = { code: string; detail: string; hint: string; retry_after?: number; retry_after_seconds?: number; applied?: boolean; request_key?: string };
+export type PortalError = { field?: string; fields?: string[]; item?: Record<string, unknown> | null; code: string; detail: string; hint: string; retry_after?: number; retry_after_seconds?: number; applied?: boolean; request_key?: string };
 
 export const RATE_LIMIT_SEND_LINE = "Bob is handling a lot of requests right now, so this wasn't sent. Try again in a few seconds.";
 export const RATE_LIMIT_WRITE_LINE = "Bob is handling a lot of requests right now. This wasn't applied. Try again in a few seconds.";
@@ -22,12 +22,14 @@ export type BuilderModeState = { conversation_id: string; project_id: string | n
 export type BuilderModeSet = { conversation_id: string; mode: BuilderMode; expected_revision: WireInteger; request_key: string; yolo_acknowledged?: true };
 export type BuilderDecision = 'allow_once' | 'allow_session' | 'allow_project' | 'deny';
 export type PermissionDisplay = { title: string; lines: string[]; scope: string };
-export type BuilderExecution = Omit<Partial<WorkspaceReceipt>, 'status'> & { status?: string; exit_code?: number; path?: string; error?: {code?: string}; diagnostics?: Record<string, unknown>; stdout?: string; stderr?: string; detail?: string };
+export type BuilderExecution = Omit<Partial<WorkspaceReceipt>, 'status' | 'receipt'> & { started?: boolean; restored?: boolean; applied?: number; warning?: string; receipt?: {kind?:string; text?:string; warning?:string}; status?: string; exit_code?: number; path?: string; error?: {code?: string}; diagnostics?: Record<string, unknown>; stdout?: string; stderr?: string; detail?: string };
 export type BuilderApproval = {
+  warning?: string;
+  about?: unknown;
   schema_version: 1; approval_id: string; conversation_id: string;
   kind: 'write' | 'edit' | 'command' | 'network' | 'workspace'; summary: string;
   display?: PermissionDisplay;
-  detail: { path?: string; diff?: string; command?: string; cwd?: string; network?: boolean; domain?: string; method?: string | null; action?: 'create' | 'mount'; name?: string; project_id?: string; from_project_id?: string | null; root_label?: string };
+  detail: { path?: string; diff?: string; command?: string; cwd?: string; workspace?: string; network?: boolean; domain?: string; method?: string | null; action?: 'create' | 'mount'; name?: string; project_id?: string; from_project_id?: string | null; root_label?: string };
   mode: BuilderMode; expires_at: string | number; session_until?: number | null; state: 'pending' | 'allowed' | 'denied' | 'expired' | 'stopped';
   execution_state?: 'pending' | 'running' | 'completed' | 'failed' | 'stopped' | 'unknown';
   outcome?: string;
@@ -50,6 +52,9 @@ export function toPortalError(error: unknown): PortalError {
       const limited = isRateLimited({ code: parsed.code });
       const seconds = parsed.retry_after_seconds ?? parsed.retry_after;
       return {
+        ...(typeof parsed.field === 'string' ? { field: parsed.field } : {}),
+        ...(Array.isArray(parsed.fields) ? { fields: parsed.fields } : {}),
+        ...(parsed.item === null || typeof parsed.item === 'object' ? { item: parsed.item } : {}),
         code: limited ? 'rate_limited' : parsed.code,
         detail: limited ? RATE_LIMIT_WRITE_LINE : txt(parsed.detail, ''),
         hint: limited ? '' : typeof parsed.hint === 'string' ? parsed.hint : '',
@@ -102,6 +107,20 @@ export function isDefiniteRefusal(error: PortalError): boolean {
 
 export type Face = { id: string; name: string; /** false = registered but outside this portal token's allow-list (W-5). */ allowed?: boolean };
 export type ModelChoice = { model: string; label: string; default: boolean };
+export type AgentModelPair = { backend: string; model: string };
+export type AgentModelRow = {
+  id: string; label: string; assignment: AgentModelPair | null; effective: AgentModelPair;
+  source: 'agent' | 'default'; runnable: boolean; reason: string | null;
+};
+// These are BU16 provider rows, not the app's flattened catalog model rows.
+export type AgentModelProvider = {
+  backend: string; provider_label?: string | null; label?: string | null; model?: string | null;
+  available: boolean; reason?: string | null; unavailable_reason?: string | null;
+  choices?: (ModelChoice & { available?: boolean; reason?: string | null })[];
+};
+export type AgentModels = { revision: number; agents: AgentModelRow[]; choices: AgentModelProvider[] };
+export type AgentModelClear = { agent_id: string; expected_revision: number; request_key: string };
+export type AgentModelSet = AgentModelClear & AgentModelPair;
 export type ModelEntry = {
   id: string; backend: string; label?: string | null; model: string | null; available: boolean; reason: string | null;
   provider_label?: string | null; choices?: ModelChoice[]; tool_capable?: boolean; billing?: 'subscription' | 'api_key' | null;
@@ -123,12 +142,35 @@ export type Identity = {
 
 export type Hello = {
   identity: Identity;
+  offers?: string[];
   server: { boot: string; version: string };
   /** The broker may return strings or structured rows ({area,code,text}); never assume. */
   gaps: unknown[];
   operations?: Record<string, OperationCapability>;
   owner_session?: OwnerSession;
 };
+
+type ModelSelection = {
+  backend: string | null; model: string | null; source: string; label: string;
+  reason: string | null; name?: string | null;
+};
+
+export type ConversationPreferences = {
+  face_id: string;
+  effective: ModelSelection;
+  automatic?: ModelSelection;
+  choices: { backend: string; model: string; label: string; available: boolean; reason: string | null;
+    name?: string; where?: 'home' | 'online' | null }[];
+  effort: { choices: string[]; value: string | null };
+};
+
+export type ConversationPreferencesPatch =
+  { model: { backend: string; model: string } | null } | { effort: string | null };
+
+export function supportsOperation(hello: Hello | null, name: string, version: number): boolean {
+  const operation = hello?.operations?.[name];
+  return !!operation?.contract_versions?.includes(version) && operation.implemented !== false && operation.available !== false;
+}
 
 export type Catalog = {
   faces: Face[];
@@ -150,22 +192,112 @@ export type Catalog = {
 };
 
 export type Conversation = {
+  running?: boolean;
+  user_id?: string;
+  is_archived?: boolean;
+  unread?: boolean;
+  activity?: ChatActivity | null;
+  /** The archived project this chat belonged to. It has no project_id until that one is brought back. */
+  archived_project_id?: string | null;
+  project_name?: string | null;
+  model_preference?: string | null;
+  backend_preference?: string | null;
+  profile?: string | null;
+  locale?: string | null;
   id: string;
   title: string;
   face_id: string | null;
-  backend: string | null;
-  model: string | null;
+  backend?: string | null;
+  model?: string | null;
   project_id: string | null;
   created_at?: string;
   updated_at?: string;
+  last_message_preview?: string | null;
 };
 
+export type WakingTimer = {
+  timer_id: string;
+  state: string;
+  note: string;
+  next_due_at: string | null;
+  repeat: {
+    every_seconds: number;
+    until_at?: string;
+    max_fires?: number;
+    until_run_terminal?: { kind: 'workflow' | 'durable_run'; id: string };
+  } | null;
+};
+
+export type ConversationWaking = {
+  waking: 'on' | 'off';
+  revision: number;
+  pause_reason: string | null;
+  timers: WakingTimer[];
+  limits: { autonomous_turns_per_owner_epoch?: number; autonomous_turns_per_hour?: number };
+  pending_count: number;
+  last_wake: { request_id: string; outcome: string | null } | null;
+};
+
+export type ChatActivity = {
+  is: 'working' | 'needs_you'; text: string | null; since: string;
+  conversation_id: string; face_id: string | null;
+};
+export type PageQuery = { limit?: number; offset?: number; known?: string };
+export type ConversationQuery = PageQuery & {
+  q?: string; face_id?: string; project_id?: string; unread?: 1; running?: 1; needs_you?: 1;
+};
+export type Unchanged = { stamp: string; unchanged: true };
+export type ConversationPage = {
+  items: Conversation[]; limit: number; offset: number; excluded?: number; total?: number; stamp?: string;
+  agents?: { face_id: string; chats: number; working: number; unread: number; needs_you: number; newest: Conversation }[];
+};
+export type ReplyIds = { conversation_id: string; request_id: string };
+export type QueuedMessage = ReplyIds & {
+  content: string; face_id: string | null; position: number; mine: boolean; created_at: string;
+};
+export type QueuePage = { items: QueuedMessage[]; limit: number; offset: number; total: number; stamp: string };
+export type QueueChange = { content: string; now?: never } | { now: true; content?: never };
+export type FullConversation = Omit<Conversation, 'model' | 'backend'> & {
+  project: { id: string; name: string; board_column: string | null; due: string | null } | null;
+  app: { id: string; name: string; opens: 'anywhere' | 'pc' | null } | null;
+  model: { name: string | null; automatic: boolean };
+  queued: QueuedMessage[]; messages: Message[]; has_more: boolean; stamp: string;
+};
+
+export type ReplyStep = { warning?: string; n: number; tool: string; text: string; since: string; ms: number | null; ok: boolean | null };
+export type Suggestion = { text: string; send: boolean };
+export type MessageMetadata = Record<string, unknown> & {
+  steps?: ReplyStep[]; suggestion?: Suggestion & { v: number; at: string }; not_answered?: boolean;
+  request_id?: string; turn_origin?: string; stopped_reason?: string | null;
+};
+export type Following = { type: 'following'; chats: string[]; running: ReplyIds[]; offers: string[] };
+export type ReplyFrame = ReplyIds & (
+  | { type: 'queued'; position: number; code: string; message: string }
+  | { type: 'generation_stopped' | 'error'; seq?: undefined; final?: boolean; code: string; message?: string }
+  | ({ seq: number; turn_origin: string; final?: boolean } & (
+    | { type: 'reply_so_far'; question?: {question_id:string; question:string; choices:string[]} | null; text: string | null; steps: ReplyStep[]; face_id: string | null; started_at: string; updated_at: string }
+    | { type: 'chunk'; content: string }
+    | { type: 'tool_activity'; warning?: string; phase: 'start' | 'result'; n: number; tool: string; step: string; since: string;
+        elapsed_ms?: number; ok?: boolean; args?: unknown; preview?: unknown }
+    | { type: 'message_complete'; message_id: string | null; stopped_reason?: string | null;
+        tokens_in?: number; tokens_out?: number; elapsed_ms?: number; step_extensions?: number }
+    | { type: 'error' | 'generation_stopped'; code: string; message?: string }
+    | { type: 'model_observation' | 'model_usage' | 'question' | 'approval_request' | 'builder_wait'; [key: string]: unknown }
+  ))
+);
+export type LiveFrame = Following | ReplyFrame
+  | ({ type: 'reply_suggestion'; conversation_id: string; message_id: string } & Suggestion)
+  | { type: 'waiting_changed' }
+  | { type: 'work_changed'; kind: 'project' | 'task' | 'calendar' | 'app' | 'chat' | 'queue';
+      id: string; revision: number | null; author: string; author_kind: string; summary: string; change_id: number | null };
+
 export type Message = {
+  stopped_reason?: string;
   id: string;
   role: string;
   content: string;
   created_at: string;
-  metadata?: unknown;
+  metadata?: MessageMetadata | string | null;
 };
 
 export type Pins = {
@@ -176,9 +308,26 @@ export type Pins = {
   locale: string | null;
 };
 
+// O1 (parked.list): waits that outlived the live wait. Times are epoch seconds;
+// expires_at null means the owner chose "never" for the auto-deny.
+export type ParkedItem =
+  | { kind: 'question'; id: string; conversation_id: string; question: string; choices: string[]; origin: string | null;
+      created_at: string; parked_at: number; expires_at: number | null }
+  | { kind: 'approval'; id: string; conversation_id: string; summary: string; approval_kind: string; display?: unknown;
+      created_at: string; parked_at: number; expires_at: number | null }
+  | { kind: 'pc_request'; id: string; conversation_id: string; operation: string; agent: string;
+      created_at: number; parked_at: number; expires_at: number | null };
+export type ParkedList = {
+  items: ParkedItem[];
+  undelivered: { kind: string; id: string; conversation_id: string; outcome: string; wake_error: string | null; wake_attempts: number }[];
+  park_seconds: number | null;
+  live_wait: number;
+};
+
 export type Approval = {
+  about?: unknown;
   id: string;
-  conversation_id: string;
+  conversation_id: string | null;
   action_type: string;
   details: unknown;
   status: string;
@@ -189,6 +338,7 @@ export type Approval = {
 export type DecisionResult = { decision: string; agent_resume: string; approval: Approval };
 
 export type Project = {
+  is_archived?: boolean; status?: string;
   id: string;
   name: string;
   description: string;
@@ -197,6 +347,11 @@ export type Project = {
   default_backend: string | null;
   conversation_count: number;
   updated_at: string;
+};
+
+export type ProjectDetail = Omit<Project, 'conversation_count' | 'description' | 'instructions'> & {
+  user_id: string; is_archived: boolean; created_at: string;
+  description: string | null; instructions: string | null;
 };
 
 export type RunReceipt = {
@@ -342,7 +497,7 @@ export type MemoryHit = {
 
 export type MemoryPage = { items: MemoryHit[]; next_cursor: string | null; snapshot: string; coverage: MemoryStatus };
 export type ServerRoot = { attachment_id: string; project_id: string; label: string; read_only: true };
-export type ServerEntry = { name: string; path: string; dir: boolean; size: number };
+export type ServerEntry = { name: string; path: string; dir: boolean; size: number; modified_at?: string };
 export type ServerFileChunk = { content: string; encoding: 'utf-8' | 'base64'; revision: string; truncated: boolean; next_offset: number | null };
 
 export type ProfileRow = {
@@ -387,15 +542,11 @@ export function txt(value: unknown, fallback = 'not reported'): string {
 
 /** One line for a gap row, whether the broker sent a string or a structured object. */
 export function gapText(gap: unknown): string {
-  if (typeof gap === 'string') return gap;
-  if (gap && typeof gap === 'object') {
-    const row = gap as Record<string, unknown>;
-    const parts = [row.area, row.code, row.text]
-      .filter((value): value is string => typeof value === 'string' && value.length > 0)
-      .map((value) => value.trim());
-    if (parts.length > 0) return parts.join(' · ');
-  }
-  return txt(gap, 'unreadable gap row');
+  const unavailable = 'This feature is unavailable.';
+  if (!gap || typeof gap !== 'object') return portalMessage(gap, unavailable);
+  const row = gap as Record<string, unknown>;
+  return [portalMessage(row.area, ''), portalMessage(row.text ?? row.code, unavailable)]
+    .filter(Boolean).join(' · ');
 }
 
 /** Provenance string for a rendered server message (never invented). */
@@ -444,7 +595,7 @@ export type ApprovalPolicy = { posture: 'inherit' | 'confirm' | 'scoped'; scope:
 export type PolicyProjection = { policy: { posture: ApprovalPolicy['posture']; scope: { auto_actions: string[]; escalate_actions: string[]; may_touch: string[]; may_not_touch: string[] } } | null; revision: WireInteger; immutable_restrictions: Record<string, unknown>; operation_id?: string; paused_runs?: string[] };
 export type OwnerSession = { active: boolean; owner?: string; actor?: string; lane?: string; expires_at?: number; allowed_operations?: string[]; credential_epoch?: WireInteger };
 export type OwnerChallenge = { challenge_id: string; expires_at: number; summary: unknown; confirmation_mode?: 'password_totp' | 'signed_in_user' };
-export type GrantProposal = { proposal_id: string; intent_id?: string; revision: WireInteger; digest: string; coverage: { request: { project_id?: string; budget: RunBudget; team: string; [key: string]: unknown }; snapshot: unknown; initiator: unknown; planned_run_id: string; matcher_version?: number } };
+export type GrantProposal = { about?:unknown; proposal_id: string; intent_id?: string; revision: WireInteger; digest: string; coverage: { request: { project_id?: string; budget: RunBudget; team: string; [key: string]: unknown }; snapshot: unknown; initiator: unknown; planned_run_id: string; matcher_version?: number } };
 export type ExecutionGrant = JobGrantPolicy & { job_coverage?: JobCoverage | null; matcher_version?: number; id: string; revision: WireInteger; coverage_kind: 'task' | 'project'; project_id?: string | null; run_id?: string | null; auto_escalate: boolean; call_ceiling: WireInteger | null; expires_at: string | null; revoked?: boolean; [key: string]: unknown };
 
 export type JobTimeCapability = {
@@ -500,3 +651,68 @@ export type RecoveryAction = 'seed' | 'usb' | 'print' | 'commit' | 'cancel' | 'c
 export type RecoveryStatus = { handle: string; pair: RecoveryPair | 'restored'; phase: 'unknown' | 'proof_verified' | 'material_saved' | 'activated' | 'not_changed' | 'cancelled'; expires_at: number; saved: boolean; material_available?: boolean; outcome: PasswordResult | null };
 export type FactorPrepared = { challenge_id: string; expires_at: number; state: 'proof_verified' };
 export type FactorBinding = { installation_id: string; lane_id: string; owner: string };
+
+// What a plain sentence replaced, newest first, so that nothing is lost for whoever looks for the cause.
+// Settings, Connection shows it on request.
+export const replacedProblems: { at: number; text: string }[] = [];
+
+// Only text that is a program's own: one bare code, a record, or an option of a command line. A sentence
+// that names a file such as my_notes.txt is meant for people and stays.
+const programText = (text: string) => /^[[{]|--admin-lane|^[\w.:/-]*_[\w.:/-]*$|^Unknown error$|^\[object /.test(text);
+
+// Translate at the display boundary. Callers still need the exact wire code
+// and detail to distinguish a refusal from a lost reply.
+export function portalMessage(error: unknown, fallback = 'Bob could not complete this request.'): string {
+  const shown = plainMessage(error, fallback);
+  const { code, detail } = toPortalError(error);
+  const text = [code === 'app_error' ? '' : code, detail === code ? '' : detail].filter(Boolean).join(' · ').slice(0, 2000);
+  if (error && text && shown !== detail.trim() && !replacedProblems.some(row => row.text === text)) {
+    replacedProblems.unshift({ at: Date.now(), text });
+    replacedProblems.length = Math.min(replacedProblems.length, 30);
+  }
+  return shown;
+}
+
+function plainMessage(error: unknown, fallback: string): string {
+  const { code, detail } = toPortalError(error);
+  const text = detail.trim();
+  if (text.startsWith('invalid connection lane')) return 'Check the lane name. Start with a lowercase letter and use up to 32 lowercase letters, digits or hyphens.';
+  if (code === 'forbidden') return 'You do not have permission to do this.';
+  if (code === 'invalid_password') return 'Choose a different password.';
+  if (code === 'authentication_throttled') return 'Too many attempts. Wait before trying again.';
+  if (['owner_session_invalid', 'owner_session_expired'].includes(code)) return 'Please sign in again.';
+  if (code === 'confirmation_required' || text === 'confirmation_required') return 'This needs your approval.';
+  if (text === 'owner_grant_service_unavailable') return 'Owner approvals are unavailable.';
+  if (text === 'core_shutdown') return 'Bob shut down.';
+  if (text.startsWith('opaque_call_accounting:')) return 'Bob cannot count calls for ' + text.split(':')[1] + '.';
+  if (code === 'run_ledger_corrupt') return 'Bob could not read the saved run history.';
+  if (code === 'memory_scope_required' || text === 'memory_scope_required') return 'Memory is not set up for this Bob.';
+  if (code === 'owner_portal_required' || text === 'owner_portal_required') return 'Only the owner can do this.';
+  if (code === 'timeout_no_reply' && !/timed out/i.test(text)) return 'Bob did not reply in time.';
+  if (code === 'gateway_http_401' || text === 'owner_session_invalid') return 'Please sign in again.';
+  if (code === 'gateway_http_502') return 'The server could not get a reply.';
+  if (text && !programText(text) && text !== code) return text;
+  if (code === 'not_found') return 'Bob could not find that item.';
+  if (code === 'transport_unavailable') return 'Could not reach Bob.';
+  if (code === 'revision_conflict') return 'This changed. Refresh to see the latest version.';
+  if (code === 'not_dispatched') return 'Nothing was sent.';
+  return fallback;
+}
+
+/** Read-only records. Keep all fields and nesting, including long evidence. */
+export function recordText(value: unknown, indent = ''): string {
+  if (value == null) return 'Not reported';
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  // A line break inside a value must not look like the next field.
+  if (typeof value !== 'object') return String(value).replace(/\r\n?|\n/g, '\n' + indent + '  | ');
+  const entries = Object.entries(value);
+  if (!entries.length) return 'None';
+  return entries.map(([key, item]) => {
+    const label = Array.isArray(value) ? '•' : key.replaceAll('_', ' ');
+    const nested = item && typeof item === 'object';
+    const text = ['code', 'reason', 'cause', 'error'].includes(key) && typeof item === 'string' && /^[a-z0-9_]+$/.test(item)
+      ? plainMessage(item, item.replaceAll('_', ' '))
+      : recordText(item, indent + '  ');
+    return indent + label + (nested ? '\n' : '  ') + text;
+  }).join('\n');
+}

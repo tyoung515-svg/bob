@@ -3,16 +3,9 @@
 import { useEffect, useRef } from 'react';
 import ForceGraph3D from '3d-force-graph';
 import type { ForceGraph3DInstance } from '3d-force-graph';
-import { KIND_COLOR, buildGraph } from './memory';
+import { useLook } from './look/store';
+import { buildGraph } from './memory';
 import type { GraphLink, GraphNode, MemItem } from './memory';
-
-const FLAGGED = '#e0816f';
-const LINK_COLOR: Record<GraphLink['kind'], string> = {
-  in: 'rgba(200,220,205,0.10)',
-  next: 'rgba(127,179,230,0.35)',
-  from: 'rgba(233,207,149,0.8)',
-  conversation: 'rgba(143,211,165,0.45)',
-};
 
 export default function MemoryBrain({
   items,
@@ -23,6 +16,7 @@ export default function MemoryBrain({
   selected: string | null;
   onSelect: (item: MemItem) => void;
 }) {
+  const {palette, motion} = useLook();
   const host = useRef<HTMLDivElement>(null);
   const graph = useRef<ForceGraph3DInstance | null>(null);
   const byId = useRef(new Map<string, MemItem>());
@@ -34,23 +28,14 @@ export default function MemoryBrain({
   useEffect(() => {
     const element = host.current as HTMLDivElement;
     const instance = ForceGraph3D({ controlType: 'orbit' })(element)
-      .backgroundColor('#0e1012')
       .showNavInfo(false)
       .nodeLabel((node: object) => (node as GraphNode).label)
       .nodeVal((node: object) => {
         const row = node as GraphNode;
         return row.hub ? 6 + Math.sqrt(row.size) * 2 : 1.4;
       })
-      .nodeColor((node: object) => {
-        const row = node as GraphNode;
-        if (row.id === selectedRef.current) return '#ffffff';
-        if (row.flagged) return FLAGGED;
-        return KIND_COLOR[row.hub ? 'hub' : row.kind] ?? '#aeb2b8';
-      })
       .nodeOpacity(0.92)
-      .linkColor((link: object) => LINK_COLOR[(link as GraphLink).kind])
       .linkWidth((link: object) => ((link as GraphLink).kind === 'from' ? 1.2 : 0))
-      .linkDirectionalParticles((link: object) => ((link as GraphLink).kind === 'conversation' || (link as GraphLink).kind === 'from' ? 2 : 0))
       .linkDirectionalParticleWidth(1.2)
       .onNodeClick((node: object) => {
         const item = byId.current.get((node as GraphNode).id);
@@ -69,12 +54,25 @@ export default function MemoryBrain({
   }, []);
 
   useEffect(() => {
+    const kinds: Record<string,string> = { family_memory:palette.link, bob_event:palette.muted, bob_fact:palette.warning, hub:palette.action };
+    const links = { in:palette.outline, next:palette.link, from:palette.warning, conversation:palette.good };
+    graph.current?.backgroundColor(palette.canvas)
+      .nodeColor(node => {
+        const row = node as GraphNode;
+        if (row.id === selectedRef.current) return palette.ink;
+        return row.flagged ? palette.attention : kinds[row.hub ? 'hub' : row.kind] ?? palette.muted;
+      })
+      .linkColor(link => links[(link as GraphLink).kind])
+      .linkDirectionalParticles(link => motion === 'full' && ['conversation','from'].includes((link as GraphLink).kind) ? 2 : 0);
+  }, [palette,motion]);
+
+  useEffect(() => {
     byId.current = new Map(items.map((item) => [item.source_id, item]));
     const data = buildGraph(items);
     graph.current?.graphData({ nodes: data.nodes.map((node) => ({ ...node })), links: data.links.map((link) => ({ ...link })) });
-    const timer = window.setTimeout(() => graph.current?.zoomToFit(800, 40), 1600);
+    const timer = window.setTimeout(() => graph.current?.zoomToFit(motion === 'full' ? 800 : 0, 40), 1600);
     return () => window.clearTimeout(timer);
-  }, [items]);
+  }, [items,motion]);
 
   useEffect(() => {
     // Re-colour so the picked memory lights up.

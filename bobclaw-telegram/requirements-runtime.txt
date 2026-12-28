@@ -1,0 +1,5 @@
+# Packaged channels use root-minted bearers, not password/TOTP/dotenv sign-in.
+aiohttp>=3.11.0
+python-telegram-bot==22.8
+discord.py==2.7.1
+audioop-lts==0.2.2

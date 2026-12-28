@@ -4,6 +4,7 @@ Loads from secure .secrets path with fallback to local .env
 """
 import json
 import os
+from core.execution.limits import value as limit_value
 import sys
 from pathlib import Path
 from dotenv import load_dotenv
@@ -49,7 +50,7 @@ class BoBClawConfig:
     PORT: int = int(os.getenv("BOBCLAW_CORE_PORT", "7825"))
     # How many model/tool rounds one turn may take before it must answer. Bounded
     # by design; raise it for a heavier face via BOB_TOOL_LOOP_MAX_ROUNDS.
-    TOOL_LOOP_MAX_ROUNDS: int = max(1, int(os.getenv("BOB_TOOL_LOOP_MAX_ROUNDS", "25")))
+    TOOL_LOOP_MAX_ROUNDS: int = limit_value("chat.rounds.default")
     MEMORY_CONTEXT_MAX_CHARS: int = max(256, int(os.getenv("BOB_MEMORY_CONTEXT_MAX_CHARS", "2000")))
     # Loopback-only by default (R1 network containment). Only the authenticated
     # gateway is ever intentionally exposed, behind the TLS/SSH boundary in
@@ -64,6 +65,9 @@ class BoBClawConfig:
     # ── Local Model Backends ──────────────────────────────
     OLLAMA_URL: str = os.getenv("OLLAMA_URL", "http://localhost:11434")
     LMSTUDIO_URL: str = os.getenv("LMSTUDIO_URL", "http://localhost:1234")
+    # The desktop app's relay to the model engines on the owner's PC (packaged
+    # runtime, LT3). Unset everywhere else.
+    LOCAL_URL: str = os.getenv("LOCAL_URL", "")
     # No default name — set per environment; core code carries no model names.
     PREFERRED_LOCAL_MODEL: str = os.getenv("PREFERRED_LOCAL_MODEL", "")
 
@@ -153,9 +157,7 @@ class BoBClawConfig:
     KIMI_PLATFORM_MODEL: str = os.getenv(
         "KIMI_PLATFORM_MODEL", "kimi-k2.6"
     )
-    KIMI_PLATFORM_DAILY_USD_LIMIT: float = float(
-        os.getenv("KIMI_PLATFORM_DAILY_USD_LIMIT", "20.00")
-    )
+    KIMI_PLATFORM_DAILY_USD_LIMIT: float | None = limit_value("backend.kimi_daily_usd")
     KIMI_PLATFORM_DAILY_USD_WARN: float = float(
         os.getenv("KIMI_PLATFORM_DAILY_USD_WARN", "10.00")
     )
@@ -342,7 +344,7 @@ class BoBClawConfig:
     # OFF, same posture as T1_FASTPATH_ENABLED / CC_EDIT_APPLY_ENABLED; NOT in validate()).
     # When off, the GLM ProviderSlots mutex, the over-budget pause status-gate, and the
     # budget-enforcer daemon are all inert — dispatch/execute are byte-identical. Flip only
-    # after the live GLM E2E + Travis OK (Gate A). Named flights only; ambient/live-face
+    # after the live GLM E2E and the owner's OK (Gate A). Named flights only; ambient/live-face
     # work is never gated regardless.
     FLIGHT_ENFORCE_ENABLED: bool = (
         os.getenv("FLIGHT_ENFORCE_ENABLED", "false").lower() in ("1", "true", "yes")
@@ -358,7 +360,7 @@ class BoBClawConfig:
     # Consensus threshold: distinct projects a job-shape must crystallize in before the
     # profile is promoted to the global tier (cross-contamination guard).
     T1_GLOBAL_PROMOTE_PROJECTS: int = int(os.getenv("T1_GLOBAL_PROMOTE_PROJECTS", "2"))
-    # T1 fast-path master switch (default OFF — inert until profiles crystallize + Travis
+    # T1 fast-path master switch (default OFF — inert until profiles crystallize and the owner
     # tunes the class→face taxonomy + ε policy, SPEC §8). When off, route_node is
     # byte-identical (never consults the profile cache).
     T1_FASTPATH_ENABLED: bool = os.getenv("T1_FASTPATH_ENABLED", "false").lower() in ("1", "true", "yes")
@@ -438,7 +440,7 @@ class BoBClawConfig:
     # llama.cpp model. That is the "opencode silently serves local" failure: the
     # client sends the model on every /message so a Copilot GPT seat is guaranteed
     # cloud GPT, never a silent local fallback. Default = the GitHub Copilot GPT seat
-    # (Travis's target: opencode → Copilot plan). Empty ⇒ send NO model (legacy;
+    # (the owner's target: opencode → Copilot plan). Empty ⇒ send NO model (legacy;
     # WILL serve the instance default — only set empty deliberately).
     OPENCODE_SEAT_MODEL: str = os.getenv("OPENCODE_SEAT_MODEL", "github-copilot/gpt-5.3-codex")
 
@@ -574,7 +576,7 @@ if configured_mode():
     # defaults cannot escape through adapters in this mode.
     for _attr in vars(BoBClawConfig):
         if (_attr.endswith(("_API_KEY", "_MODEL", "_BASE_URL")) or
-                _attr in {"OLLAMA_URL", "LMSTUDIO_URL", "BOB_UNAVAILABLE_BACKENDS",
+                _attr in {"OLLAMA_URL", "LMSTUDIO_URL", "LOCAL_URL", "BOB_UNAVAILABLE_BACKENDS",
                           "GATE_CRITIC_BACKEND", "CRITIC_FALLBACK_BACKEND"}):
             setattr(config, _attr, _lane.values.get(_attr, _transport_defaults.get(_attr, "")))
             setattr(BoBClawConfig, _attr, getattr(config, _attr))
@@ -658,7 +660,7 @@ RESEARCH_LKS_INSTANCES: tuple[str, ...] = parse_research_lks_instances(
 # OR max_rounds / max_usd bind (DECISIONS-MS2 OD#5; LLM-chair is v2). The budget ceiling mirrors the council
 # debate bound (COUNCIL_MAX_USD / DEBATE_ROUND_USD). SES-tuned later (R7); sane config-tunable defaults here.
 RESEARCH_CONVERGE_MAX_ROUNDS: int = int(os.getenv("RESEARCH_CONVERGE_MAX_ROUNDS", "3"))        # refute-and-vote round cap
-RESEARCH_CONVERGE_MAX_USD: float = float(os.getenv("RESEARCH_CONVERGE_MAX_USD", "0.50"))       # the MS-4 budget ceiling on rounds
+RESEARCH_CONVERGE_MAX_USD: float | None = limit_value("research.usd")
 RESEARCH_REFUTE_ROUND_USD: float = float(os.getenv("RESEARCH_REFUTE_ROUND_USD", "0.10"))       # per-round cost unit (cf. DEBATE_ROUND_USD)
 
 # -- Fan-out timeout --
@@ -889,7 +891,7 @@ COUNCIL_DRIFT_THRESHOLD: float = float(os.getenv("COUNCIL_DRIFT_THRESHOLD", "0.3
 # spawns for one council run. On breach → fail loud to the human with the best
 # handoff so far. (Round budget / floor is P3's debate loop — config keys may be
 # added there; P2 enforces only the restart budget + this global ceiling.)
-COUNCIL_MAX_USD: float = float(os.getenv("COUNCIL_MAX_USD", "5.0"))
+COUNCIL_MAX_USD: float | None = limit_value("council.usd")
 # ── CoCouncil P3 — debate loop (round-robin to convergence) ───────────────────
 # Soft round cap for the `debate` shape: the deliberation loops round-robin until
 # the handoff's [ACTIVE DEBATE] Idea-IDs converge (empty / no-delta), OR this many

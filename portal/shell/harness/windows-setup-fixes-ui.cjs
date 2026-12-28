@@ -78,7 +78,7 @@ const count = (cmd) => calls.filter((c) => c.cmd === cmd).length;
 const rail = () => document.querySelector(".rail-link");
 const linkDown = () => document.querySelector("[data-testid='link-down']");
 const linkReconnect = () => document.querySelector("[data-testid='link-reconnect']");
-const reconnectButtons = () => [...document.querySelectorAll("button")].filter((b) => /^Reconnect/.test(b.textContent.trim()));
+const reconnectButtons = () => [...document.querySelectorAll("button")].filter((b) => /^(Reconnect|Retry$)/.test(b.textContent.trim()));
 const upgradeCard = () => document.querySelector('[aria-label="Runtime update"]');
 const noReplay = () => { assert.equal(count("portal_send"), 0, "nothing is ever sent or replayed"); assert.equal(count("portal_conversation_new"), 0); };
 let root;
@@ -129,7 +129,7 @@ const dropLink = () => emit({ event: "transport_fault", data: { code: "transport
   assert.equal(count("portal_reconnect"), 2);
   assert.equal(rail().textContent, "online");
   assert.equal(linkDown(), null); assert.equal(reconnectButtons().length, 0, "no Reconnect control once the link is back");
-  assert.match(text(), /Reconnected to dad\. No conversation was open/);
+  assert.doesNotMatch(text(), /Reconnected to dad\. No conversation was open/);
   assert.equal(upgradeCard(), null, "the completed note goes away after a successful reconnect");
   await flush(() => window.dispatchEvent(new Event("focus")));
   assert.equal(upgradeCard(), null, "and a later status read does not bring it back");
@@ -170,15 +170,15 @@ const dropLink = () => emit({ event: "transport_fault", data: { code: "transport
   await flush(() => linkReconnect().click()); await flush(); await flush();
   assert.equal(count("portal_reconnect"), 1);
   assert.equal(count("portal_conversation_open"), opensBefore + 1, "the existing path re-reads the open session's history");
-  assert.match(text(), /Reconnected to example-server\. History re-read: 1 message\(s\)\. Nothing was replayed\./);
+  assert.doesNotMatch(text(), /Reconnected to example-server\. History re-read: 1 message\(s\)\. Nothing was replayed\./);
   assert.equal(rail().textContent, "online"); assert.equal(linkDown(), null);
   noReplay();
   // A fault raised by a call keeps its own banner; the two never stack.
   openFails = true;
   await flush(async () => document.querySelector(".conversation-list button").dispatchEvent(new MouseEvent("click", { bubbles: true })));
   assert.equal(rail().textContent, "offline");
-  assert.equal(linkDown(), null, "the fault banner already carries the control");
-  assert.deepEqual(reconnectButtons().map((b) => b.textContent.trim()), ["Reconnect and inspect history"]);
+  assert.ok(linkDown(), "the single banner carries the control");
+  assert.deepEqual(reconnectButtons().map((b) => b.textContent.trim()), ["Retry"]);
   await unmount();
 
   // ---- F4: Settings → Connection ------------------------------------------------------------
@@ -219,6 +219,8 @@ const dropLink = () => emit({ event: "transport_fault", data: { code: "transport
   // Server mode keeps its SSH details exactly as before.
   reset(); mode = "server"; lane = "";
   await settings(profilesWith(SERVER_TRANSPORT));
+  assert.equal(document.getElementById("repair-card"), null, "no local repairs on the server");
+  assert.equal(calls.some(c => c.cmd === "runtime_repair_status"), false);
   assert.deepEqual(factRows(), { mode: "A Bob server", transport: "ssh_stdio_jsonl · example-server → 192.0.2.35",
     ssh: "C:\\Windows\\System32\\OpenSSH\\ssh.exe", broker: "/opt/bob/portal/portal-broker.py",
     "settings file": "C:\\data\\portal-settings.json · user-only permissions" });
@@ -226,12 +228,13 @@ const dropLink = () => emit({ event: "transport_fault", data: { code: "transport
   // Saving This PC from here switches the details with it (same command first run uses).
   await flush(() => document.querySelector('input[name="connection-mode"][value="this_pc"]').click());
   await flush(() => { const node = document.getElementById("connection-lane");
-    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(node, "luna");
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(node, "robin");
     node.dispatchEvent(new Event("input", { bubbles: true })); });
-  profilesReply = () => profilesWith({ ...PC_TRANSPORT, targets: ["luna"], lane: "luna" });
+  profilesReply = () => profilesWith({ ...PC_TRANSPORT, targets: ["robin"], lane: "robin" });
   await flush(() => button("Save").click()); await flush(); await flush();
-  assert.deepEqual(calls.filter((c) => c.cmd === "portal_connection_set").at(-1).args, { mode: "this_pc", lane: "luna" });
-  assert.equal(factRows().mode, "This PC"); assert.equal(factRows().lane, "luna"); assert.equal(factRows()["runtime transport"], "wsl_stdio_jsonl");
+  assert.deepEqual(calls.filter((c) => c.cmd === "portal_connection_set").at(-1).args, { mode: "this_pc", lane: "robin" });
+  assert.ok(document.getElementById("repair-card"), "repairs return when the saved connection changes");
+  assert.equal(factRows().mode, "This PC"); assert.equal(factRows().lane, "robin"); assert.equal(factRows()["runtime transport"], "wsl_stdio_jsonl");
   for (const detail of SSH_DETAILS.slice(0, 5)) assert.doesNotMatch(facts().textContent, detail, "the server details leave with the mode");
   await unmount();
   // The rule itself, for the cases a screen cannot reach.

@@ -67,7 +67,9 @@ class FailureStore:
                         row["lane"], row["owner"], row["id"], attempt["failure_episode_id"])
 
     async def record_failure(self, row, step, attempt, binding, exc, *, episode_id=None, purpose="initial", returned=False, raw=None, usage=None):
+        from core.backends.provider_failure import describe_failure
         category, code = classify(exc)
+        presentation = describe_failure(exc)
         detail = exc.detail if isinstance(exc, ExecutionError) and isinstance(exc.detail, dict) else {}
         if not isinstance(exc, ExecutionError):
             status = getattr(exc, "status", None)
@@ -76,6 +78,8 @@ class FailureStore:
                       "retry_after": headers.get("Retry-After") if headers else None}
         # Store typed errors, not arbitrary exception strings/HTTP bodies/secrets.
         failure = {"class": category, "code": code, "status": detail.get("status"), "checks": detail.get("failures", [])}
+        if presentation:
+            failure["detail"] = presentation.sentence
         async with self.transaction() as c:
             keys = (row["lane"], row["owner"], row["id"])
             await self._lock_pools(c, keys)
@@ -125,6 +129,8 @@ class FailureStore:
             if state == "audit":
                 await self._audit_input(c, current, episode_id, step)
             if reason:
+                if presentation and reason == code:
+                    reason = presentation.code
                 await self._failure_pause(c, current, episode_id, step["ordinal"], reason)
             return await self._episode(c, keys, episode_id)
 

@@ -560,7 +560,7 @@ async def test_project_budget_owner_resource_scope_revision_and_idempotency(harn
     await init_db()
     owner_headers, _ = await stepup(h.client, {"Authorization": "Bearer "+create_portal_token("owner-a", {}), "X-Bob-Broker-Link": "owner-budget-link"}, "budgets.list", {})
     project = uuid.uuid4()
-    await h.pg.execute("INSERT INTO projects(id,user_id) VALUES ($1,'owner-a')",project)
+    await h.pg.execute("INSERT INTO projects(id,user_id,name) VALUES ($1,'owner-a','Fixture')",project)
     args = {"contract_version":2,"project_id":str(project),"call_limit":500,"expected_revision":None,"request_key":"pool"}
     foreign = {"Authorization":"Bearer "+create_access_token("foreign")}
     assert (await h.client.post("/agent-services/budgets",headers=foreign,json=args)).status in {403,404}

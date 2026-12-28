@@ -3,6 +3,9 @@ Description=Bob packaged CPU embedding server
 After=network.target
 # Generated selection.conf adds the selected model file condition.
 ConditionPathExists=/etc/bob/embedder.env
+# Server installs that use the host's embedder (bob-embedder external on). A different
+# condition type, so selection.conf's ConditionPathExists= reset does not clear it.
+ConditionPathExistsGlob=!/etc/bob/embedder-external
 
 [Service]
 User=bob-embedder

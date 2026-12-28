@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { PortalClient } from './portal-client';
 import type { Catalog, SavedTeam } from './portal-protocol';
-import { toPortalError } from './portal-protocol';
+import { portalMessage, toPortalError } from './portal-protocol';
 import { allTeams, canonical, criterionSummary, executionReason, featureReason, FOUR_STEP, LOOP, saveTeamProposal, supportsV2, teamProposal, UPGRADE_REASON } from './durable-runs';
 import type { RunSeed } from './DurableRunsPanel';
 
@@ -22,7 +22,7 @@ export function TeamProposalCard({ content, client, catalog, scope, onRun }: {
       const match = rows.find(row => row.id === proposal.definition.id &&
         Object.entries(proposal.definition).every(([key, value]) => canonical(row[key as keyof SavedTeam]) === canonical(value)));
       if (live && match) setSaved(match);
-    }).catch(e => { if (live) { const typed = toPortalError(e); setError(`${typed.code}: ${typed.detail}`); } });
+    }).catch(e => { if (live) { const typed = toPortalError(e); setError(portalMessage(typed)); } });
     return () => { live = false; };
   }, [proposal, client, catalog, scope]);
   if (!proposal) return null;
@@ -30,7 +30,7 @@ export function TeamProposalCard({ content, client, catalog, scope, onRun }: {
     if (!proposal) return;
     setBusy(true); setError('');
     try { setSaved(await saveTeamProposal(client, scope, proposal)); }
-    catch (e) { const typed = toPortalError(e); setError(`${typed.code}: ${typed.detail}`); }
+    catch (e) { const typed = toPortalError(e); setError(portalMessage(typed)); }
     finally { setBusy(false); }
   }
   return <section aria-label="Team proposal" className="run-row">
@@ -45,7 +45,7 @@ export function TeamProposalCard({ content, client, catalog, scope, onRun }: {
     {loopReason && <p role="status">{loopReason}</p>}
     {typeof proposal.acceptance === 'object' && proposal.acceptance.criteria.map(c => <p key={c.id}>{c.required ? 'Required' : 'Optional'}: {criterionSummary(c)}</p>)}
     <p>{Object.entries(proposal.definition.roles).map(([role, binding]) => `${role}: ${binding ?? 'unresolved'}`).join(' · ')}</p>
-    {saved && <p>Saved revision {saved.revision} · {saved.runnable ? 'runnable' : 'blocked'} · {saved.blocked_reasons.join(', ')}</p>}
+    {saved && <p>Saved revision {saved.revision} · {saved.runnable ? 'runnable' : 'blocked'} · {saved.blocked_reasons.map(reason => portalMessage(reason)).join(' ')}</p>}
     {!supportsV2(catalog) && <p role="status">{UPGRADE_REASON}</p>}
     {error && <p role="alert">{error}</p>}
     <button disabled={busy || !!saved || !supportsV2(catalog) || (proposal.definition.topology === LOOP && !!loopReason)} onClick={() => void save()}>{busy ? 'Saving and reading back…' : 'Save team'}</button>

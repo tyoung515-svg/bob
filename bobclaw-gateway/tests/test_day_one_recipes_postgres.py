@@ -149,7 +149,6 @@ async def test_prepare_prefers_owned_conversation_model(work, monkeypatch):
     import uuid
     import core.lane_config as lane
     h = work
-    await h.pg.execute('ALTER TABLE conversations ADD COLUMN backend_preference TEXT, ADD COLUMN model_preference TEXT')
     cid = uuid.uuid4()
     await h.pg.execute('INSERT INTO conversations(id,user_id,project_id,backend_preference,model_preference) VALUES($1,$2,$3,$4,$5)',
                        cid, h.auth.owner, uuid.UUID(h.pid), 'deepseek_v4_flash', 'second')

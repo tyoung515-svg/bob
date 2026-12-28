@@ -252,3 +252,33 @@ def test_create_conversation_non_2xx_raises():
 
     with pytest.raises(GatewayError):
         _run(gateway_client.create_conversation("127.0.0.1:7836", token="t", session=session))
+
+
+def test_shared_room_forwards_reduced_permission():
+    session = _FakeWSSession([{"type": "message_complete"}])
+
+    async def main():
+        return [c async for c in gateway_client.stream_turn(
+            "localhost", "room", "hello", token="stub", session=session, shared_room=True)]
+
+    _run(main())
+    assert session.ws.sent[0]["shared_room"] is True
+
+
+@pytest.mark.parametrize('kind', ['message_complete', 'error'])
+@pytest.mark.parametrize('partial', [True, False])
+def test_stream_turn_ends_with_failure_once(partial, kind):
+    problem = dict(code='time_limit', text='Please continue.', partial=partial)
+    frames = [{'type': 'chunk', 'content': 'First words' if partial else problem['text']},
+              {'type': kind, 'failure': problem}]
+    chunks = []
+
+    async def main():
+        async for chunk in gateway_client.stream_turn(
+                '127.0.0.1:55498', 'conv', 'hi', token='t', session=_FakeWSSession(frames)):
+            chunks.append(chunk)
+
+    with pytest.raises(GatewayError) as caught:
+        _run(main())
+    assert caught.value.code == problem['code']
+    assert ''.join(chunks) == ('First words\n\n' if partial else '') + problem['text']

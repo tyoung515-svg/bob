@@ -38,7 +38,7 @@ from tests.fake_pool import InMemoryPostgresPool
 from core.permissions import Scope, evaluate_path, scope_vouch
 
 
-SCOPE = {'may_touch': ['/family/luna/**', '/family/shared/**'],
+SCOPE = {'may_touch': ['/family/robin/**', '/family/shared/**'],
          'may_not_touch': ['/family/dad/**']}
 
 
@@ -64,9 +64,9 @@ async def request_for(method, canonical, token, *, app=None):
 
 def test_portal_claims_and_own_ttl(monkeypatch):
     monkeypatch.setattr(config, 'PORTAL_TOKEN_DAYS', 13)
-    a = decode_access_token(create_portal_token('luna', SCOPE))
-    b = decode_access_token(create_portal_token('luna', SCOPE))
-    assert a['sub'] == 'luna' and a['token_type'] == 'portal'
+    a = decode_access_token(create_portal_token('robin', SCOPE))
+    b = decode_access_token(create_portal_token('robin', SCOPE))
+    assert a['sub'] == 'robin' and a['token_type'] == 'portal'
     assert a['scope'] == SCOPE
     assert a['exp'] - a['iat'] == 13 * 86400
     assert a['jti'] != b['jti']
@@ -83,7 +83,7 @@ def test_all_portal_routes_are_actual_gateway_templates(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize('method,canonical', sorted(_PORTAL_ALLOWED_ROUTES))
 async def test_every_broker_rest_route_allowed(method, canonical):
-    request = await request_for(method, canonical, create_portal_token('luna', SCOPE))
+    request = await request_for(method, canonical, create_portal_token('robin', SCOPE))
     handler = AsyncMock(return_value=web.json_response({'ok': True}))
     assert (await auth_middleware(request, handler)).status == 200
     handler.assert_awaited_once()
@@ -98,7 +98,7 @@ async def test_every_broker_rest_route_allowed(method, canonical):
 ])
 async def test_portal_default_deny_even_in_open_mode(monkeypatch, mode, method, canonical):
     monkeypatch.setattr(config, 'AGENT_INNER_GATES', mode)
-    request = await request_for(method, canonical, create_portal_token('luna', SCOPE))
+    request = await request_for(method, canonical, create_portal_token('robin', SCOPE))
     handler = AsyncMock()
     assert (await auth_middleware(request, handler)).status == 403
     handler.assert_not_awaited()
@@ -108,7 +108,7 @@ async def test_portal_default_deny_even_in_open_mode(monkeypatch, mode, method, 
 async def test_work_scope_cannot_become_portal(monkeypatch, mode):
     monkeypatch.setattr(config, 'AGENT_INNER_GATES', mode)
     root = next(iter(_LANE_SCOPE_ROOTS.values()))
-    token = create_portal_token('luna', {'may_touch': [root + '/**']})
+    token = create_portal_token('robin', {'may_touch': [root + '/**']})
     request = await request_for('GET', '/conversations', token)
     assert (await auth_middleware(request, AsyncMock())).status == 403
 
@@ -116,7 +116,7 @@ async def test_work_scope_cannot_become_portal(monkeypatch, mode):
 @pytest.mark.parametrize('mode,expected', [('strict', 403), ('open', 200)])
 async def test_agent_existing_posture_unchanged(monkeypatch, mode, expected):
     monkeypatch.setattr(config, 'AGENT_INNER_GATES', mode)
-    request = await request_for('GET', '/teams', create_agent_token('luna', scope=SCOPE))
+    request = await request_for('GET', '/teams', create_agent_token('robin', scope=SCOPE))
     assert (await auth_middleware(request, AsyncMock(return_value=web.Response()))).status == expected
 
 
@@ -128,7 +128,7 @@ async def test_agent_existing_posture_unchanged(monkeypatch, mode, expected):
 async def test_owner_reads_never_admit_agent_or_admin(monkeypatch, mode, method, canonical):
     monkeypatch.setattr(config, 'AGENT_INNER_GATES', mode)
     from auth import create_access_token
-    for token in (create_agent_token('luna', scope=SCOPE), create_access_token('admin')):
+    for token in (create_agent_token('robin', scope=SCOPE), create_access_token('admin')):
         request = await request_for(method, canonical, token)
         handler = AsyncMock()
         assert (await auth_middleware(request, handler)).status == 403
@@ -138,12 +138,12 @@ async def test_owner_reads_never_admit_agent_or_admin(monkeypatch, mode, method,
 
 @pytest.mark.parametrize('method,canonical', sorted(_AGENT_ALLOWED_ROUTES))
 async def test_all_agent_routes_remain_allowed(method, canonical):
-    request = await request_for(method, canonical, create_agent_token('luna', scope=SCOPE))
+    request = await request_for(method, canonical, create_agent_token('robin', scope=SCOPE))
     assert (await auth_middleware(request, AsyncMock(return_value=web.Response()))).status == 200
 
 
 async def test_portal_cannot_mint():
-    request = await request_for('POST', '/auth/agent-token', create_portal_token('luna', SCOPE))
+    request = await request_for('POST', '/auth/agent-token', create_portal_token('robin', SCOPE))
     assert (await mint_agent_token(request)).status == 403
 
 
@@ -151,7 +151,7 @@ async def test_portal_cannot_mint():
                                          ('/ws/monitor', False)])
 @pytest.mark.parametrize('pattern', ['header', 'frame'])
 async def test_portal_websockets(path, allowed, pattern):
-    token = create_portal_token('luna', SCOPE)
+    token = create_portal_token('robin', SCOPE)
     headers = {'Authorization': 'Bearer ' + token} if pattern == 'header' else {}
     request = make_mocked_request('GET', path, headers=headers)
     ws = SimpleNamespace(send_json=AsyncMock(), close=AsyncMock(), receive=AsyncMock(
@@ -159,7 +159,7 @@ async def test_portal_websockets(path, allowed, pattern):
     claims, initial = await authenticate_ws(request, ws)
     assert bool(claims) == allowed
     if allowed:
-        assert claims['scope'] == SCOPE and claims['sub'] == 'luna'
+        assert claims['scope'] == SCOPE and claims['sub'] == 'robin'
         ws.close.assert_not_awaited()
     else:
         ws.close.assert_awaited_once()
@@ -167,7 +167,7 @@ async def test_portal_websockets(path, allowed, pattern):
 
 async def test_portal_work_scope_cannot_chat():
     root = next(iter(_LANE_SCOPE_ROOTS.values()))
-    token = create_portal_token('luna', {'may_touch': [root + '/**']})
+    token = create_portal_token('robin', {'may_touch': [root + '/**']})
     request = make_mocked_request('GET', '/ws/chat', headers={'Authorization': 'Bearer ' + token})
     ws = SimpleNamespace(send_json=AsyncMock(), close=AsyncMock())
     assert await authenticate_ws(request, ws, allow_agent=True) == (None, None)
@@ -176,10 +176,10 @@ async def test_portal_work_scope_cannot_chat():
 @pytest.mark.parametrize('face', ['assistant', 'planner', 'planner-codex'])
 def test_portal_scope_vouched_and_face_unrestricted(face, monkeypatch):
     monkeypatch.setattr(config, "AGENT_INNER_GATES", "strict")
-    claims = decode_access_token(create_portal_token('luna', SCOPE))
+    claims = decode_access_token(create_portal_token('robin', SCOPE))
     claims['faces'] = ['restricted-agent-face']
     assert not _face_denied_for_agent(claims, face)
-    restricted = decode_access_token(create_agent_token('luna', scope=SCOPE, faces=['restricted-agent-face']))
+    restricted = decode_access_token(create_agent_token('robin', scope=SCOPE, faces=['restricted-agent-face']))
     assert _face_denied_for_agent(restricted, face)
     assert _agent_scope_fields(claims, 'test-secret') == {
         'scope': SCOPE, 'scope_vouch': scope_vouch(SCOPE, 'test-secret')}
@@ -190,12 +190,12 @@ def test_portal_memory_confined_to_lane_and_shared(tmp_path):
     app = web.Application()
     agent_memory.setup(app, root=tmp_path)
     request = make_mocked_request('GET', '/agent-memory/status', app=app)
-    request['user'] = {'sub': 'luna-2', 'token_type': 'portal', 'scope': {
-        'may_touch': [str(tmp_path / 'luna-2') + '/**', str(tmp_path / 'shared') + '/**']}}
-    for owner in ('luna-2', 'dad', 'shared'):
+    request['user'] = {'sub': 'robin-2', 'token_type': 'portal', 'scope': {
+        'may_touch': [str(tmp_path / 'robin-2') + '/**', str(tmp_path / 'shared') + '/**']}}
+    for owner in ('robin-2', 'dad', 'shared'):
         (tmp_path / owner).mkdir()
         (tmp_path / owner / 'MEMORY.md').write_text(owner + ' private evidence')
-    assert {row['owner'] for row in agent_memory.sources(request)} == {'luna-2', 'shared'}
+    assert {row['owner'] for row in agent_memory.sources(request)} == {'robin-2', 'shared'}
     assert not agent_memory.allowed(request, 'dad')
 
 
@@ -204,13 +204,13 @@ async def test_portal_reads_only_owners_rows(kind):
     pool = InMemoryPostgresPool()
     app = web.Application()
     app[POSTGRES_POOL_KEY] = pool
-    claims = decode_access_token(create_portal_token('luna', SCOPE))
+    claims = decode_access_token(create_portal_token('robin', SCOPE))
     if kind == 'conversation':
-        own = pool.add_conversation(title='Lane evidence', user_id='luna')
+        own = pool.add_conversation(title='Lane evidence', user_id='robin')
         other = pool.add_conversation(title='Other lane', user_id='dad')
         handler, path, parameter = conversations.get_conversation, '/conversations/', 'conv_id'
     else:
-        own = pool.add_approval(user_id='luna')
+        own = pool.add_approval(user_id='robin')
         other = pool.add_approval(user_id='dad')
         handler, path, parameter = approvals.get_approval, '/approvals/', 'approval_id'
     for row, allowed in ((own, True), (other, False)):
@@ -240,18 +240,18 @@ def broker_module():
 
 
 def test_broker_accepts_portal_identity(broker_module):
-    claims = decode_access_token(create_portal_token('luna', SCOPE))
-    transport = SimpleNamespace(rest=lambda method, path: {'authenticated': True, 'user': 'luna'})
+    claims = decode_access_token(create_portal_token('robin', SCOPE))
+    transport = SimpleNamespace(rest=lambda method, path: {'authenticated': True, 'user': 'robin'})
     identity = broker_module.bind_identity(transport, claims, 'http://127.0.0.1:7836')
-    assert identity['sub'] == 'luna'
+    assert identity['sub'] == 'robin'
     assert identity['may_touch'] == SCOPE['may_touch']
     assert identity['faces'] == []
 
 
 def test_broker_reloads_renewed_token_and_rejects_identity_change(broker_module, tmp_path):
     path = tmp_path / 'broker.token'
-    first = create_portal_token('luna', SCOPE)
-    second = create_portal_token('luna', SCOPE)
+    first = create_portal_token('robin', SCOPE)
+    second = create_portal_token('robin', SCOPE)
     path.write_text(first)
     path.chmod(0o600)
     transport = broker_module.LiveTransport('http://127.0.0.1:7836', first, token_file=str(path))
@@ -265,8 +265,8 @@ def test_broker_reloads_renewed_token_and_rejects_identity_change(broker_module,
 
 def test_broker_accepts_timer_migration_from_agent_to_portal(broker_module, tmp_path):
     path = tmp_path / 'broker.token'
-    old = create_agent_token('luna', scope=SCOPE)
-    new = create_portal_token('luna', SCOPE)
+    old = create_agent_token('robin', scope=SCOPE)
+    new = create_portal_token('robin', SCOPE)
     path.write_text(new)
     path.chmod(0o600)
     transport = broker_module.LiveTransport('http://127.0.0.1:7836', old, token_file=str(path))

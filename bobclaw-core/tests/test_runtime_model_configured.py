@@ -75,7 +75,8 @@ def runtime(tmp_path, monkeypatch):
         (root / 'codex-home').mkdir(mode=0o777)
         monkeypatch.setattr(common.os, 'chmod', lambda *a: None)
     (root / "lane.env").write_text('BOB_DEFAULT_OWNER="new-lane"\n')
-    monkeypatch.setattr(model, "visible_openai_models", lambda root, **kwargs: ["account-default", "gpt-6.1-sol", "account-cheaper"])
+    monkeypatch.setattr(model, "visible_openai_models", lambda root, **kwargs: [
+        {'slug': 'account-default'}, {'slug': 'gpt-6.1-sol'}, {'slug': 'account-cheaper'}])
     model.restarts = []
     monkeypatch.setattr(model, "systemctl", lambda *a: model.restarts.append(a))
     return model, common, root
@@ -88,6 +89,28 @@ def test_default_requires_configured_provider(runtime):
         with pytest.raises(ValueError, match="needs provider"):
             model.set_default(root, backend)
     assert model.read_env(root / "lane.env").get("BOB_LANE_DEFAULT_BACKEND") is None
+
+
+def test_set_local_links_the_pc_relay_and_makes_local_a_valid_default(runtime):
+    """LT3: the relay address is fixed; only the default model comes from the caller."""
+    model, _, root = runtime
+    with pytest.raises(ValueError, match="needs provider"):
+        model.set_default(root, "local")
+    for bad in ("x\nLOCAL_URL=http://evil", "", " qwen", "a" * 201, 'q"uote'):
+        with pytest.raises(ValueError, match="model id"):
+            model.set_local(root, bad)
+    assert "LOCAL_URL" not in model.read_env(root / "lane.env")
+    result = model.set_local(root, "ollama/qwen3:4b")
+    assert result == {"ok": True, "local_url": "http://127.0.0.1:11500", "model": "ollama/qwen3:4b"}
+    values = model.read_env(root / "lane.env")
+    assert (values["LOCAL_URL"], values["PREFERRED_LOCAL_MODEL"]) == ("http://127.0.0.1:11500", "ollama/qwen3:4b")
+    assert model.set_default(root, "local") == "local"
+    assert model.status("new-lane")["ready"]
+    # Changing the link without a model keeps the chosen one.
+    assert model.set_local(root, None)["model"] == "ollama/qwen3:4b"
+    assert model.unset_local(root) == {"ok": True, "local_url": None, "default_cleared": True}
+    values = model.read_env(root / "lane.env")
+    assert not {"LOCAL_URL", "PREFERRED_LOCAL_MODEL", "BOB_LANE_DEFAULT_BACKEND"} & set(values)
 
 
 @pytest.mark.parametrize('provider', ['anthropic', 'deepseek', 'google', 'glm', 'kimi', 'qwen'])

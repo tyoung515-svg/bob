@@ -1,15 +1,17 @@
 # Security
 
-BoB 0.99.1 is intended for one owner controlling the installation. Lanes separate
+BoB 0.99.2 is intended for one owner controlling the installation. Lanes separate
 logins and files, but share backend services and database credentials. They are
 not a security wall between people who do not trust each other. Keep BoB on
-loopback and use SSH for the desktop app's remote connection.
+loopback and use SSH for the desktop app's remote connection. The one service that
+does not stay on loopback is the encrypted phone link of the packaged runtime.
 
 ## Listeners and remote access
 
 | Installation | Default listeners |
 | --- | --- |
-| Windows installer / runtime image | Each lane has loopback core/gateway/bridge ports, initially 7835/7836/8902; subsequent lanes receive unused ports. Shared Postgres 5432, Redis 6379, Qdrant 6353/6354 and the optional embedder 58081 bind loopback. Worker/control sockets are local Unix sockets. |
+| Windows installer / runtime image | Each lane has loopback core/gateway/bridge ports, initially 7835/7836/8902; subsequent lanes receive unused ports. Shared Postgres 5432, Redis 6379, Qdrant 6353/6354 and the optional embedder 58081 bind loopback. Worker/control sockets are local Unix sockets. From 0.99.2 on, the phone link below is added. |
+| Phone link (`bob-phone@<lane>`), packaged runtime 0.99.2 only | One service per lane, started with the lane even if no phone was ever paired. **It listens on all network interfaces**, not on loopback: one UDP port for IPv4 and one for IPv6. The system picks the numbers; the IPv4 one is kept and used again. No TCP port. Traffic is encrypted, and only a paired phone gets in. See [Phones](#phones). |
 | Standalone Ubuntu, native or Docker datastores | The supplied source setup starts core/gateway on loopback 7835/7836. Postgres 5432, Redis 6379 and Qdrant 6353/6354 are loopback services or loopback-published containers. It does not provision the image's bridge/workers. |
 | Manually launched code | Bare core/gateway configuration still defaults to loopback 7825/7826. The optional Claude pipeline defaults to loopback 7823. Match client URLs to the actual launcher settings. |
 
@@ -26,6 +28,10 @@ fingerprint and configure key authentication first. For example, connect to
 `example-server` using the broker launcher created by [AGENTS-SETUP.md](AGENTS-SETUP.md).
 The broker accepts only a loopback gateway URL. Its portal bearer stays on the
 server, so the gateway does not need a network listener for desktop access.
+
+The server file that the app starts over SSH runs with the rights of the SSH account. In the
+container setup of AGENTS-SETUP.md that account may run Docker, which makes it as powerful as
+root on that machine.
 
 An SSH account that can read the standalone deployment's environment/token files
 is trusted with that deployment. Runtime administration, root access and access
@@ -46,8 +52,9 @@ a human session and does not itself authorize owner-only execution decisions;
 it does allow the broker's permitted lane reads/chat. Treat possession of the
 bearer and access to the broker's operating-system account as sensitive access.
 
-Owner operations use a separate short-lived session tied to the portal identity,
-broker link and credential generation. New runtime lanes use `signed_in_user`
+Owner operations use a separate session tied to the portal identity, broker link and
+credential generation. It lasts 12 hours unless `BOB_OWNER_SESSION_SECONDS` says otherwise;
+Lock and Log out end it at once. New runtime lanes use `signed_in_user`
 work confirmations: ordinary work approval does not ask for a fresh password and
 authenticator code each time. Changing the approval policy requires those factors;
 password/factor changes use separate factor checks. The lane password does not
@@ -60,6 +67,70 @@ Postgres credentials and Redis URL. Row ownership checks are application logic,
 not separate database accounts restricting each lane's rows. A compromised trusted
 service is outside the worker filesystem boundary. Do not use this release as a
 public multi-tenant service.
+
+## Phones
+
+The packaged runtime runs one phone-link service per lane, under a user of its own. It uses
+[iroh](https://www.iroh.computer/), which makes connections between devices that are encrypted
+end to end and tied to each side's key.
+
+**What is open.** The service listens on UDP on all interfaces, one port for IPv4 and one for
+IPv6, and starts with the lane, also when no phone is paired. It opens no TCP port. You do not
+have to publish or forward anything: the container that AGENTS-SETUP.md creates publishes no
+port, and WSL is behind its own address translation by default. The iroh library also looks for
+a router with UPnP, NAT-PMP or PCP, and can ask it for a UDP port so that phones reach the server directly.
+Switch these off in the router if you do not want that. Anybody who can reach the port can try
+to connect, but a key that is not paired can only ask for pairing, with a valid code.
+
+To switch the link off, run this inside the runtime as root. An update of the runtime switches
+it on again:
+
+```bash
+systemctl disable --now bob-phone@<lane>.service
+```
+
+**What others can see.** By default the link uses the public discovery and relay servers of
+the iroh project. They help the phone and the server find each other, and pass on
+encrypted packets when no direct connection is possible. They cannot read the content, but
+they can see that two devices are connected, their network addresses, and how much data passes. To
+use relays of your own, give the service their addresses, separated by commas. Inside the
+runtime, as root, run `systemctl edit bob-phone@<lane>.service`, add these two lines, and
+restart that service:
+
+```ini
+[Service]
+Environment=BOB_PHONE_RELAYS=https://relay.example
+```
+
+This has not been tested with a private relay yet, and the public discovery service stays in use.
+
+**Pairing.** A code holds a random secret that works once and for ten minutes; the server
+stores only its hash. Scanning the code makes a request, not a connection. The phone is let
+in when the owner compares the four digits and presses **Allow** on the computer. Treat a
+code or a copied link like a password until it has expired.
+
+**What a phone may do.** The owner picks the role and can change it later.
+
+| Role | Can | Cannot |
+| --- | --- | --- |
+| Chat only | Read and write chats, rename and delete them, read shared work and project files, change the look | Approve, deny or answer requests; change the calendar, tasks, board or Library |
+| Chat and approve | The above, and decide requests, change shared work and press **Run now** | Change passwords, keys, models or approval rules, or add phones |
+
+A phone never receives the lane password, the authenticator secret or a provider key. **Remove**
+in Settings → Phones ends its access, also for a connection that is open.
+
+**On the phone.** The phone's own key and the saved chats and work data are encrypted with a
+key held by Android's Keystore, and left out of Android's backups. Anybody who can unlock the
+phone can use the app: it has no lock of its own. Notifications on the lock screen show a
+count and no content unless you change that. Low-risk requests can be decided from a notification.
+
+## Telegram and Discord
+
+These links are off until you add a bot of your own. **They are not end-to-end encrypted:**
+Telegram or Discord can read what passes. Bob answers only paired account numbers, only in
+private messages. A pairing code works once and for ten minutes, and five wrong tries cancel
+it. **Notify** lets the chat read and be told; **decide** also lets it approve. Whoever holds
+that account can then approve, so protect it with a second factor.
 
 ## Builder permissions
 
@@ -83,7 +154,13 @@ The native PC modes can authorize later actions within that grant's task/folder
 and lifetime; a fresh click is not required for every action. Protected path and
 command checks can still force approval, including in PC YOLO. Command screening
 is best-effort inspection, not a sandbox for arbitrary Windows programs.
-A server-side Builder mode cannot create this native grant.
+A server-side Builder mode cannot create this native grant. In 0.99.2, Approve and Auto
+grants last up to two hours and PC YOLO 30 minutes. This part runs only on Windows and has not been
+tested there in this release.
+
+Agents can also change the look of the app when you ask them to. Custom CSS can restyle or
+hide ordinary parts of the window. Decision cards are drawn separately, where it has no
+effect. Only paste CSS that you understand.
 
 The source setup does not provision the desktop Builder's worker boundary.
 Its `BUILD_SANDBOX=docker` setting applies to the older contract-build verification
@@ -136,6 +213,26 @@ These are provisioning modes, not a promise that copied files or manually instal
 vendor CLIs keep the same permissions. Unix mode bits do not establish a Windows
 ACL policy. Keep the WSL storage and exported backups under an appropriately
 restricted Windows account.
+
+## What BoB contacts by itself
+
+Besides the model providers and sites that you or your agents use:
+
+- The core service downloads the token-counting table of the `tiktoken` library from
+  OpenAI's public file storage when it first starts.
+- The phone link contacts the iroh project's public servers, also when no phone is paired, and
+  looks for a router with UPnP, NAT-PMP or PCP on the local network, as described above.
+- The embedder model and vendor programs are downloaded when you install or build them.
+- An agent that searches the web uses a SearXNG server on the same machine if there is one,
+  and otherwise DuckDuckGo.
+- The Local page reads model cards from huggingface.co, and on Windows it can download
+  llama.cpp from GitHub when you ask for it.
+- Telegram, Discord and a linked BoB server are contacted only after you set them up. A linked
+  server may use plain HTTP; BoB then reports the link as not encrypted. Use that only on a
+  network you trust.
+
+BoB itself sends no usage statistics, and nothing reports to this project. The bundled Codex CLI
+and Claude Code are programs of OpenAI and Anthropic with rules of their own.
 
 ## Installer and updates
 

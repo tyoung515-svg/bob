@@ -1,0 +1,7785 @@
+{
+ "v": 1,
+ "about": "Written by ref.py; do not edit. who: pc = the owner's PC, approve and chat = phone roles, agent = an outside agent for the same person. is: new, changed (existing route, additions named in note), today (existing, unchanged). op is the PC broker's name for the route, null when only phones use it. stamp values are invented.",
+ "routes": [
+  {
+   "op": "queue.list",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "GET",
+   "path": "/conversations/a2b4c6d8-1111-4c1a-8f00-000000000001/queued",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "items": [
+     {
+      "request_id": "req-90c2d418",
+      "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+      "content": "Also make the text bigger.",
+      "face_id": "builder",
+      "position": 1,
+      "mine": true,
+      "created_at": "2026-12-27T03:23:00+00:00"
+     },
+     {
+      "request_id": "req-e1f7a033",
+      "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+      "content": "And a dark version.",
+      "face_id": "builder",
+      "position": 2,
+      "mine": false,
+      "created_at": "2026-12-27T03:23:00+00:00"
+     }
+    ],
+    "limit": 20,
+    "offset": 0,
+    "total": 2,
+    "stamp": "s-08ef4"
+   }
+  },
+  {
+   "op": "queue.change",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "PATCH",
+   "path": "/conversations/a2b4c6d8-1111-4c1a-8f00-000000000001/queued/req-90c2d418",
+   "body": {
+    "content": "Also make the text much bigger."
+   },
+   "status": 200,
+   "answer": {
+    "item": {
+     "request_id": "req-90c2d418",
+     "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+     "content": "Also make the text much bigger.",
+     "face_id": "builder",
+     "position": 1,
+     "mine": true,
+     "created_at": "2026-12-27T03:23:00+00:00"
+    }
+   }
+  },
+  {
+   "op": "queue.change",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "PATCH",
+   "path": "/conversations/a2b4c6d8-1111-4c1a-8f00-000000000001/queued/req-90c2d418",
+   "body": {
+    "now": true
+   },
+   "status": 200,
+   "answer": {
+    "item": {
+     "request_id": "req-90c2d418",
+     "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+     "content": "Also make the text bigger.",
+     "face_id": "builder",
+     "position": 1,
+     "mine": true,
+     "created_at": "2026-12-27T03:23:00+00:00"
+    }
+   },
+   "note": "Send now: goes first and stops the current reply"
+  },
+  {
+   "op": "queue.remove",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "DELETE",
+   "path": "/conversations/a2b4c6d8-1111-4c1a-8f00-000000000001/queued/req-90c2d418",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "removed": true,
+    "request_id": "req-90c2d418"
+   },
+   "note": "may be repeated"
+  },
+  {
+   "op": "conversations.list",
+   "is": "changed",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "GET",
+   "path": "/conversations?limit=50&offset=0",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "items": [
+     {
+      "running": true,
+      "id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+      "title": "Change servings",
+      "face_id": "builder",
+      "model_preference": null,
+      "backend_preference": null,
+      "profile": null,
+      "locale": null,
+      "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+      "project_name": "Recipe box",
+      "updated_at": "2026-12-27T03:20:00+00:00",
+      "last_message_preview": "Make it work for any number of people.",
+      "unread": false,
+      "activity": {
+       "is": "working",
+       "text": "trying it for 10 people",
+       "since": "2026-12-27T03:20:00+00:00",
+       "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+       "face_id": "builder"
+      }
+     },
+     {
+      "running": false,
+      "id": "a2b4c6d8-1111-4c1a-8f00-000000000003",
+      "title": "Morning brief",
+      "face_id": "assistant",
+      "model_preference": null,
+      "backend_preference": null,
+      "profile": null,
+      "locale": null,
+      "project_id": null,
+      "project_name": null,
+      "updated_at": "2026-12-27T00:30:00+00:00",
+      "last_message_preview": "Three things today, and rain after four.",
+      "unread": true,
+      "activity": null
+     }
+    ],
+    "limit": 50,
+    "offset": 0,
+    "total": 2,
+    "agents": [
+     {
+      "face_id": "builder",
+      "chats": 1,
+      "working": 1,
+      "unread": 0,
+      "needs_you": 0,
+      "newest": {
+       "running": true,
+       "id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+       "title": "Change servings",
+       "face_id": "builder",
+       "model_preference": null,
+       "backend_preference": null,
+       "profile": null,
+       "locale": null,
+       "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+       "project_name": "Recipe box",
+       "updated_at": "2026-12-27T03:20:00+00:00",
+       "last_message_preview": "Make it work for any number of people.",
+       "unread": false,
+       "activity": {
+        "is": "working",
+        "text": "trying it for 10 people",
+        "since": "2026-12-27T03:20:00+00:00",
+        "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+        "face_id": "builder"
+       }
+      }
+     },
+     {
+      "face_id": "assistant",
+      "chats": 1,
+      "working": 0,
+      "unread": 1,
+      "needs_you": 0,
+      "newest": {
+       "running": false,
+       "id": "a2b4c6d8-1111-4c1a-8f00-000000000003",
+       "title": "Morning brief",
+       "face_id": "assistant",
+       "model_preference": null,
+       "backend_preference": null,
+       "profile": null,
+       "locale": null,
+       "project_id": null,
+       "project_name": null,
+       "updated_at": "2026-12-27T00:30:00+00:00",
+       "last_message_preview": "Three things today, and rain after four.",
+       "unread": true,
+       "activity": null
+      }
+     }
+    ],
+    "stamp": "s-2a2de"
+   },
+   "note": "new: the fields after project_id, total, stamp, and agents on the first page without filters"
+  },
+  {
+   "op": "conversations.list",
+   "is": "changed",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "GET",
+   "path": "/conversations?face_id=assistant&unread=1&limit=50&offset=0",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "items": [
+     {
+      "running": false,
+      "id": "a2b4c6d8-1111-4c1a-8f00-000000000003",
+      "title": "Morning brief",
+      "face_id": "assistant",
+      "model_preference": null,
+      "backend_preference": null,
+      "profile": null,
+      "locale": null,
+      "project_id": null,
+      "project_name": null,
+      "updated_at": "2026-12-27T00:30:00+00:00",
+      "last_message_preview": "Three things today, and rain after four.",
+      "unread": true,
+      "activity": null
+     }
+    ],
+    "limit": 50,
+    "offset": 0,
+    "total": 1,
+    "stamp": "s-088cd"
+   },
+   "note": "new filters: face_id, unread, running, needs_you, project_id, q; they combine"
+  },
+  {
+   "op": "conversations.list",
+   "is": "changed",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "GET",
+   "path": "/conversations?limit=50&offset=0&known=s-1a2b3",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "stamp": "s-1a2b3",
+    "unchanged": true
+   },
+   "note": "every list and page answers like this when nothing changed"
+  },
+  {
+   "op": "conversations.list",
+   "is": "changed",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "GET",
+   "path": "/conversations?project_id=7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01&limit=50&offset=0",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "items": [
+     {
+      "running": true,
+      "id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+      "title": "Change servings",
+      "face_id": "builder",
+      "model_preference": null,
+      "backend_preference": null,
+      "profile": null,
+      "locale": null,
+      "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+      "project_name": "Recipe box",
+      "updated_at": "2026-12-27T03:20:00+00:00",
+      "last_message_preview": "Make it work for any number of people.",
+      "unread": false,
+      "activity": {
+       "is": "working",
+       "text": "trying it for 10 people",
+       "since": "2026-12-27T03:20:00+00:00",
+       "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+       "face_id": "builder"
+      }
+     }
+    ],
+    "limit": 50,
+    "offset": 0,
+    "total": 1,
+    "stamp": "s-0c114"
+   },
+   "note": "one project's chats"
+  },
+  {
+   "op": "conversations.seen",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "PUT",
+   "path": "/conversations/a2b4c6d8-1111-4c1a-8f00-000000000003/seen",
+   "body": {
+    "message_id": "d0a1e2f3-2222-4d2b-9e00-000000000001"
+   },
+   "status": 200,
+   "answer": {
+    "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000003",
+    "unread": false
+   }
+  },
+  {
+   "op": "conversations.seen",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "PUT",
+   "path": "/conversations/a2b4c6d8-1111-4c1a-8f00-000000000003/seen",
+   "body": {
+    "message_id": null
+   },
+   "status": 200,
+   "answer": {
+    "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000003",
+    "unread": true
+   },
+   "note": "marks the chat unread"
+  },
+  {
+   "op": "messages.page",
+   "is": "changed",
+   "who": [
+    "pc",
+    "approve",
+    "chat",
+    "agent"
+   ],
+   "method": "GET",
+   "path": "/conversations/a2b4c6d8-1111-4c1a-8f00-000000000001/messages?limit=1",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "items": [
+     {
+      "id": "d0a1e2f3-2222-4d2b-9e00-000000000002",
+      "role": "assistant",
+      "content": "The servings button now changes every amount.",
+      "created_at": "2026-12-27T03:24:10+00:00",
+      "metadata": {
+       "request_id": "req-5b0e1c7a",
+       "steps": [
+        {
+         "n": 1,
+         "tool": "fs_read",
+         "text": "Read a project file",
+         "since": "2026-12-27T03:20:04+00:00",
+         "ms": 900,
+         "ok": true
+        }
+       ],
+       "suggestion": {
+        "v": 1,
+        "text": "Now add a button for half portions.",
+        "send": true,
+        "at": "2026-12-27T03:24:12+00:00"
+       }
+      }
+     }
+    ],
+    "has_more": true
+   },
+   "note": "new inside metadata: steps, suggestion, not_answered"
+  },
+  {
+   "op": "conversations.get",
+   "is": "changed",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "GET",
+   "path": "/conversations/a2b4c6d8-1111-4c1a-8f00-000000000001?full=1",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "running": true,
+    "id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+    "title": "Change servings",
+    "face_id": "builder",
+    "model_preference": null,
+    "backend_preference": null,
+    "profile": null,
+    "locale": null,
+    "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+    "project_name": "Recipe box",
+    "updated_at": "2026-12-27T03:20:00+00:00",
+    "last_message_preview": "Make it work for any number of people.",
+    "unread": false,
+    "activity": {
+     "is": "working",
+     "text": "trying it for 10 people",
+     "since": "2026-12-27T03:20:00+00:00",
+     "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+     "face_id": "builder"
+    },
+    "user_id": "sam",
+    "is_archived": false,
+    "project": {
+     "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+     "name": "Recipe box",
+     "board_column": "in_progress",
+     "due": "2026-12-31"
+    },
+    "app": {
+     "id": "app-recipe",
+     "revision": 43,
+     "name": "Recipe box",
+     "kind": "app",
+     "status": "ready",
+     "summary": "Family recipes that change with the number of people.",
+     "icon": null,
+     "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+     "project_name": "Recipe box",
+     "opens": "anywhere",
+     "app": {
+      "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+      "path": "recipe-box.html",
+      "updated_at": "2026-12-27T03:21:00+00:00"
+     },
+     "picture_sha256": "6c28d76e3594d5065e60a0299dfd5d97dfed62765bd31601913ade153f2c22d5",
+     "used_at": "2026-12-26T11:00:00+00:00",
+     "activity": {
+      "is": "working",
+      "text": "trying it for 10 people",
+      "since": "2026-12-27T03:20:00+00:00",
+      "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+      "face_id": "builder"
+     },
+     "created_by": {
+      "kind": "agent",
+      "name": "Builder"
+     },
+     "created_at": "2026-12-18T08:00:00+00:00",
+     "updated_at": "2026-12-27T03:21:00+00:00"
+    },
+    "model": {
+     "name": "Fjord Flash",
+     "automatic": false
+    },
+    "queued": [
+     {
+      "request_id": "req-90c2d418",
+      "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+      "content": "Also make the text bigger.",
+      "face_id": "builder",
+      "position": 1,
+      "mine": true,
+      "created_at": "2026-12-27T03:23:00+00:00"
+     },
+     {
+      "request_id": "req-e1f7a033",
+      "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+      "content": "And a dark version.",
+      "face_id": "builder",
+      "position": 2,
+      "mine": false,
+      "created_at": "2026-12-27T03:23:00+00:00"
+     }
+    ],
+    "messages": [
+     {
+      "id": "d0a1e2f3-2222-4d2b-9e00-000000000002",
+      "role": "assistant",
+      "content": "The servings button now changes every amount.",
+      "created_at": "2026-12-27T03:24:10+00:00",
+      "metadata": {
+       "request_id": "req-5b0e1c7a",
+       "steps": [
+        {
+         "n": 1,
+         "tool": "fs_read",
+         "text": "Read a project file",
+         "since": "2026-12-27T03:20:04+00:00",
+         "ms": 900,
+         "ok": true
+        }
+       ],
+       "suggestion": {
+        "v": 1,
+        "text": "Now add a button for half portions.",
+        "send": true,
+        "at": "2026-12-27T03:24:12+00:00"
+       }
+      }
+     }
+    ],
+    "has_more": true,
+    "stamp": "s-30598"
+   },
+   "note": "everything a chat screen needs in one answer; without full=1 it is as today"
+  },
+  {
+   "op": null,
+   "is": "changed",
+   "who": [
+    "approve",
+    "chat"
+   ],
+   "method": "GET",
+   "path": "/channel/waiting",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "items": [
+     {
+      "kind": "question",
+      "id": "q-14",
+      "status": "pending",
+      "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000002",
+      "summary": "Which photos should I keep?",
+      "decidable": true,
+      "data": {
+       "summary": "Which photos should I keep?",
+       "choices": [
+        "The sharp ones",
+        "All of them"
+       ],
+       "expires_at": 1798342800.0
+      },
+      "at": 1798341720.0,
+      "chat": {
+       "id": "a2b4c6d8-1111-4c1a-8f00-000000000002",
+       "title": "Tidy the photos",
+       "face_id": "builder"
+      },
+      "needs_you": true
+     }
+    ]
+   },
+   "note": "chat and needs_you are new; the rest is as today, about included"
+  },
+  {
+   "op": "projects.list",
+   "is": "changed",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "GET",
+   "path": "/projects?limit=100&offset=0",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "items": [
+     {
+      "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a02",
+      "name": "Garden planner",
+      "description": null,
+      "default_face_id": "builder",
+      "default_backend": null,
+      "updated_at": "2026-12-27T03:20:00+00:00",
+      "conversation_count": 2,
+      "board_column": "in_progress",
+      "board_position": 1,
+      "due": "2026-12-29",
+      "tasks": {
+       "open": 0,
+       "done": 0
+      },
+      "next_task": null,
+      "faces": [
+       "builder"
+      ],
+      "activity": {
+       "is": "needs_you",
+       "text": "Delete 14 files?",
+       "since": "2026-12-27T03:22:00+00:00",
+       "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000002",
+       "face_id": "builder"
+      }
+     },
+     {
+      "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+      "name": "Recipe box",
+      "description": null,
+      "default_face_id": "builder",
+      "default_backend": null,
+      "updated_at": "2026-12-27T03:20:00+00:00",
+      "conversation_count": 2,
+      "board_column": "in_progress",
+      "board_position": 2,
+      "due": "2026-12-31",
+      "tasks": {
+       "open": 3,
+       "done": 1
+      },
+      "next_task": {
+       "id": "task-spoons",
+       "title": "Round to spoons and cups"
+      },
+      "faces": [
+       "builder"
+      ],
+      "activity": {
+       "is": "working",
+       "text": "trying it for 10 people",
+       "since": "2026-12-27T03:20:00+00:00",
+       "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+       "face_id": "builder"
+      }
+     },
+     {
+      "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a03",
+      "name": "Shelf cut list",
+      "description": null,
+      "default_face_id": "builder",
+      "default_backend": null,
+      "updated_at": "2026-12-27T03:20:00+00:00",
+      "conversation_count": 2,
+      "board_column": null,
+      "board_position": null,
+      "due": "2026-12-25",
+      "tasks": {
+       "open": 2,
+       "done": 0
+      },
+      "next_task": {
+       "id": "task-brackets",
+       "title": "Order shelf brackets"
+      },
+      "faces": [
+       "builder"
+      ],
+      "activity": null
+     }
+    ],
+    "limit": 100,
+    "offset": 0,
+    "total": 3,
+    "stamp": "s-1e767"
+   },
+   "note": "board_column null: never placed, drawn at the end of Backlog"
+  },
+  {
+   "op": "projects.board",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve"
+   ],
+   "method": "PATCH",
+   "path": "/projects/7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01/board",
+   "body": {
+    "column": "review",
+    "before_id": null
+   },
+   "status": 200,
+   "answer": {
+    "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+    "board_column": "review",
+    "board_position": 1,
+    "revision": 44,
+    "change_id": 311
+   }
+  },
+  {
+   "op": "projects.list",
+   "is": "changed",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "GET",
+   "path": "/projects?q=trip&limit=100&offset=0",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "items": [],
+    "limit": 100,
+    "offset": 0,
+    "total": 0,
+    "stamp": "s-00f11"
+   },
+   "note": "nothing found, or a new account"
+  },
+  {
+   "op": "tasks.list",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "GET",
+   "path": "/tasks?project_id=7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01&done=false&limit=50&offset=0",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "items": [
+     {
+      "id": "task-spoons",
+      "revision": 40,
+      "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+      "project_name": "Recipe box",
+      "title": "Round to spoons and cups",
+      "notes": "",
+      "due": null,
+      "done_at": null,
+      "position": 1,
+      "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+      "activity": {
+       "is": "working",
+       "text": "trying it for 10 people",
+       "since": "2026-12-27T03:20:00+00:00",
+       "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+       "face_id": "builder"
+      },
+      "created_by": {
+       "kind": "person",
+       "name": "You"
+      },
+      "created_at": "2026-12-22T02:00:00+00:00",
+      "updated_at": "2026-12-22T02:00:00+00:00"
+     },
+     {
+      "id": "task-shopping",
+      "revision": 42,
+      "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+      "project_name": "Recipe box",
+      "title": "Shopping list for the week",
+      "notes": "",
+      "due": "2026-12-31",
+      "done_at": null,
+      "position": 2,
+      "conversation_id": null,
+      "activity": null,
+      "created_by": {
+       "kind": "person",
+       "name": "You"
+      },
+      "created_at": "2026-12-22T02:00:00+00:00",
+      "updated_at": "2026-12-22T02:00:00+00:00"
+     }
+    ],
+    "limit": 50,
+    "offset": 0,
+    "total": 2,
+    "stamp": "s-13104"
+   }
+  },
+  {
+   "op": "tasks.create",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve"
+   ],
+   "method": "POST",
+   "path": "/tasks",
+   "body": {
+    "id": "5f0c7a90-6a0f-4a43-9a7e-2f5f3b1d7c10",
+    "title": "Bigger text while cooking",
+    "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01"
+   },
+   "status": 201,
+   "answer": {
+    "item": {
+     "id": "5f0c7a90-6a0f-4a43-9a7e-2f5f3b1d7c10",
+     "revision": 48,
+     "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+     "project_name": "Recipe box",
+     "title": "Bigger text while cooking",
+     "notes": "",
+     "due": null,
+     "done_at": null,
+     "position": 3,
+     "conversation_id": null,
+     "activity": null,
+     "created_by": {
+      "kind": "person",
+      "name": "You"
+     },
+     "created_at": "2026-12-27T03:24:00+00:00",
+     "updated_at": "2026-12-27T03:24:00+00:00"
+    },
+    "change_id": 315
+   },
+   "note": "the same id again answers 200 with the item as it is now"
+  },
+  {
+   "op": "tasks.change",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve"
+   ],
+   "method": "PATCH",
+   "path": "/tasks/task-shopping",
+   "body": {
+    "revision": 42,
+    "done": true
+   },
+   "status": 200,
+   "answer": {
+    "item": {
+     "id": "task-shopping",
+     "revision": 49,
+     "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+     "project_name": "Recipe box",
+     "title": "Shopping list for the week",
+     "notes": "",
+     "due": "2026-12-31",
+     "done_at": "2026-12-27T03:24:30+00:00",
+     "position": 2,
+     "conversation_id": null,
+     "activity": null,
+     "created_by": {
+      "kind": "person",
+      "name": "You"
+     },
+     "created_at": "2026-12-22T02:00:00+00:00",
+     "updated_at": "2026-12-22T02:00:00+00:00"
+    },
+    "change_id": 316
+   }
+  },
+  {
+   "op": "tasks.change",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve"
+   ],
+   "method": "PATCH",
+   "path": "/tasks/task-shopping",
+   "body": {
+    "before_id": "task-spoons"
+   },
+   "status": 200,
+   "answer": {
+    "item": {
+     "id": "task-shopping",
+     "revision": 50,
+     "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+     "project_name": "Recipe box",
+     "title": "Shopping list for the week",
+     "notes": "",
+     "due": "2026-12-31",
+     "done_at": null,
+     "position": 1,
+     "conversation_id": null,
+     "activity": null,
+     "created_by": {
+      "kind": "person",
+      "name": "You"
+     },
+     "created_at": "2026-12-22T02:00:00+00:00",
+     "updated_at": "2026-12-22T02:00:00+00:00"
+    },
+    "change_id": 317
+   },
+   "note": "order: last one wins, no revision needed"
+  },
+  {
+   "op": "tasks.delete",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve"
+   ],
+   "method": "DELETE",
+   "path": "/tasks/task-shopping",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "deleted": true,
+    "id": "task-shopping",
+    "change_id": 318
+   }
+  },
+  {
+   "op": "work.undo",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve"
+   ],
+   "method": "POST",
+   "path": "/work/undo",
+   "body": {
+    "change_id": 318
+   },
+   "status": 200,
+   "answer": {
+    "kind": "task",
+    "item": {
+     "id": "task-shopping",
+     "revision": 52,
+     "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+     "project_name": "Recipe box",
+     "title": "Shopping list for the week",
+     "notes": "",
+     "due": "2026-12-31",
+     "done_at": null,
+     "position": 2,
+     "conversation_id": null,
+     "activity": null,
+     "created_by": {
+      "kind": "person",
+      "name": "You"
+     },
+     "created_at": "2026-12-22T02:00:00+00:00",
+     "updated_at": "2026-12-22T02:00:00+00:00"
+    },
+    "left": [],
+    "change_id": 319
+   },
+   "note": "left: fields someone changed later, which stay"
+  },
+  {
+   "op": "calendar.list",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "GET",
+   "path": "/calendar?from=2026-12-30&to=2026-12-31&zone=Asia/Jakarta&limit=200&offset=0",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "items": [
+     {
+      "kind": "entry",
+      "id": "cal-captions",
+      "date": "2026-12-30",
+      "start": "2026-12-30T08:00:00+07:00",
+      "end": "2026-12-30T08:00:00+07:00",
+      "state": "planned",
+      "remind_at": null,
+      "title": "Captions for new photos",
+      "who": "agent",
+      "face_id": "writer",
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "run_id": null,
+      "proposal_id": null,
+      "run_kind": null,
+      "text": null,
+      "activity": null
+     },
+     {
+      "kind": "entry",
+      "id": "cal-party",
+      "date": "2026-12-31",
+      "start": "2026-12-31",
+      "end": null,
+      "state": "planned",
+      "remind_at": null,
+      "title": "School holiday",
+      "who": "person",
+      "face_id": null,
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "run_id": null,
+      "proposal_id": null,
+      "run_kind": null,
+      "text": null,
+      "activity": null
+     },
+     {
+      "kind": "task",
+      "id": "task-shopping",
+      "date": null,
+      "start": "2026-12-31",
+      "end": null,
+      "state": "open",
+      "remind_at": null,
+      "title": "Shopping list for the week",
+      "who": "person",
+      "face_id": null,
+      "conversation_id": null,
+      "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+      "project_name": "Recipe box",
+      "run_id": null,
+      "proposal_id": null,
+      "run_kind": null,
+      "text": null,
+      "activity": null
+     },
+     {
+      "kind": "entry",
+      "id": "cal-captions",
+      "date": "2026-12-31",
+      "start": "2026-12-31T08:00:00+07:00",
+      "end": "2026-12-31T08:00:00+07:00",
+      "state": "planned",
+      "remind_at": null,
+      "title": "Captions for new photos",
+      "who": "agent",
+      "face_id": "writer",
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "run_id": null,
+      "proposal_id": null,
+      "run_kind": null,
+      "text": null,
+      "activity": null
+     },
+     {
+      "kind": "entry",
+      "id": "cal-water",
+      "date": "2026-12-31",
+      "start": "2026-12-31T17:00:00+07:00",
+      "end": "2026-12-31T17:00:00+07:00",
+      "state": "planned",
+      "remind_at": "2026-12-31T17:00:00+07:00",
+      "title": "Water the seedlings",
+      "who": "person",
+      "face_id": null,
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "run_id": null,
+      "proposal_id": null,
+      "run_kind": null,
+      "text": null,
+      "activity": null
+     }
+    ],
+    "limit": 200,
+    "offset": 0,
+    "total": 5,
+    "from": "2026-12-30",
+    "to": "2026-12-31",
+    "zone": "Asia/Jakarta",
+    "days": [
+     {
+      "date": "2026-12-30",
+      "you": false,
+      "agents": true
+     },
+     {
+      "date": "2026-12-31",
+      "you": true,
+      "agents": true
+     }
+    ],
+    "entries": {
+     "cal-water": {
+      "id": "cal-water",
+      "revision": 38,
+      "title": "Water the seedlings",
+      "who": "person",
+      "start": "2026-12-23T17:00:00+07:00",
+      "zone": "Asia/Jakarta",
+      "minutes": 0,
+      "repeat": "daily",
+      "every": 2,
+      "until": null,
+      "remind": 0,
+      "notes": "",
+      "agent": null,
+      "face_id": null,
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "created_by": {
+       "kind": "person",
+       "name": "You"
+      },
+      "created_at": "2026-12-20T02:00:00+00:00",
+      "updated_at": "2026-12-20T02:00:00+00:00"
+     },
+     "cal-party": {
+      "id": "cal-party",
+      "revision": 39,
+      "title": "School holiday",
+      "who": "person",
+      "start": "2026-12-31",
+      "zone": "Asia/Jakarta",
+      "minutes": 0,
+      "repeat": "none",
+      "every": 1,
+      "until": null,
+      "remind": null,
+      "notes": "",
+      "agent": null,
+      "face_id": null,
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "created_by": {
+       "kind": "person",
+       "name": "You"
+      },
+      "created_at": "2026-12-20T02:00:00+00:00",
+      "updated_at": "2026-12-20T02:00:00+00:00"
+     },
+     "cal-captions": {
+      "id": "cal-captions",
+      "revision": 34,
+      "title": "Captions for new photos",
+      "who": "agent",
+      "start": "2026-12-27T08:00:00+07:00",
+      "zone": "Asia/Jakarta",
+      "minutes": 0,
+      "repeat": "daily",
+      "every": 1,
+      "until": null,
+      "remind": null,
+      "notes": "",
+      "agent": {
+       "team": null,
+       "workflow": {
+        "id": "wf-captions",
+        "name": "Photo captions"
+       },
+       "task": "Write captions for the photos added since yesterday.",
+       "max_calls": 50
+      },
+      "face_id": "writer",
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "created_by": {
+       "kind": "person",
+       "name": "You"
+      },
+      "created_at": "2026-12-20T02:00:00+00:00",
+      "updated_at": "2026-12-20T02:00:00+00:00"
+     }
+    },
+    "stamp": "s-47217"
+   }
+  },
+  {
+   "op": "calendar.list",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "GET",
+   "path": "/calendar?from=2026-12-30&to=2026-12-31&zone=Asia/Jakarta&kind=entry&limit=200&offset=0",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "items": [
+     {
+      "kind": "entry",
+      "id": "cal-captions",
+      "date": "2026-12-30",
+      "start": "2026-12-30T08:00:00+07:00",
+      "end": "2026-12-30T08:00:00+07:00",
+      "state": "planned",
+      "remind_at": null,
+      "title": "Captions for new photos",
+      "who": "agent",
+      "face_id": "writer",
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "run_id": null,
+      "proposal_id": null,
+      "run_kind": null,
+      "text": null,
+      "activity": null
+     },
+     {
+      "kind": "entry",
+      "id": "cal-party",
+      "date": "2026-12-31",
+      "start": "2026-12-31",
+      "end": null,
+      "state": "planned",
+      "remind_at": null,
+      "title": "School holiday",
+      "who": "person",
+      "face_id": null,
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "run_id": null,
+      "proposal_id": null,
+      "run_kind": null,
+      "text": null,
+      "activity": null
+     },
+     {
+      "kind": "entry",
+      "id": "cal-captions",
+      "date": "2026-12-31",
+      "start": "2026-12-31T08:00:00+07:00",
+      "end": "2026-12-31T08:00:00+07:00",
+      "state": "planned",
+      "remind_at": null,
+      "title": "Captions for new photos",
+      "who": "agent",
+      "face_id": "writer",
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "run_id": null,
+      "proposal_id": null,
+      "run_kind": null,
+      "text": null,
+      "activity": null
+     },
+     {
+      "kind": "entry",
+      "id": "cal-water",
+      "date": "2026-12-31",
+      "start": "2026-12-31T17:00:00+07:00",
+      "end": "2026-12-31T17:00:00+07:00",
+      "state": "planned",
+      "remind_at": "2026-12-31T17:00:00+07:00",
+      "title": "Water the seedlings",
+      "who": "person",
+      "face_id": null,
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "run_id": null,
+      "proposal_id": null,
+      "run_kind": null,
+      "text": null,
+      "activity": null
+     }
+    ],
+    "limit": 200,
+    "offset": 0,
+    "total": 4,
+    "from": "2026-12-30",
+    "to": "2026-12-31",
+    "zone": "Asia/Jakarta",
+    "days": [
+     {
+      "date": "2026-12-30",
+      "you": false,
+      "agents": true
+     },
+     {
+      "date": "2026-12-31",
+      "you": true,
+      "agents": true
+     }
+    ],
+    "entries": {
+     "cal-water": {
+      "id": "cal-water",
+      "revision": 38,
+      "title": "Water the seedlings",
+      "who": "person",
+      "start": "2026-12-23T17:00:00+07:00",
+      "zone": "Asia/Jakarta",
+      "minutes": 0,
+      "repeat": "daily",
+      "every": 2,
+      "until": null,
+      "remind": 0,
+      "notes": "",
+      "agent": null,
+      "face_id": null,
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "created_by": {
+       "kind": "person",
+       "name": "You"
+      },
+      "created_at": "2026-12-20T02:00:00+00:00",
+      "updated_at": "2026-12-20T02:00:00+00:00"
+     },
+     "cal-party": {
+      "id": "cal-party",
+      "revision": 39,
+      "title": "School holiday",
+      "who": "person",
+      "start": "2026-12-31",
+      "zone": "Asia/Jakarta",
+      "minutes": 0,
+      "repeat": "none",
+      "every": 1,
+      "until": null,
+      "remind": null,
+      "notes": "",
+      "agent": null,
+      "face_id": null,
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "created_by": {
+       "kind": "person",
+       "name": "You"
+      },
+      "created_at": "2026-12-20T02:00:00+00:00",
+      "updated_at": "2026-12-20T02:00:00+00:00"
+     },
+     "cal-captions": {
+      "id": "cal-captions",
+      "revision": 34,
+      "title": "Captions for new photos",
+      "who": "agent",
+      "start": "2026-12-27T08:00:00+07:00",
+      "zone": "Asia/Jakarta",
+      "minutes": 0,
+      "repeat": "daily",
+      "every": 1,
+      "until": null,
+      "remind": null,
+      "notes": "",
+      "agent": {
+       "team": null,
+       "workflow": {
+        "id": "wf-captions",
+        "name": "Photo captions"
+       },
+       "task": "Write captions for the photos added since yesterday.",
+       "max_calls": 50
+      },
+      "face_id": "writer",
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "created_by": {
+       "kind": "person",
+       "name": "You"
+      },
+      "created_at": "2026-12-20T02:00:00+00:00",
+      "updated_at": "2026-12-20T02:00:00+00:00"
+     }
+    },
+    "stamp": "s-3f734"
+   },
+   "note": "for reminders; days always counts everything"
+  },
+  {
+   "op": "today",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "GET",
+   "path": "/today?date=2026-12-27&zone=Asia/Jakarta&week_from=2026-12-27",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "date": "2026-12-27",
+    "zone": "Asia/Jakarta",
+    "from": "2026-12-27T00:00:00+07:00",
+    "to": "2026-12-28T00:00:00+07:00",
+    "week": [
+     {
+      "date": "2026-12-27",
+      "you": true,
+      "agents": true
+     },
+     {
+      "date": "2026-12-28",
+      "you": false,
+      "agents": true
+     },
+     {
+      "date": "2026-12-29",
+      "you": true,
+      "agents": true
+     },
+     {
+      "date": "2026-12-30",
+      "you": false,
+      "agents": true
+     },
+     {
+      "date": "2026-12-31",
+      "you": true,
+      "agents": true
+     },
+     {
+      "date": "2027-01-01",
+      "you": false,
+      "agents": true
+     },
+     {
+      "date": "2027-01-02",
+      "you": true,
+      "agents": true
+     }
+    ],
+    "map": [
+     {
+      "who": "agent",
+      "face_id": "writer",
+      "kind": "run",
+      "id": "run-1301",
+      "state": "finished",
+      "from": "2026-12-27T04:14:00+07:00",
+      "to": "2026-12-27T05:20:00+07:00"
+     },
+     {
+      "who": "agent",
+      "face_id": "writer",
+      "kind": "run",
+      "id": "run-1302",
+      "state": "failed",
+      "from": "2026-12-27T05:40:00+07:00",
+      "to": "2026-12-27T05:41:00+07:00"
+     },
+     {
+      "who": "agent",
+      "face_id": "writer",
+      "kind": "entry",
+      "id": "cal-captions",
+      "state": "waiting",
+      "from": "2026-12-27T08:00:00+07:00",
+      "to": "2026-12-27T08:00:00+07:00"
+     },
+     {
+      "who": "agent",
+      "face_id": null,
+      "kind": "entry",
+      "id": "cal-prices",
+      "state": "due",
+      "from": "2026-12-27T10:00:00+07:00",
+      "to": "2026-12-27T10:30:00+07:00"
+     },
+     {
+      "who": "agent",
+      "face_id": "scout",
+      "kind": "run",
+      "id": "run-1303",
+      "state": "working",
+      "from": "2026-12-27T10:18:00+07:00",
+      "to": null
+     },
+     {
+      "who": "agent",
+      "face_id": "builder",
+      "kind": "chat",
+      "id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+      "state": "working",
+      "from": "2026-12-27T10:20:00+07:00",
+      "to": null
+     },
+     {
+      "who": "person",
+      "face_id": null,
+      "kind": "entry",
+      "id": "cal-lunch",
+      "state": "planned",
+      "from": "2026-12-27T12:30:00+07:00",
+      "to": "2026-12-27T14:00:00+07:00"
+     },
+     {
+      "who": "person",
+      "face_id": null,
+      "kind": "task",
+      "id": "task-brackets",
+      "state": "open",
+      "from": "2026-12-27T15:00:00+07:00",
+      "to": "2026-12-27T15:00:00+07:00"
+     },
+     {
+      "who": "person",
+      "face_id": null,
+      "kind": "entry",
+      "id": "cal-water",
+      "state": "planned",
+      "from": "2026-12-27T17:00:00+07:00",
+      "to": "2026-12-27T17:00:00+07:00"
+     },
+     {
+      "who": "agent",
+      "face_id": "assistant",
+      "kind": "timer",
+      "id": "timer-22",
+      "state": "planned",
+      "from": "2026-12-27T21:00:00+07:00",
+      "to": "2026-12-27T21:00:00+07:00"
+     }
+    ],
+    "earlier": {
+     "finished": 1,
+     "failed": 1,
+     "stopped": 0
+    },
+    "items": [
+     {
+      "kind": "task",
+      "id": "task-photos",
+      "date": null,
+      "start": "2026-12-25",
+      "end": null,
+      "state": "late",
+      "remind_at": null,
+      "title": "Pick photos for the shelf page",
+      "who": "person",
+      "face_id": null,
+      "conversation_id": null,
+      "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a03",
+      "project_name": "Shelf cut list",
+      "run_id": null,
+      "proposal_id": null,
+      "run_kind": null,
+      "text": null,
+      "activity": null
+     },
+     {
+      "kind": "run",
+      "id": "run-1301",
+      "date": null,
+      "start": "2026-12-27T04:14:00+07:00",
+      "end": "2026-12-27T05:20:00+07:00",
+      "state": "finished",
+      "remind_at": null,
+      "title": "Photo captions",
+      "who": "agent",
+      "face_id": "writer",
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "run_id": null,
+      "proposal_id": null,
+      "run_kind": "team",
+      "text": "48 captions written.",
+      "activity": null
+     },
+     {
+      "kind": "run",
+      "id": "run-1302",
+      "date": null,
+      "start": "2026-12-27T05:40:00+07:00",
+      "end": "2026-12-27T05:41:00+07:00",
+      "state": "failed",
+      "remind_at": null,
+      "title": "Newsletter draft",
+      "who": "agent",
+      "face_id": "writer",
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "run_id": null,
+      "proposal_id": null,
+      "run_kind": "team",
+      "text": "The model stopped answering.",
+      "activity": null
+     },
+     {
+      "kind": "entry",
+      "id": "cal-captions",
+      "date": "2026-12-27",
+      "start": "2026-12-27T08:00:00+07:00",
+      "end": "2026-12-27T08:00:00+07:00",
+      "state": "waiting",
+      "remind_at": null,
+      "title": "Captions for new photos",
+      "who": "agent",
+      "face_id": "writer",
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "run_id": null,
+      "proposal_id": "prop-88",
+      "run_kind": null,
+      "text": null,
+      "activity": null
+     },
+     {
+      "kind": "entry",
+      "id": "cal-prices",
+      "date": "2026-12-27",
+      "start": "2026-12-27T10:00:00+07:00",
+      "end": "2026-12-27T10:30:00+07:00",
+      "state": "due",
+      "remind_at": null,
+      "title": "Weekly price check",
+      "who": "agent",
+      "face_id": null,
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "run_id": null,
+      "proposal_id": null,
+      "run_kind": null,
+      "text": null,
+      "activity": null
+     },
+     {
+      "kind": "run",
+      "id": "run-1303",
+      "date": null,
+      "start": "2026-12-27T10:18:00+07:00",
+      "end": null,
+      "state": "working",
+      "remind_at": null,
+      "title": "Balcony planters",
+      "who": "agent",
+      "face_id": "scout",
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "run_id": null,
+      "proposal_id": null,
+      "run_kind": "team",
+      "text": null,
+      "activity": null
+     },
+     {
+      "kind": "chat",
+      "id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+      "date": null,
+      "start": "2026-12-27T10:20:00+07:00",
+      "end": null,
+      "state": "working",
+      "remind_at": null,
+      "title": "Change servings",
+      "who": "agent",
+      "face_id": "builder",
+      "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+      "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+      "project_name": "Recipe box",
+      "run_id": null,
+      "proposal_id": null,
+      "run_kind": null,
+      "text": null,
+      "activity": {
+       "is": "working",
+       "text": "trying it for 10 people",
+       "since": "2026-12-27T03:20:00+00:00",
+       "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+       "face_id": "builder"
+      }
+     },
+     {
+      "kind": "entry",
+      "id": "cal-lunch",
+      "date": "2026-12-27",
+      "start": "2026-12-27T12:30:00+07:00",
+      "end": "2026-12-27T14:00:00+07:00",
+      "state": "planned",
+      "remind_at": "2026-12-27T11:30:00+07:00",
+      "title": "Lunch with grandparents",
+      "who": "person",
+      "face_id": null,
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "run_id": null,
+      "proposal_id": null,
+      "run_kind": null,
+      "text": null,
+      "activity": null
+     },
+     {
+      "kind": "task",
+      "id": "task-brackets",
+      "date": null,
+      "start": "2026-12-27T15:00:00+07:00",
+      "end": null,
+      "state": "open",
+      "remind_at": null,
+      "title": "Order shelf brackets",
+      "who": "person",
+      "face_id": null,
+      "conversation_id": null,
+      "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a03",
+      "project_name": "Shelf cut list",
+      "run_id": null,
+      "proposal_id": null,
+      "run_kind": null,
+      "text": null,
+      "activity": null
+     },
+     {
+      "kind": "entry",
+      "id": "cal-water",
+      "date": "2026-12-27",
+      "start": "2026-12-27T17:00:00+07:00",
+      "end": "2026-12-27T17:00:00+07:00",
+      "state": "planned",
+      "remind_at": "2026-12-27T17:00:00+07:00",
+      "title": "Water the seedlings",
+      "who": "person",
+      "face_id": null,
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "run_id": null,
+      "proposal_id": null,
+      "run_kind": null,
+      "text": null,
+      "activity": null
+     },
+     {
+      "kind": "timer",
+      "id": "timer-22",
+      "date": null,
+      "start": "2026-12-27T21:00:00+07:00",
+      "end": null,
+      "state": "planned",
+      "remind_at": null,
+      "title": "Look at the tomato prices again",
+      "who": "agent",
+      "face_id": "assistant",
+      "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000003",
+      "project_id": null,
+      "project_name": null,
+      "run_id": null,
+      "proposal_id": null,
+      "run_kind": null,
+      "text": null,
+      "activity": null
+     }
+    ],
+    "total": 11,
+    "entries": {
+     "cal-lunch": {
+      "id": "cal-lunch",
+      "revision": 41,
+      "title": "Lunch with grandparents",
+      "who": "person",
+      "start": "2026-12-27T12:30:00+07:00",
+      "zone": "Asia/Jakarta",
+      "minutes": 90,
+      "repeat": "none",
+      "every": 1,
+      "until": null,
+      "remind": 60,
+      "notes": "courtyard table",
+      "agent": null,
+      "face_id": null,
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "created_by": {
+       "kind": "person",
+       "name": "You"
+      },
+      "created_at": "2026-12-20T02:00:00+00:00",
+      "updated_at": "2026-12-20T02:00:00+00:00"
+     },
+     "cal-water": {
+      "id": "cal-water",
+      "revision": 38,
+      "title": "Water the seedlings",
+      "who": "person",
+      "start": "2026-12-23T17:00:00+07:00",
+      "zone": "Asia/Jakarta",
+      "minutes": 0,
+      "repeat": "daily",
+      "every": 2,
+      "until": null,
+      "remind": 0,
+      "notes": "",
+      "agent": null,
+      "face_id": null,
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "created_by": {
+       "kind": "person",
+       "name": "You"
+      },
+      "created_at": "2026-12-20T02:00:00+00:00",
+      "updated_at": "2026-12-20T02:00:00+00:00"
+     },
+     "cal-prices": {
+      "id": "cal-prices",
+      "revision": 36,
+      "title": "Weekly price check",
+      "who": "agent",
+      "start": "2026-12-20T10:00:00+07:00",
+      "zone": "Asia/Jakarta",
+      "minutes": 30,
+      "repeat": "weekly",
+      "every": 1,
+      "until": null,
+      "remind": null,
+      "notes": "",
+      "agent": {
+       "team": "balance-budget",
+       "workflow": null,
+       "task": "Compare this week's prices with last week's.",
+       "max_calls": 50
+      },
+      "face_id": null,
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "created_by": {
+       "kind": "person",
+       "name": "You"
+      },
+      "created_at": "2026-12-20T02:00:00+00:00",
+      "updated_at": "2026-12-20T02:00:00+00:00"
+     },
+     "cal-captions": {
+      "id": "cal-captions",
+      "revision": 34,
+      "title": "Captions for new photos",
+      "who": "agent",
+      "start": "2026-12-27T08:00:00+07:00",
+      "zone": "Asia/Jakarta",
+      "minutes": 0,
+      "repeat": "daily",
+      "every": 1,
+      "until": null,
+      "remind": null,
+      "notes": "",
+      "agent": {
+       "team": null,
+       "workflow": {
+        "id": "wf-captions",
+        "name": "Photo captions"
+       },
+       "task": "Write captions for the photos added since yesterday.",
+       "max_calls": 50
+      },
+      "face_id": "writer",
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "created_by": {
+       "kind": "person",
+       "name": "You"
+      },
+      "created_at": "2026-12-20T02:00:00+00:00",
+      "updated_at": "2026-12-20T02:00:00+00:00"
+     }
+    },
+    "stamp": "s-a5e4e"
+   }
+  },
+  {
+   "op": "today",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "GET",
+   "path": "/today?date=2026-12-27&zone=Asia/Jakarta",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "date": "2026-12-27",
+    "zone": "Asia/Jakarta",
+    "from": "2026-12-27T00:00:00+07:00",
+    "to": "2026-12-28T00:00:00+07:00",
+    "week": [
+     {
+      "date": "2026-12-27",
+      "you": false,
+      "agents": false
+     },
+     {
+      "date": "2026-12-28",
+      "you": false,
+      "agents": false
+     },
+     {
+      "date": "2026-12-29",
+      "you": false,
+      "agents": false
+     },
+     {
+      "date": "2026-12-30",
+      "you": false,
+      "agents": false
+     },
+     {
+      "date": "2026-12-31",
+      "you": false,
+      "agents": false
+     },
+     {
+      "date": "2027-01-01",
+      "you": false,
+      "agents": false
+     },
+     {
+      "date": "2027-01-02",
+      "you": false,
+      "agents": false
+     }
+    ],
+    "map": [],
+    "earlier": {
+     "finished": 0,
+     "failed": 0,
+     "stopped": 0
+    },
+    "items": [],
+    "total": 0,
+    "entries": {},
+    "stamp": "s-0aa43"
+   },
+   "note": "a new account; week_from missing: the week starts on date"
+  },
+  {
+   "op": "calendar.create",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve"
+   ],
+   "method": "POST",
+   "path": "/calendar",
+   "body": {
+    "id": "0c9f7e52-92f7-4b53-9f27-57f4a0c1e001",
+    "title": "Family call",
+    "start": "2026-12-27T19:00:00+07:00",
+    "zone": "Asia/Jakarta",
+    "minutes": 45,
+    "remind": 10
+   },
+   "status": 201,
+   "answer": {
+    "item": {
+     "id": "0c9f7e52-92f7-4b53-9f27-57f4a0c1e001",
+     "revision": 53,
+     "title": "Family call",
+     "who": "person",
+     "start": "2026-12-27T19:00:00+07:00",
+     "zone": "Asia/Jakarta",
+     "minutes": 45,
+     "repeat": "none",
+     "every": 1,
+     "until": null,
+     "remind": 10,
+     "notes": "",
+     "agent": null,
+     "face_id": null,
+     "conversation_id": null,
+     "project_id": null,
+     "project_name": null,
+     "created_by": {
+      "kind": "person",
+      "name": "You"
+     },
+     "created_at": "2026-12-27T03:24:00+00:00",
+     "updated_at": "2026-12-27T03:24:00+00:00"
+    },
+    "change_id": 320
+   }
+  },
+  {
+   "op": "calendar.change",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve"
+   ],
+   "method": "PATCH",
+   "path": "/calendar/cal-lunch",
+   "body": {
+    "revision": 41,
+    "start": "2026-12-27T13:00:00+07:00"
+   },
+   "status": 200,
+   "answer": {
+    "item": {
+     "id": "cal-lunch",
+     "revision": 54,
+     "title": "Lunch with grandparents",
+     "who": "person",
+     "start": "2026-12-27T13:00:00+07:00",
+     "zone": "Asia/Jakarta",
+     "minutes": 90,
+     "repeat": "none",
+     "every": 1,
+     "until": null,
+     "remind": 60,
+     "notes": "courtyard table",
+     "agent": null,
+     "face_id": null,
+     "conversation_id": null,
+     "project_id": null,
+     "project_name": null,
+     "created_by": {
+      "kind": "person",
+      "name": "You"
+     },
+     "created_at": "2026-12-20T02:00:00+00:00",
+     "updated_at": "2026-12-20T02:00:00+00:00"
+    },
+    "change_id": 321
+   }
+  },
+  {
+   "op": "calendar.change",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve"
+   ],
+   "method": "PATCH",
+   "path": "/calendar/cal-water",
+   "body": {
+    "revision": 38,
+    "until": "2026-12-31"
+   },
+   "status": 200,
+   "answer": {
+    "item": {
+     "id": "cal-water",
+     "revision": 55,
+     "title": "Water the seedlings",
+     "who": "person",
+     "start": "2026-12-23T17:00:00+07:00",
+     "zone": "Asia/Jakarta",
+     "minutes": 0,
+     "repeat": "daily",
+     "every": 2,
+     "until": "2026-12-31",
+     "remind": 0,
+     "notes": "",
+     "agent": null,
+     "face_id": null,
+     "conversation_id": null,
+     "project_id": null,
+     "project_name": null,
+     "created_by": {
+      "kind": "person",
+      "name": "You"
+     },
+     "created_at": "2026-12-20T02:00:00+00:00",
+     "updated_at": "2026-12-20T02:00:00+00:00"
+    },
+    "change_id": 322
+   },
+   "note": "ends the repeats, keeps the past ones"
+  },
+  {
+   "op": "calendar.delete",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve"
+   ],
+   "method": "DELETE",
+   "path": "/calendar/cal-water",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "deleted": true,
+    "id": "cal-water",
+    "change_id": 323
+   },
+   "note": "removes all its repeats"
+  },
+  {
+   "op": "calendar.run",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve"
+   ],
+   "method": "POST",
+   "path": "/calendar/cal-prices/run",
+   "body": {
+    "date": "2026-12-27"
+   },
+   "status": 200,
+   "answer": {
+    "state": "ran",
+    "run_id": "run-1304",
+    "proposal_id": null,
+    "date": "2026-12-27"
+   },
+   "note": "a team; the same day again answers the same run"
+  },
+  {
+   "op": "calendar.run",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve"
+   ],
+   "method": "POST",
+   "path": "/calendar/cal-captions/run",
+   "body": {
+    "date": "2026-12-27"
+   },
+   "status": 200,
+   "answer": {
+    "state": "waiting",
+    "run_id": null,
+    "proposal_id": "prop-88",
+    "date": "2026-12-27"
+   },
+   "note": "a workflow waits under Needs you first"
+  },
+  {
+   "op": "calendar.run",
+   "is": "new",
+   "who": [
+    "pc"
+   ],
+   "method": "POST",
+   "path": "/calendar/cal-captions/run",
+   "body": {
+    "date": "2026-12-27",
+    "run_id": "run-1305"
+   },
+   "status": 200,
+   "answer": {
+    "state": "ran",
+    "run_id": "run-1305",
+    "proposal_id": null,
+    "date": "2026-12-27"
+   },
+   "note": "the PC started it itself, after needs_pc, and records it"
+  },
+  {
+   "op": "conversations.waking.timer.cancel",
+   "is": "today",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "DELETE",
+   "path": "/conversations/a2b4c6d8-1111-4c1a-8f00-000000000003/waking/timers/timer-22",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "timer_id": "timer-22",
+    "state": "cancelled",
+    "cancelled_pending": 0,
+    "already_running": false
+   }
+  },
+  {
+   "op": "library.list",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "GET",
+   "path": "/library?kind=app&limit=50&offset=0",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "items": [
+     {
+      "id": "app-recipe",
+      "revision": 43,
+      "name": "Recipe box",
+      "kind": "app",
+      "status": "ready",
+      "summary": "Family recipes that change with the number of people.",
+      "icon": null,
+      "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+      "project_name": "Recipe box",
+      "opens": "anywhere",
+      "app": {
+       "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+       "path": "recipe-box.html",
+       "updated_at": "2026-12-27T03:21:00+00:00"
+      },
+      "picture_sha256": "6c28d76e3594d5065e60a0299dfd5d97dfed62765bd31601913ade153f2c22d5",
+      "used_at": "2026-12-26T11:00:00+00:00",
+      "activity": {
+       "is": "working",
+       "text": "trying it for 10 people",
+       "since": "2026-12-27T03:20:00+00:00",
+       "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+       "face_id": "builder"
+      },
+      "created_by": {
+       "kind": "agent",
+       "name": "Builder"
+      },
+      "created_at": "2026-12-18T08:00:00+00:00",
+      "updated_at": "2026-12-27T03:21:00+00:00"
+     }
+    ],
+    "limit": 50,
+    "offset": 0,
+    "total": 1,
+    "stamp": "s-106af"
+   }
+  },
+  {
+   "op": "library.list",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "GET",
+   "path": "/library?limit=50&offset=0",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "items": [
+     {
+      "id": "app-recipe",
+      "revision": 43,
+      "name": "Recipe box",
+      "kind": "app",
+      "status": "ready",
+      "summary": "Family recipes that change with the number of people.",
+      "icon": null,
+      "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+      "project_name": "Recipe box",
+      "opens": "anywhere",
+      "app": {
+       "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+       "path": "recipe-box.html",
+       "updated_at": "2026-12-27T03:21:00+00:00"
+      },
+      "picture_sha256": "6c28d76e3594d5065e60a0299dfd5d97dfed62765bd31601913ade153f2c22d5",
+      "used_at": "2026-12-26T11:00:00+00:00",
+      "activity": {
+       "is": "working",
+       "text": "trying it for 10 people",
+       "since": "2026-12-27T03:20:00+00:00",
+       "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+       "face_id": "builder"
+      },
+      "created_by": {
+       "kind": "agent",
+       "name": "Builder"
+      },
+      "created_at": "2026-12-18T08:00:00+00:00",
+      "updated_at": "2026-12-27T03:21:00+00:00"
+     },
+     {
+      "id": "app-cutlist",
+      "revision": 21,
+      "name": "Cut list",
+      "kind": "tool",
+      "status": "ready",
+      "summary": "Works out boards with the least waste.",
+      "icon": null,
+      "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a03",
+      "project_name": "Shelf cut list",
+      "opens": "pc",
+      "app": null,
+      "picture_sha256": null,
+      "used_at": null,
+      "activity": null,
+      "created_by": {
+       "kind": "person",
+       "name": "You"
+      },
+      "created_at": "2026-12-18T08:00:00+00:00",
+      "updated_at": "2026-12-19T08:00:00+00:00"
+     }
+    ],
+    "limit": 50,
+    "offset": 0,
+    "total": 2,
+    "stamp": "s-1938a"
+   }
+  },
+  {
+   "op": "library.list",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "GET",
+   "path": "/library?kind=workflow&limit=50&offset=0",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "items": [],
+    "limit": 50,
+    "offset": 0,
+    "total": 0,
+    "stamp": "s-00ee5"
+   },
+   "note": "nothing there, or a new account"
+  },
+  {
+   "op": "library.create",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve"
+   ],
+   "method": "POST",
+   "path": "/library",
+   "body": {
+    "id": "app-cutlist",
+    "name": "Cut list",
+    "kind": "tool",
+    "status": "ready",
+    "summary": "Works out boards with the least waste.",
+    "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a03",
+    "has_command": true
+   },
+   "status": 201,
+   "answer": {
+    "item": {
+     "id": "app-cutlist",
+     "revision": 21,
+     "name": "Cut list",
+     "kind": "tool",
+     "status": "ready",
+     "summary": "Works out boards with the least waste.",
+     "icon": null,
+     "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a03",
+     "project_name": "Shelf cut list",
+     "opens": "pc",
+     "app": null,
+     "picture_sha256": null,
+     "used_at": null,
+     "activity": null,
+     "created_by": {
+      "kind": "person",
+      "name": "You"
+     },
+     "created_at": "2026-12-18T08:00:00+00:00",
+     "updated_at": "2026-12-19T08:00:00+00:00"
+    },
+    "change_id": 324
+   },
+   "note": "has_command: only a PC sends it"
+  },
+  {
+   "op": "library.change",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve"
+   ],
+   "method": "PATCH",
+   "path": "/library/app-recipe",
+   "body": {
+    "revision": 43,
+    "name": "Family recipes"
+   },
+   "status": 200,
+   "answer": {
+    "item": {
+     "id": "app-recipe",
+     "revision": 56,
+     "name": "Family recipes",
+     "kind": "app",
+     "status": "ready",
+     "summary": "Family recipes that change with the number of people.",
+     "icon": null,
+     "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+     "project_name": "Recipe box",
+     "opens": "anywhere",
+     "app": {
+      "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+      "path": "recipe-box.html",
+      "updated_at": "2026-12-27T03:21:00+00:00"
+     },
+     "picture_sha256": "6c28d76e3594d5065e60a0299dfd5d97dfed62765bd31601913ade153f2c22d5",
+     "used_at": "2026-12-26T11:00:00+00:00",
+     "activity": {
+      "is": "working",
+      "text": "trying it for 10 people",
+      "since": "2026-12-27T03:20:00+00:00",
+      "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+      "face_id": "builder"
+     },
+     "created_by": {
+      "kind": "agent",
+      "name": "Builder"
+     },
+     "created_at": "2026-12-18T08:00:00+00:00",
+     "updated_at": "2026-12-27T03:21:00+00:00"
+    },
+    "change_id": 325
+   }
+  },
+  {
+   "op": "library.change",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve"
+   ],
+   "method": "PATCH",
+   "path": "/library/app-recipe",
+   "body": {
+    "used_at": "2026-12-27T03:24:00+00:00"
+   },
+   "status": 200,
+   "answer": {
+    "item": {
+     "id": "app-recipe",
+     "revision": 43,
+     "name": "Recipe box",
+     "kind": "app",
+     "status": "ready",
+     "summary": "Family recipes that change with the number of people.",
+     "icon": null,
+     "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+     "project_name": "Recipe box",
+     "opens": "anywhere",
+     "app": {
+      "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+      "path": "recipe-box.html",
+      "updated_at": "2026-12-27T03:21:00+00:00"
+     },
+     "picture_sha256": "6c28d76e3594d5065e60a0299dfd5d97dfed62765bd31601913ade153f2c22d5",
+     "used_at": "2026-12-27T03:24:00+00:00",
+     "activity": {
+      "is": "working",
+      "text": "trying it for 10 people",
+      "since": "2026-12-27T03:20:00+00:00",
+      "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+      "face_id": "builder"
+     },
+     "created_by": {
+      "kind": "agent",
+      "name": "Builder"
+     },
+     "created_at": "2026-12-18T08:00:00+00:00",
+     "updated_at": "2026-12-27T03:21:00+00:00"
+    },
+    "change_id": null
+   },
+   "note": "sent on opening: only moves forward, no event, no revision"
+  },
+  {
+   "op": "library.delete",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve"
+   ],
+   "method": "DELETE",
+   "path": "/library/app-cutlist",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "deleted": true,
+    "id": "app-cutlist",
+    "change_id": 326
+   },
+   "note": "the project and its files stay"
+  },
+  {
+   "op": "library.picture",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "GET",
+   "path": "/library/app-recipe/picture",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "sha256": "6c28d76e3594d5065e60a0299dfd5d97dfed62765bd31601913ade153f2c22d5",
+    "mime": "image/png",
+    "bytes_b64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+   },
+   "note": "of the page with this sha256; keep it until picture_sha256 changes"
+  },
+  {
+   "op": "library.picture_set",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve"
+   ],
+   "method": "PUT",
+   "path": "/library/app-recipe/picture",
+   "body": {
+    "sha256": "6c28d76e3594d5065e60a0299dfd5d97dfed62765bd31601913ade153f2c22d5",
+    "mime": "image/png",
+    "bytes_b64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+   },
+   "status": 200,
+   "answer": {
+    "picture_sha256": "6c28d76e3594d5065e60a0299dfd5d97dfed62765bd31601913ade153f2c22d5"
+   },
+   "note": "sha256 comes from provenance of the page that was drawn"
+  },
+  {
+   "op": "builder.preview",
+   "is": "changed",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "POST",
+   "path": "/api/builder/preview",
+   "body": {
+    "contract_version": 2,
+    "library_id": "app-recipe"
+   },
+   "status": 200,
+   "answer": {
+    "path": "recipe-box.html",
+    "mime": "text/html",
+    "bytes_b64": "PCFkb2N0eXBlIGh0bWw+PHRpdGxlPlJlY2lwZSBib3g8L3RpdGxlPjxoMT5SZWNpcGUgYm94PC9oMT4=",
+    "size": 59,
+    "truncated": false,
+    "provenance": {
+     "source": "workspace",
+     "modified_at": 1798341660.0,
+     "sha256": "6c28d76e3594d5065e60a0299dfd5d97dfed62765bd31601913ade153f2c22d5"
+    }
+   },
+   "note": "library_id is new: opens the app, also when its chat was archived"
+  },
+  {
+   "op": "builder.preview",
+   "is": "today",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "POST",
+   "path": "/api/builder/preview",
+   "body": {
+    "contract_version": 2,
+    "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+    "path": "recipe-box.html"
+   },
+   "status": 200,
+   "answer": {
+    "path": "recipe-box.html",
+    "mime": "text/html",
+    "bytes_b64": "PCFkb2N0eXBlIGh0bWw+PHRpdGxlPlJlY2lwZSBib3g8L3RpdGxlPjxoMT5SZWNpcGUgYm94PC9oMT4=",
+    "size": 59,
+    "truncated": false,
+    "provenance": {
+     "source": "workspace",
+     "modified_at": 1798341660.0,
+     "sha256": "6c28d76e3594d5065e60a0299dfd5d97dfed62765bd31601913ade153f2c22d5"
+    }
+   },
+   "note": "opened to phones, for a page made in the open chat"
+  },
+  {
+   "op": "builder.project.result",
+   "is": "today",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "POST",
+   "path": "/api/builder/project.result",
+   "body": {
+    "contract_version": 2,
+    "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01"
+   },
+   "status": 200,
+   "answer": {
+    "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+    "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+    "path": "recipe-box.html"
+   },
+   "note": "opened to phones"
+  },
+  {
+   "op": "projects.get",
+   "is": "changed",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "GET",
+   "path": "/projects/7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01?full=1",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+    "name": "Recipe box",
+    "description": null,
+    "default_face_id": "builder",
+    "default_backend": null,
+    "updated_at": "2026-12-27T03:20:00+00:00",
+    "conversation_count": 2,
+    "board_column": "in_progress",
+    "board_position": 2,
+    "due": "2026-12-31",
+    "tasks": {
+     "open": 3,
+     "done": 1
+    },
+    "next_task": {
+     "id": "task-spoons",
+     "title": "Round to spoons and cups"
+    },
+    "faces": [
+     "builder"
+    ],
+    "activity": {
+     "is": "working",
+     "text": "trying it for 10 people",
+     "since": "2026-12-27T03:20:00+00:00",
+     "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+     "face_id": "builder"
+    },
+    "user_id": "sam",
+    "instructions": null,
+    "is_archived": false,
+    "created_at": "2026-12-18T08:00:00+00:00",
+    "app": {
+     "id": "app-recipe",
+     "revision": 43,
+     "name": "Recipe box",
+     "kind": "app",
+     "status": "ready",
+     "summary": "Family recipes that change with the number of people.",
+     "icon": null,
+     "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+     "project_name": "Recipe box",
+     "opens": "anywhere",
+     "app": {
+      "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+      "path": "recipe-box.html",
+      "updated_at": "2026-12-27T03:21:00+00:00"
+     },
+     "picture_sha256": "6c28d76e3594d5065e60a0299dfd5d97dfed62765bd31601913ade153f2c22d5",
+     "used_at": "2026-12-26T11:00:00+00:00",
+     "activity": {
+      "is": "working",
+      "text": "trying it for 10 people",
+      "since": "2026-12-27T03:20:00+00:00",
+      "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+      "face_id": "builder"
+     },
+     "created_by": {
+      "kind": "agent",
+      "name": "Builder"
+     },
+     "created_at": "2026-12-18T08:00:00+00:00",
+     "updated_at": "2026-12-27T03:21:00+00:00"
+    },
+    "task_items": [
+     {
+      "id": "task-spoons",
+      "revision": 40,
+      "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+      "project_name": "Recipe box",
+      "title": "Round to spoons and cups",
+      "notes": "",
+      "due": null,
+      "done_at": null,
+      "position": 1,
+      "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+      "activity": {
+       "is": "working",
+       "text": "trying it for 10 people",
+       "since": "2026-12-27T03:20:00+00:00",
+       "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+       "face_id": "builder"
+      },
+      "created_by": {
+       "kind": "person",
+       "name": "You"
+      },
+      "created_at": "2026-12-22T02:00:00+00:00",
+      "updated_at": "2026-12-22T02:00:00+00:00"
+     },
+     {
+      "id": "task-shopping",
+      "revision": 42,
+      "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+      "project_name": "Recipe box",
+      "title": "Shopping list for the week",
+      "notes": "",
+      "due": "2026-12-31",
+      "done_at": null,
+      "position": 2,
+      "conversation_id": null,
+      "activity": null,
+      "created_by": {
+       "kind": "person",
+       "name": "You"
+      },
+      "created_at": "2026-12-22T02:00:00+00:00",
+      "updated_at": "2026-12-22T02:00:00+00:00"
+     }
+    ],
+    "chats": [
+     {
+      "running": true,
+      "id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+      "title": "Change servings",
+      "face_id": "builder",
+      "model_preference": null,
+      "backend_preference": null,
+      "profile": null,
+      "locale": null,
+      "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+      "project_name": "Recipe box",
+      "updated_at": "2026-12-27T03:20:00+00:00",
+      "last_message_preview": "Make it work for any number of people.",
+      "unread": false,
+      "activity": {
+       "is": "working",
+       "text": "trying it for 10 people",
+       "since": "2026-12-27T03:20:00+00:00",
+       "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+       "face_id": "builder"
+      }
+     }
+    ],
+    "files": {
+     "attachment_id": "folder-12",
+     "items": [
+      {
+       "name": "recipe-box.html",
+       "path": "recipe-box.html",
+       "dir": false,
+       "size": 48211,
+       "modified_at": "2026-12-27T03:21:00+00:00"
+      },
+      {
+       "name": "photos",
+       "path": "photos",
+       "dir": true,
+       "size": 0,
+       "modified_at": "2026-12-25T09:00:00+00:00"
+      }
+     ],
+     "more": false
+    },
+    "stamp": "s-401da"
+   },
+   "note": "without full=1 the answer is as today"
+  },
+  {
+   "op": "projects.get",
+   "is": "changed",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "GET",
+   "path": "/projects/7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a03?full=1",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a03",
+    "name": "Shelf cut list",
+    "description": null,
+    "default_face_id": "builder",
+    "default_backend": null,
+    "updated_at": "2026-12-27T03:20:00+00:00",
+    "conversation_count": 0,
+    "board_column": null,
+    "board_position": null,
+    "due": null,
+    "tasks": {
+     "open": 0,
+     "done": 0
+    },
+    "next_task": null,
+    "faces": [],
+    "activity": null,
+    "user_id": "sam",
+    "instructions": null,
+    "is_archived": false,
+    "created_at": "2026-12-18T08:00:00+00:00",
+    "app": null,
+    "task_items": [],
+    "chats": [],
+    "files": null,
+    "stamp": "s-09f35"
+   },
+   "note": "a new project; files null: it has no folder. An empty folder has items []"
+  },
+  {
+   "op": "projects.create",
+   "is": "changed",
+   "who": [
+    "pc",
+    "approve"
+   ],
+   "method": "POST",
+   "path": "/projects",
+   "body": {
+    "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a09",
+    "name": "Weekend trip",
+    "default_face_id": "planner",
+    "board_column": "planned"
+   },
+   "status": 201,
+   "answer": {
+    "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a09",
+    "name": "Weekend trip",
+    "description": null,
+    "default_face_id": "planner",
+    "default_backend": null,
+    "updated_at": "2026-12-27T03:24:00+00:00",
+    "user_id": "sam",
+    "instructions": null,
+    "is_archived": false,
+    "created_at": "2026-12-27T03:24:00+00:00"
+   },
+   "note": "id and board_column are new and optional"
+  },
+  {
+   "op": "projects.update",
+   "is": "today",
+   "who": [
+    "pc",
+    "approve"
+   ],
+   "method": "POST",
+   "path": "/projects/7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a09",
+   "body": {
+    "name": "Lake trip"
+   },
+   "status": 200,
+   "answer": {
+    "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a09",
+    "name": "Lake trip",
+    "description": null,
+    "default_face_id": "planner",
+    "default_backend": null,
+    "updated_at": "2026-12-27T03:25:00+00:00",
+    "user_id": "sam",
+    "instructions": null,
+    "is_archived": false,
+    "created_at": "2026-12-18T08:00:00+00:00"
+   },
+   "note": "opened to phones"
+  },
+  {
+   "op": "projects.delete",
+   "is": "today",
+   "who": [
+    "pc",
+    "approve"
+   ],
+   "method": "DELETE",
+   "path": "/projects/7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a09",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "status": "archived",
+    "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a09"
+   },
+   "note": "opened to phones; its own answer is unchanged"
+  },
+  {
+   "op": "conversations.create",
+   "is": "changed",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "POST",
+   "path": "/conversations",
+   "body": {
+    "id": "a2b4c6d8-1111-4c1a-8f00-000000000009",
+    "title": "Packing list",
+    "face_id": "planner",
+    "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01"
+   },
+   "status": 201,
+   "answer": {
+    "id": "a2b4c6d8-1111-4c1a-8f00-000000000009",
+    "user_id": "sam",
+    "title": "Packing list",
+    "face_id": "planner",
+    "model_preference": null,
+    "backend_preference": null,
+    "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+    "updated_at": "2026-12-27T03:24:00+00:00",
+    "is_archived": false
+   },
+   "note": "id is new; phones may now send id and project_id"
+  },
+  {
+   "op": "conversations.create",
+   "is": "today",
+   "who": [
+    "pc",
+    "approve",
+    "chat",
+    "agent"
+   ],
+   "method": "POST",
+   "path": "/conversations",
+   "body": {
+    "title": "Change servings",
+    "face_id": "builder"
+   },
+   "status": 201,
+   "answer": {
+    "id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+    "user_id": "sam",
+    "title": "Change servings",
+    "face_id": "builder",
+    "model_preference": null,
+    "backend_preference": null,
+    "project_id": null,
+    "updated_at": "2026-12-27T10:24:00+07:00",
+    "is_archived": false
+   },
+   "note": "the server chooses the id"
+  },
+  {
+   "op": "conversations.get",
+   "is": "today",
+   "who": [
+    "pc",
+    "approve",
+    "chat",
+    "agent"
+   ],
+   "method": "GET",
+   "path": "/conversations/a2b4c6d8-1111-4c1a-8f00-000000000001",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+    "user_id": "sam",
+    "title": "Change servings",
+    "face_id": "builder",
+    "model_preference": null,
+    "backend_preference": null,
+    "project_id": null,
+    "updated_at": "2026-12-27T10:24:00+07:00",
+    "is_archived": false,
+    "running": false,
+    "profile": null,
+    "locale": null
+   }
+  },
+  {
+   "op": "conversations.assign_project",
+   "is": "today",
+   "who": [
+    "pc",
+    "approve"
+   ],
+   "method": "POST",
+   "path": "/conversations/a2b4c6d8-1111-4c1a-8f00-000000000003/project",
+   "body": {
+    "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01"
+   },
+   "status": 200,
+   "answer": {
+    "id": "a2b4c6d8-1111-4c1a-8f00-000000000003",
+    "user_id": "sam",
+    "title": "Morning brief",
+    "face_id": "assistant",
+    "model_preference": null,
+    "backend_preference": null,
+    "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+    "updated_at": "2026-12-27T03:24:00+00:00",
+    "is_archived": false
+   },
+   "note": "opened to phones; its own answer is unchanged"
+  },
+  {
+   "op": "files.roots",
+   "is": "changed",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "GET",
+   "path": "/files/roots",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "items": [
+     {
+      "attachment_id": "folder-12",
+      "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+      "label": "Recipe box",
+      "read_only": true
+     }
+    ]
+   },
+   "note": "opened to phones"
+  },
+  {
+   "op": "files.list",
+   "is": "changed",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "POST",
+   "path": "/files/list",
+   "body": {
+    "attachment_id": "folder-12",
+    "path": ""
+   },
+   "status": 200,
+   "answer": {
+    "items": [
+     {
+      "name": "recipe-box.html",
+      "path": "recipe-box.html",
+      "dir": false,
+      "size": 48211,
+      "modified_at": "2026-12-27T03:21:00+00:00"
+     },
+     {
+      "name": "photos",
+      "path": "photos",
+      "dir": true,
+      "size": 0,
+      "modified_at": "2026-12-25T09:00:00+00:00"
+     }
+    ],
+    "next_cursor": null
+   },
+   "note": "opened to phones; modified_at is new"
+  },
+  {
+   "op": "files.read",
+   "is": "changed",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "POST",
+   "path": "/files/read",
+   "body": {
+    "attachment_id": "folder-12",
+    "path": "kitchen-notes.md",
+    "offset": 0,
+    "max_bytes": 65536
+   },
+   "status": 200,
+   "answer": {
+    "content": "Tomato soup\n",
+    "encoding": "utf-8",
+    "revision": "9b7c",
+    "truncated": false,
+    "next_offset": null
+   },
+   "note": "opened to phones; its own answer is unchanged"
+  },
+  {
+   "op": "decided.list",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "GET",
+   "path": "/decided?date=2026-12-27&zone=Asia/Jakarta&limit=50&offset=0",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "items": [
+     {
+      "kind": "builder",
+      "id": "b-77",
+      "title": "Change field-guide.md?",
+      "decision": "approved",
+      "answer": null,
+      "at": "2026-12-27T02:48:00+00:00",
+      "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000002",
+      "chat_title": "Tidy the photos",
+      "face_id": "builder"
+     },
+     {
+      "kind": "question",
+      "id": "q-12",
+      "title": "Which day suits everyone?",
+      "decision": "answered",
+      "answer": "Tuesday, 6:00 PM",
+      "at": "2026-12-27T02:10:00+00:00",
+      "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000003",
+      "chat_title": "Morning brief",
+      "face_id": "assistant"
+     }
+    ],
+    "limit": 50,
+    "offset": 0,
+    "total": 2,
+    "stamp": "s-0aa73"
+   },
+   "note": "kind: approval, question, builder or job; without a chat the last three are null"
+  },
+  {
+   "op": "decided.open",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "GET",
+   "path": "/decided?id=question:q-12",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "items": [
+     {
+      "kind": "question",
+      "id": "q-12",
+      "title": "Which day suits everyone?",
+      "decision": "answered",
+      "answer": "Tuesday, 6:00 PM",
+      "at": "2026-12-27T02:10:00+00:00",
+      "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000003",
+      "chat_title": "Morning brief",
+      "face_id": "assistant",
+      "about": {
+       "title": "Which day suits everyone?",
+       "says": "Which day suits everyone?",
+       "facts": []
+      },
+      "data": {
+       "summary": "Which day suits everyone?",
+       "choices": [
+        "Tuesday, 6:00 PM",
+        "Thursday, 7:00 PM"
+       ],
+       "expires_at": null
+      },
+      "result": "Assistant went on with your answer.",
+      "message_id": "a2b4c6d8-3333-4c1a-8f00-000000000009"
+     }
+    ],
+    "limit": 50,
+    "offset": 0,
+    "total": 1,
+    "stamp": "s-0c601"
+   },
+   "note": "one decision in full, however old; about and data are what the waiting item had; result and message_id are null when Bob does not know"
+  },
+  {
+   "op": "conversations.preferences.get",
+   "is": "changed",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "GET",
+   "path": "/conversations/a2b4c6d8-1111-4c1a-8f00-000000000001/preferences",
+   "body": null,
+   "status": 200,
+   "answer": {
+    "face_id": "builder",
+    "effective": {
+     "backend": "fjord",
+     "model": "fjord-flash",
+     "source": "conversation",
+     "label": "fjord / Fjord Flash",
+     "reason": null,
+     "name": "Fjord Flash"
+    },
+    "automatic": {
+     "backend": "fjord",
+     "model": "fjord-flash",
+     "source": "default",
+     "label": "fjord / Fjord Flash",
+     "reason": null,
+     "name": "Fjord Flash"
+    },
+    "choices": [
+     {
+      "backend": "fjord",
+      "model": "fjord-flash",
+      "label": "fjord / Fjord Flash",
+      "available": true,
+      "reason": null,
+      "name": "Fjord Flash",
+      "where": "online"
+     },
+     {
+      "backend": "tern",
+      "model": "tern-max",
+      "label": "tern / Tern Max",
+      "available": false,
+      "reason": "This subscription has ended.",
+      "name": "Tern Max",
+      "where": "online"
+     },
+     {
+      "backend": "local",
+      "model": "cedar-8b",
+      "label": "local / Cedar 8B",
+      "available": true,
+      "reason": null,
+      "name": "Cedar 8B",
+      "where": "home"
+     }
+    ],
+    "effort": {
+     "choices": [
+      "low",
+      "medium",
+      "high"
+     ],
+     "value": null
+    }
+   },
+   "note": "new: name, where, automatic; reason is a plain sentence"
+  },
+  {
+   "op": "conversations.preferences.update",
+   "is": "changed",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "PATCH",
+   "path": "/conversations/a2b4c6d8-1111-4c1a-8f00-000000000001/preferences",
+   "body": {
+    "model": {
+     "backend": "local",
+     "model": "cedar-8b"
+    }
+   },
+   "status": 200,
+   "answer": {
+    "face_id": "builder",
+    "effective": {
+     "backend": "local",
+     "model": "cedar-8b",
+     "source": "conversation",
+     "label": "local / Cedar 8B",
+     "reason": null,
+     "name": "Cedar 8B"
+    },
+    "automatic": {
+     "backend": "fjord",
+     "model": "fjord-flash",
+     "source": "default",
+     "label": "fjord / Fjord Flash",
+     "reason": null,
+     "name": "Fjord Flash"
+    },
+    "choices": [
+     {
+      "backend": "fjord",
+      "model": "fjord-flash",
+      "label": "fjord / Fjord Flash",
+      "available": true,
+      "reason": null,
+      "name": "Fjord Flash",
+      "where": "online"
+     },
+     {
+      "backend": "tern",
+      "model": "tern-max",
+      "label": "tern / Tern Max",
+      "available": false,
+      "reason": "This subscription has ended.",
+      "name": "Tern Max",
+      "where": "online"
+     },
+     {
+      "backend": "local",
+      "model": "cedar-8b",
+      "label": "local / Cedar 8B",
+      "available": true,
+      "reason": null,
+      "name": "Cedar 8B",
+      "where": "home"
+     }
+    ],
+    "effort": {
+     "choices": [],
+     "value": null
+    }
+   }
+  },
+  {
+   "op": "conversations.preferences.update",
+   "is": "today",
+   "who": [
+    "pc",
+    "approve",
+    "chat"
+   ],
+   "method": "PATCH",
+   "path": "/conversations/a2b4c6d8-1111-4c1a-8f00-000000000001/preferences",
+   "body": {
+    "effort": "high"
+   },
+   "status": 200,
+   "answer": {
+    "face_id": "builder",
+    "effective": {
+     "backend": "fjord",
+     "model": "fjord-flash",
+     "source": "conversation",
+     "label": "fjord / Fjord Flash",
+     "reason": null,
+     "name": "Fjord Flash"
+    },
+    "automatic": {
+     "backend": "fjord",
+     "model": "fjord-flash",
+     "source": "default",
+     "label": "fjord / Fjord Flash",
+     "reason": null,
+     "name": "Fjord Flash"
+    },
+    "choices": [
+     {
+      "backend": "fjord",
+      "model": "fjord-flash",
+      "label": "fjord / Fjord Flash",
+      "available": true,
+      "reason": null,
+      "name": "Fjord Flash",
+      "where": "online"
+     },
+     {
+      "backend": "tern",
+      "model": "tern-max",
+      "label": "tern / Tern Max",
+      "available": false,
+      "reason": "This subscription has ended.",
+      "name": "Tern Max",
+      "where": "online"
+     },
+     {
+      "backend": "local",
+      "model": "cedar-8b",
+      "label": "local / Cedar 8B",
+      "available": true,
+      "reason": null,
+      "name": "Cedar 8B",
+      "where": "home"
+     }
+    ],
+    "effort": {
+     "choices": [
+      "low",
+      "medium",
+      "high"
+     ],
+     "value": "high"
+    }
+   },
+   "note": "null: the model's own default; model null: Automatic"
+  },
+  {
+   "op": "work.import",
+   "is": "new",
+   "who": [
+    "pc"
+   ],
+   "method": "POST",
+   "path": "/work/import",
+   "body": {
+    "device": "Desk PC",
+    "zone": "Asia/Jakarta",
+    "calendar": [
+     {
+      "id": "cal-old",
+      "title": "Bins out",
+      "who": "person",
+      "date": "2026-11-02",
+      "start": "19:30",
+      "minutes": 15,
+      "repeat": "weekly",
+      "notes": "",
+      "agent": null,
+      "runs": [],
+      "created_at": "2026-11-02T04:00:00Z"
+     },
+     {
+      "id": "cal-bad",
+      "title": "Bins out",
+      "who": "person",
+      "date": "soon",
+      "start": "19:30",
+      "minutes": 15,
+      "repeat": "weekly",
+      "notes": "",
+      "agent": null,
+      "runs": [],
+      "created_at": "2026-11-02T04:00:00Z"
+     },
+     {
+      "id": "cal-lunch",
+      "title": "Bins out",
+      "who": "person",
+      "date": "2026-11-02",
+      "start": "19:30",
+      "minutes": 15,
+      "repeat": "weekly",
+      "notes": "",
+      "agent": null,
+      "runs": [],
+      "created_at": "2026-11-02T04:00:00Z"
+     }
+    ],
+    "board": {
+     "columns": {
+      "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a03": "doing",
+      "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01": "done",
+      "gone": "done"
+     },
+     "order": [
+      "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a03",
+      "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01"
+     ]
+    },
+    "library": [
+     {
+      "id": "app-old",
+      "name": "Bin days",
+      "kind": "tool",
+      "status": "ready",
+      "summary": "",
+      "command": "C:\\tools\\bins.exe",
+      "folder": "C:\\tools",
+      "project_id": null,
+      "launch": "command",
+      "sketch_id": null,
+      "launches": 3,
+      "last_launched": null,
+      "created_at": "2026-11-05T04:00:00Z"
+     }
+    ]
+   },
+   "status": 200,
+   "answer": {
+    "moved": {
+     "calendar": 1,
+     "board": 1,
+     "library": 1
+    },
+    "kept": [
+     {
+      "kind": "calendar",
+      "id": "cal-lunch"
+     },
+     {
+      "kind": "board",
+      "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01"
+     }
+    ],
+    "skipped": [
+     {
+      "kind": "calendar",
+      "id": "cal-bad",
+      "why": "This entry could not be read."
+     },
+     {
+      "kind": "board",
+      "id": "gone",
+      "why": "That project is gone."
+     }
+    ]
+   }
+  }
+ ],
+ "frames": [
+  {
+   "from": "app",
+   "frame": {
+    "type": "follow",
+    "chats": [
+     "a2b4c6d8-1111-4c1a-8f00-000000000001"
+    ]
+   },
+   "note": "at connect, when the open chat changes, and for Check again"
+  },
+  {
+   "from": "bob",
+   "frame": {
+    "type": "following",
+    "chats": [
+     "a2b4c6d8-1111-4c1a-8f00-000000000001"
+    ],
+    "running": [
+     {
+      "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+      "request_id": "req-5b0e1c7a"
+     }
+    ],
+    "offers": [
+     "calendar.list",
+     "library.list",
+     "projects.board",
+     "projects.list",
+     "today"
+    ]
+   },
+   "note": "a reply not listed under running has ended. offers: every op here that this server has, shortened in this example"
+  },
+  {
+   "from": "bob",
+   "frame": {
+    "type": "reply_so_far",
+    "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+    "request_id": "req-5b0e1c7a",
+    "turn_origin": "owner",
+    "seq": 1798341600007,
+    "face_id": "builder",
+    "started_at": "2026-12-27T03:20:00+00:00",
+    "updated_at": "2026-12-27T03:23:50+00:00",
+    "text": "The servings button now ",
+    "steps": [
+     {
+      "n": 1,
+      "tool": "fs_read",
+      "text": "Read a project file",
+      "since": "2026-12-27T03:20:04+00:00",
+      "ms": 900,
+      "ok": true
+     },
+     {
+      "n": 2,
+      "tool": "fs_edit",
+      "text": "Changing a project file",
+      "since": "2026-12-27T03:23:49+00:00",
+      "ms": null,
+      "ok": null
+     }
+    ],
+    "question": null
+   },
+   "note": "always the first frame of a reply on a connection; text is what is not saved as a message yet"
+  },
+  {
+   "from": "bob",
+   "frame": {
+    "type": "reply_so_far",
+    "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000003",
+    "request_id": "req-e1f7a033",
+    "turn_origin": "owner",
+    "seq": 1798341840000,
+    "face_id": "assistant",
+    "started_at": "2026-12-27T03:24:00+00:00",
+    "updated_at": "2026-12-27T03:24:00+00:00",
+    "text": null,
+    "steps": [],
+    "question": null
+   },
+   "note": "a chat not in chats: text is null"
+  },
+  {
+   "from": "bob",
+   "frame": {
+    "type": "chunk",
+    "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+    "request_id": "req-5b0e1c7a",
+    "turn_origin": "owner",
+    "seq": 1798341600008,
+    "content": "changes every amount."
+   }
+  },
+  {
+   "from": "bob",
+   "frame": {
+    "type": "tool_activity",
+    "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+    "request_id": "req-5b0e1c7a",
+    "turn_origin": "owner",
+    "seq": 1798341600009,
+    "phase": "start",
+    "n": 2,
+    "tool": "fs_edit",
+    "step": "Changing a project file",
+    "since": "2026-12-27T03:23:49+00:00"
+   },
+   "note": "to phones, without args and preview"
+  },
+  {
+   "from": "bob",
+   "frame": {
+    "type": "tool_activity",
+    "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+    "request_id": "req-5b0e1c7a",
+    "turn_origin": "owner",
+    "seq": 1798341600010,
+    "phase": "result",
+    "n": 2,
+    "tool": "fs_edit",
+    "ok": true,
+    "elapsed_ms": 400,
+    "step": "Changed a project file",
+    "since": "2026-12-27T03:23:49+00:00"
+   },
+   "note": "same n: replaces the running step"
+  },
+  {
+   "from": "bob",
+   "frame": {
+    "type": "error",
+    "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+    "request_id": "req-5b0e1c7a",
+    "turn_origin": "owner",
+    "seq": 1798341600011,
+    "code": "upstream_error",
+    "message": "The model stopped answering, trying again."
+   },
+   "note": "no final: the reply goes on"
+  },
+  {
+   "from": "bob",
+   "frame": {
+    "type": "message_complete",
+    "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+    "request_id": "req-5b0e1c7a",
+    "turn_origin": "owner",
+    "seq": 1798341600012,
+    "message_id": "d0a1e2f3-2222-4d2b-9e00-000000000002",
+    "tokens_in": 5200,
+    "tokens_out": 410,
+    "elapsed_ms": 48000,
+    "step_extensions": 0,
+    "final": true
+   },
+   "note": "stopped_reason is \"user\" after Stop, \"signed_out\" after signing out"
+  },
+  {
+   "from": "bob",
+   "frame": {
+    "type": "message_complete",
+    "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+    "request_id": "req-5b0e1c7a",
+    "turn_origin": "owner",
+    "seq": 1798341860000,
+    "message_id": "d0a1e2f3-2222-4d2b-9e00-000000000002",
+    "stopped_reason": null,
+    "final": true
+   },
+   "note": "the answer to a message sent again after its reply ended: no text, read the messages. message_id is null when there is no reply"
+  },
+  {
+   "from": "bob",
+   "frame": {
+    "type": "generation_stopped",
+    "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+    "request_id": "req-5b0e1c7a",
+    "turn_origin": "owner",
+    "seq": 1798341600013,
+    "code": "superseded",
+    "final": true
+   },
+   "note": "cut by Send now or by a message without when_busy"
+  },
+  {
+   "from": "bob",
+   "frame": {
+    "type": "error",
+    "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+    "request_id": "req-5b0e1c7a",
+    "turn_origin": "owner",
+    "seq": 1798341600003,
+    "code": "core_restarting",
+    "message": "The model service refused the connection.",
+    "final": true
+   }
+  },
+  {
+   "from": "app",
+   "frame": {
+    "type": "message",
+    "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+    "content": "Also make the text bigger.",
+    "face_id": "builder",
+    "request_id": "req-90c2d418",
+    "when_busy": "queue"
+   }
+  },
+  {
+   "from": "bob",
+   "frame": {
+    "type": "queued",
+    "code": "turn_queued",
+    "message": "Bob is working; your message is queued for the next turn.",
+    "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+    "request_id": "req-90c2d418",
+    "position": 1
+   }
+  },
+  {
+   "from": "app",
+   "frame": {
+    "type": "stop_generation",
+    "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+    "request_id": "req-5b0e1c7a"
+   }
+  },
+  {
+   "from": "bob",
+   "frame": {
+    "type": "generation_stopped",
+    "code": "stopped",
+    "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+    "request_id": "req-5b0e1c7a"
+   },
+   "note": "only says Stop was heard; the final frame follows"
+  },
+  {
+   "from": "bob",
+   "frame": {
+    "type": "error",
+    "code": "no_active_generation",
+    "message": "No active generation to stop",
+    "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+    "request_id": "req-5b0e1c7a"
+   },
+   "note": "that reply had already ended; nothing else was stopped"
+  },
+  {
+   "from": "bob",
+   "frame": {
+    "type": "reply_suggestion",
+    "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+    "message_id": "d0a1e2f3-2222-4d2b-9e00-000000000002",
+    "text": "Now add a button for half portions.",
+    "send": true
+   }
+  },
+  {
+   "from": "bob",
+   "frame": {
+    "type": "work_changed",
+    "kind": "project",
+    "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+    "revision": 44,
+    "author": "You",
+    "author_kind": "person",
+    "summary": "Moved Recipe box to Review",
+    "change_id": 311
+   }
+  },
+  {
+   "from": "bob",
+   "frame": {
+    "type": "work_changed",
+    "kind": "task",
+    "id": "task-shopping",
+    "revision": 45,
+    "author": "Builder",
+    "author_kind": "agent",
+    "summary": "Shopping list for the week is due Thursday",
+    "change_id": 312
+   }
+  },
+  {
+   "from": "bob",
+   "frame": {
+    "type": "work_changed",
+    "kind": "calendar",
+    "id": "cal-lunch",
+    "revision": 46,
+    "author": "You",
+    "author_kind": "person",
+    "summary": "Lunch with grandparents moved to 1:00 PM",
+    "change_id": 313
+   }
+  },
+  {
+   "from": "bob",
+   "frame": {
+    "type": "work_changed",
+    "kind": "app",
+    "id": "app-recipe",
+    "revision": 47,
+    "author": "You",
+    "author_kind": "person",
+    "summary": "Renamed Recipe box",
+    "change_id": 314
+   }
+  },
+  {
+   "from": "bob",
+   "frame": {
+    "type": "work_changed",
+    "kind": "chat",
+    "id": "a2b4c6d8-1111-4c1a-8f00-000000000003",
+    "revision": null,
+    "author": "You",
+    "author_kind": "person",
+    "summary": "Read on another device",
+    "change_id": null
+   },
+   "note": "read, created, renamed, archived, moved to a project, or the model changed"
+  },
+  {
+   "from": "bob",
+   "frame": {
+    "type": "work_changed",
+    "kind": "queue",
+    "id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+    "revision": null,
+    "author": "You",
+    "author_kind": "person",
+    "summary": "A waiting message changed",
+    "change_id": null
+   },
+   "note": "id is the chat"
+  },
+  {
+   "from": "bob",
+   "frame": {
+    "type": "waiting_changed"
+   },
+   "note": "existing: Needs you, runs and decisions; now also sent to PCs that follow"
+  },
+  {
+   "from": "bob",
+   "frame": {
+    "type": "error",
+    "code": "queue_full",
+    "message": "20 messages are already waiting in this chat.",
+    "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+    "request_id": "req-e1f7a033"
+   },
+   "note": "a message that was not taken: final is not needed, the request id is enough"
+  },
+  {
+   "from": "bob",
+   "frame": {
+    "type": "error",
+    "code": "not_found",
+    "message": "Conversation not found or access denied",
+    "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+    "request_id": "req-e1f7a033"
+   },
+   "note": "a message that was not taken: final is not needed, the request id is enough"
+  },
+  {
+   "from": "bob",
+   "frame": {
+    "type": "error",
+    "code": "concurrency_limit",
+    "message": "Too many concurrent conversations",
+    "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+    "request_id": "req-e1f7a033"
+   },
+   "note": "a message that was not taken: final is not needed, the request id is enough"
+  },
+  {
+   "from": "bob",
+   "frame": {
+    "type": "error",
+    "code": "message_removed",
+    "message": "This message was removed before Bob read it.",
+    "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+    "request_id": "req-90c2d418",
+    "final": true
+   },
+   "note": "sent again after it was removed: take it out of the outbox"
+  },
+  {
+   "from": "bob",
+   "frame": {
+    "type": "error",
+    "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+    "request_id": "req-90c2d418",
+    "turn_origin": "owner",
+    "seq": 1798341600020,
+    "code": "turn_scope_changed",
+    "message": "This chat has changed, so Bob did not answer. Send it again.",
+    "final": true
+   },
+   "note": "a waiting message that can no longer run; it stays in the chat, marked not_answered"
+  }
+ ],
+ "errors": [
+  {
+   "method": "PATCH",
+   "path": "/tasks/task-shopping",
+   "body": {
+    "revision": 40,
+    "title": "Groceries"
+   },
+   "status": 409,
+   "answer": {
+    "error": {
+     "code": "changed",
+     "detail": "This was changed on another device. Nothing in this request was saved."
+    },
+    "fields": [
+     "title"
+    ],
+    "item": {
+     "id": "task-shopping",
+     "revision": 57,
+     "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+     "project_name": "Recipe box",
+     "title": "Weekly shopping",
+     "notes": "",
+     "due": "2026-12-31",
+     "done_at": null,
+     "position": 2,
+     "conversation_id": null,
+     "activity": null,
+     "created_by": {
+      "kind": "person",
+      "name": "You"
+     },
+     "created_at": "2026-12-22T02:00:00+00:00",
+     "updated_at": "2026-12-22T02:00:00+00:00"
+    }
+   }
+  },
+  {
+   "method": "PATCH",
+   "path": "/tasks/task-gone",
+   "body": {
+    "revision": 3,
+    "done": true
+   },
+   "status": 404,
+   "answer": {
+    "error": {
+     "code": "not_found",
+     "detail": "This was deleted or never existed."
+    }
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/tasks",
+   "body": {
+    "id": "task-gone",
+    "title": "Groceries"
+   },
+   "status": 409,
+   "answer": {
+    "error": {
+     "code": "id_taken",
+     "detail": "This was added before and then deleted. Add it again as a new one."
+    }
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/tasks",
+   "body": {
+    "id": "task-new",
+    "title": "  "
+   },
+   "status": 422,
+   "answer": {
+    "error": {
+     "code": "invalid_args",
+     "detail": "Give it a title."
+    },
+    "field": "title"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/tasks",
+   "body": {
+    "id": "task-new",
+    "title": "Buy basil",
+    "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a02"
+   },
+   "status": 422,
+   "answer": {
+    "error": {
+     "code": "invalid_args",
+     "detail": "That project was not found."
+    },
+    "field": "project_id"
+   }
+  },
+  {
+   "method": "PATCH",
+   "path": "/projects/7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01/board",
+   "body": {
+    "column": "later"
+   },
+   "status": 422,
+   "answer": {
+    "error": {
+     "code": "invalid_args",
+     "detail": "Choose Backlog, Planned, In progress, Review or Done."
+    },
+    "field": "column"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/calendar",
+   "body": {
+    "id": "cal-x",
+    "title": "Call",
+    "start": "2026-02-30T09:00:00+07:00",
+    "zone": "Asia/Jakarta",
+    "minutes": 30
+   },
+   "status": 422,
+   "answer": {
+    "error": {
+     "code": "invalid_args",
+     "detail": "That date does not exist."
+    },
+    "field": "start"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/calendar?from=2026-01-01&to=2026-12-31&zone=Asia/Jakarta",
+   "body": null,
+   "status": 422,
+   "answer": {
+    "error": {
+     "code": "invalid_args",
+     "detail": "Ask for 62 days at most."
+    },
+    "field": "to"
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/today?date=2026-12-27&zone=Jakarta",
+   "body": null,
+   "status": 422,
+   "answer": {
+    "error": {
+     "code": "invalid_args",
+     "detail": "The time zone is not known."
+    },
+    "field": "zone"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/calendar/cal-lunch/run",
+   "body": {
+    "date": "2026-12-27"
+   },
+   "status": 422,
+   "answer": {
+    "error": {
+     "code": "invalid_args",
+     "detail": "Nothing to run: this entry has no agent task."
+    }
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/calendar/cal-prices/run",
+   "body": {
+    "date": "2026-12-28"
+   },
+   "status": 422,
+   "answer": {
+    "error": {
+     "code": "invalid_args",
+     "detail": "This entry does not come on that day."
+    },
+    "field": "date"
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/calendar/cal-prices/run",
+   "body": {
+    "date": "2026-12-27"
+   },
+   "status": 409,
+   "answer": {
+    "error": {
+     "code": "cannot_run",
+     "detail": "That team is not available right now."
+    }
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/calendar/cal-captions/run",
+   "body": {
+    "date": "2026-12-27"
+   },
+   "status": 409,
+   "answer": {
+    "error": {
+     "code": "needs_pc",
+     "detail": "Open this on your PC once to choose what it may use."
+    }
+   }
+  },
+  {
+   "method": "PATCH",
+   "path": "/conversations/a2b4c6d8-1111-4c1a-8f00-000000000001/queued/req-90c2d418",
+   "body": {
+    "content": "Never mind"
+   },
+   "status": 409,
+   "answer": {
+    "error": {
+     "code": "already_started",
+     "detail": "Bob has already started on this message."
+    }
+   }
+  },
+  {
+   "method": "PATCH",
+   "path": "/conversations/a2b4c6d8-1111-4c1a-8f00-000000000001/queued/req-e1f7a033",
+   "body": {
+    "content": "Never mind"
+   },
+   "status": 403,
+   "answer": {
+    "error": {
+     "code": "channel_not_allowed",
+     "detail": "This phone can only change its own messages."
+    }
+   }
+  },
+  {
+   "method": "PATCH",
+   "path": "/conversations/a2b4c6d8-1111-4c1a-8f00-000000000001/queued/req-90c2d418",
+   "body": {
+    "content": "Never mind"
+   },
+   "status": 404,
+   "answer": {
+    "error": {
+     "code": "not_found",
+     "detail": "This message was removed or never waited here."
+    }
+   }
+  },
+  {
+   "method": "PUT",
+   "path": "/library/app-recipe/picture",
+   "body": {
+    "sha256": "6c28d76e3594d5065e60a0299dfd5d97dfed62765bd31601913ade153f2c22d5",
+    "mime": "image/png",
+    "bytes_b64": "..."
+   },
+   "status": 413,
+   "answer": {
+    "error": {
+     "code": "too_large",
+     "detail": "The picture is too large. 180 KB at most."
+    }
+   }
+  },
+  {
+   "method": "PUT",
+   "path": "/library/app-recipe/picture",
+   "body": {
+    "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "mime": "image/png",
+    "bytes_b64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+   },
+   "status": 409,
+   "answer": {
+    "error": {
+     "code": "changed",
+     "detail": "The page has changed since this picture was made."
+    }
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/library/app-cutlist/picture",
+   "body": null,
+   "status": 404,
+   "answer": {
+    "error": {
+     "code": "not_found",
+     "detail": "There is no picture yet."
+    }
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/api/builder/preview",
+   "body": {
+    "contract_version": 2,
+    "library_id": "app-recipe"
+   },
+   "status": 404,
+   "answer": {
+    "error": {
+     "code": "not_found",
+     "detail": "This page is no longer there."
+    }
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/work/undo",
+   "body": {
+    "change_id": 311
+   },
+   "status": 409,
+   "answer": {
+    "error": {
+     "code": "nothing_to_undo",
+     "detail": "Someone changed this again since. Nothing was put back."
+    }
+   }
+  },
+  {
+   "method": "PATCH",
+   "path": "/tasks/task-shopping",
+   "body": {
+    "revision": 42,
+    "done": true
+   },
+   "status": 403,
+   "answer": {
+    "error": {
+     "code": "channel_not_allowed",
+     "detail": "This phone can look but not change this."
+    }
+   }
+  },
+  {
+   "method": "POST",
+   "path": "/work/import",
+   "body": {
+    "device": "Pixel 9"
+   },
+   "status": 403,
+   "answer": {
+    "error": {
+     "code": "channel_not_allowed",
+     "detail": "This action is not available from this channel."
+    }
+   }
+  },
+  {
+   "method": "GET",
+   "path": "/today?date=2026-12-27&zone=Asia/Jakarta",
+   "body": null,
+   "status": 503,
+   "answer": {
+    "error": {
+     "code": "unavailable",
+     "detail": "Bob cannot read your calendar right now. Try again in a moment."
+    }
+   }
+  },
+  {
+   "method": "PATCH",
+   "path": "/conversations/a2b4c6d8-1111-4c1a-8f00-000000000001/preferences",
+   "body": {
+    "model": {
+     "backend": "tern",
+     "model": "tern-max"
+    }
+   },
+   "status": 400,
+   "answer": {
+    "error": {
+     "code": "invalid_pin",
+     "detail": "This subscription has ended."
+    }
+   }
+  },
+  {
+   "method": "PATCH",
+   "path": "/conversations/a2b4c6d8-1111-4c1a-8f00-000000000001/preferences",
+   "body": {
+    "effort": "high"
+   },
+   "status": 409,
+   "answer": {
+    "error": {
+     "code": "preferences_changed",
+     "detail": "These preferences changed. Open the menu and try again."
+    }
+   }
+  }
+ ],
+ "tools": [
+  {
+   "tool": "work_read",
+   "args": {
+    "kind": "tasks",
+    "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01"
+   },
+   "answer": {
+    "items": [
+     {
+      "id": "task-shopping",
+      "revision": 42,
+      "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+      "project_name": "Recipe box",
+      "title": "Shopping list for the week",
+      "notes": "",
+      "due": "2026-12-31",
+      "done_at": null,
+      "position": 2,
+      "conversation_id": null,
+      "activity": null,
+      "created_by": {
+       "kind": "person",
+       "name": "You"
+      },
+      "created_at": "2026-12-22T02:00:00+00:00",
+      "updated_at": "2026-12-22T02:00:00+00:00"
+     }
+    ],
+    "total": 1,
+    "examples": [
+     {
+      "kind": "task",
+      "action": "create",
+      "fields": {
+       "title": "Buy basil",
+       "due": "2026-12-29"
+      }
+     },
+     {
+      "kind": "task",
+      "action": "change",
+      "id": "task-shopping",
+      "fields": {
+       "done": true
+      }
+     }
+    ]
+   }
+  },
+  {
+   "tool": "work_read",
+   "args": {
+    "kind": "calendar",
+    "from": "2026-12-30",
+    "to": "2026-12-31",
+    "zone": "Asia/Jakarta"
+   },
+   "answer": "as GET /calendar, plus examples"
+  },
+  {
+   "tool": "work_change",
+   "args": {
+    "kind": "task",
+    "action": "create",
+    "fields": {
+     "title": "Buy basil",
+     "due": "2026-12-29"
+    },
+    "note": "You asked for it in this chat."
+   },
+   "answer": {
+    "done": true,
+    "summary": "Added the task Buy basil, due Tuesday.",
+    "id": "task-basil",
+    "revision": 58,
+    "change_id": 330
+   }
+  },
+  {
+   "tool": "work_change",
+   "args": {
+    "kind": "project",
+    "action": "move",
+    "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+    "fields": {
+     "column": "review"
+    }
+   },
+   "answer": {
+    "done": true,
+    "summary": "Moved Recipe box to Review.",
+    "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+    "revision": 59,
+    "change_id": 331
+   }
+  },
+  {
+   "tool": "work_change",
+   "args": {
+    "kind": "calendar",
+    "action": "change",
+    "id": "cal-lunch",
+    "fields": {
+     "start": "2026-12-27T13:00:00+07:00"
+    }
+   },
+   "when": "Bob started this turn himself",
+   "answer": {
+    "done": false,
+    "waiting": true,
+    "summary": "Waiting for you under Needs you: move Lunch with grandparents to 1:00 PM.",
+    "approval_id": "9b1c2d3e-4444-4e4e-8a00-000000000001"
+   }
+  },
+  {
+   "tool": "work_change",
+   "args": {
+    "kind": "calendar",
+    "action": "undo"
+   },
+   "answer": {
+    "done": true,
+    "summary": "Put Lunch with grandparents back to 12:30 PM.",
+    "id": "cal-lunch",
+    "revision": 60,
+    "change_id": 332,
+    "left": []
+   }
+  },
+  {
+   "tool": "work_change",
+   "args": {
+    "kind": "task",
+    "action": "change",
+    "id": "task-gone",
+    "fields": {
+     "done": true
+    }
+   },
+   "answer": {
+    "done": false,
+    "error": {
+     "code": "not_found",
+     "detail": "This was deleted or never existed."
+    }
+   }
+  }
+ ],
+ "needs_you_card": {
+  "action_type": "work_change",
+  "details": {
+   "kind": "calendar",
+   "action": "change",
+   "id": "cal-lunch",
+   "revision": 41,
+   "fields": {
+    "start": "2026-12-27T13:00:00+07:00"
+   },
+   "summary": "Move Lunch with grandparents to 1:00 PM",
+   "note": "The table is free at one."
+  },
+  "about": {
+   "v": 1,
+   "title": "Change your calendar?",
+   "facts": [
+    {
+     "label": "Change",
+     "value": "Move Lunch with grandparents to 1:00 PM"
+    }
+   ],
+   "risk": "low",
+   "risk_reason": "You can undo this at any time.",
+   "raw": true
+  }
+ },
+ "cases": [
+  {
+   "rule": "shown",
+   "name": "joins in the middle",
+   "input": {
+    "frames": [
+     {
+      "type": "reply_so_far",
+      "seq": 5,
+      "text": "Hello "
+     },
+     {
+      "type": "chunk",
+      "seq": 6,
+      "content": "there"
+     }
+    ]
+   },
+   "expect": {
+    "text": "Hello there",
+    "seq": 6,
+    "ended": false
+   }
+  },
+  {
+   "rule": "shown",
+   "name": "the same frames on two sockets",
+   "input": {
+    "frames": [
+     {
+      "type": "reply_so_far",
+      "seq": 1,
+      "text": ""
+     },
+     {
+      "type": "chunk",
+      "seq": 2,
+      "content": "Hi "
+     },
+     {
+      "type": "chunk",
+      "seq": 2,
+      "content": "Hi "
+     },
+     {
+      "type": "chunk",
+      "seq": 3,
+      "content": "you"
+     },
+     {
+      "type": "chunk",
+      "seq": 3,
+      "content": "you"
+     },
+     {
+      "type": "message_complete",
+      "seq": 4,
+      "final": true
+     }
+    ]
+   },
+   "expect": {
+    "text": "Hi you",
+    "seq": 4,
+    "ended": true
+   }
+  },
+  {
+   "rule": "shown",
+   "name": "reconnects: the text so far replaces",
+   "input": {
+    "frames": [
+     {
+      "type": "reply_so_far",
+      "seq": 1,
+      "text": ""
+     },
+     {
+      "type": "chunk",
+      "seq": 2,
+      "content": "One "
+     },
+     {
+      "type": "reply_so_far",
+      "seq": 4,
+      "text": "One two "
+     },
+     {
+      "type": "chunk",
+      "seq": 5,
+      "content": "three"
+     }
+    ]
+   },
+   "expect": {
+    "text": "One two three",
+    "seq": 5,
+    "ended": false
+   }
+  },
+  {
+   "rule": "shown",
+   "name": "an error in the middle does not end it",
+   "input": {
+    "frames": [
+     {
+      "type": "reply_so_far",
+      "seq": 1,
+      "text": ""
+     },
+     {
+      "type": "chunk",
+      "seq": 2,
+      "content": "a"
+     },
+     {
+      "type": "error",
+      "seq": 3
+     },
+     {
+      "type": "chunk",
+      "seq": 4,
+      "content": "b"
+     }
+    ]
+   },
+   "expect": {
+    "text": "ab",
+    "seq": 4,
+    "ended": false
+   }
+  },
+  {
+   "rule": "shown",
+   "name": "Bob started over: the end of the first try does not count",
+   "input": {
+    "frames": [
+     {
+      "type": "reply_so_far",
+      "seq": 5,
+      "text": "Old"
+     },
+     {
+      "type": "error",
+      "seq": 6,
+      "final": true
+     },
+     {
+      "type": "reply_so_far",
+      "seq": 40,
+      "text": ""
+     },
+     {
+      "type": "chunk",
+      "seq": 41,
+      "content": "New"
+     }
+    ]
+   },
+   "expect": {
+    "text": "New",
+    "seq": 41,
+    "ended": false
+   }
+  },
+  {
+   "rule": "shown",
+   "name": "the same last frame twice stays ended",
+   "input": {
+    "frames": [
+     {
+      "type": "reply_so_far",
+      "seq": 5,
+      "text": "Hi"
+     },
+     {
+      "type": "message_complete",
+      "seq": 6,
+      "final": true
+     },
+     {
+      "type": "reply_so_far",
+      "seq": 6,
+      "text": "Hi"
+     }
+    ]
+   },
+   "expect": {
+    "text": "Hi",
+    "seq": 6,
+    "ended": true
+   }
+  },
+  {
+   "rule": "unread",
+   "name": "Bob wrote after you looked",
+   "input": {
+    "newest_reply_at": "2026-12-27T03:24:10+00:00",
+    "seen_at": "2026-12-27T10:20:00+07:00"
+   },
+   "expect": true
+  },
+  {
+   "rule": "unread",
+   "name": "you saw it",
+   "input": {
+    "newest_reply_at": "2026-12-27T03:24:10+00:00",
+    "seen_at": "2026-12-27T10:24:10+07:00"
+   },
+   "expect": false
+  },
+  {
+   "rule": "unread",
+   "name": "never looked",
+   "input": {
+    "newest_reply_at": "2026-12-27T03:24:10+00:00",
+    "seen_at": null
+   },
+   "expect": true
+  },
+  {
+   "rule": "unread",
+   "name": "Bob never answered",
+   "input": {
+    "newest_reply_at": null,
+    "seen_at": null
+   },
+   "expect": false
+  },
+  {
+   "rule": "seen",
+   "name": "an old phone cannot move it back",
+   "input": {
+    "old": "2026-12-27T03:24:10+00:00",
+    "new": "2026-12-26T03:00:00+00:00"
+   },
+   "expect": "2026-12-27T03:24:10+00:00"
+  },
+  {
+   "rule": "change",
+   "name": "two devices, two fields: both stay",
+   "input": {
+    "now": {
+     "title": "Groceries",
+     "due": null,
+     "deleted": false
+    },
+    "base": {
+     "title": "Shop",
+     "due": null,
+     "deleted": false
+    },
+    "wanted": {
+     "due": "2026-12-31"
+    },
+    "revision": 42,
+    "seen": 40
+   },
+   "expect": {
+    "set": {
+     "due": "2026-12-31"
+    }
+   }
+  },
+  {
+   "rule": "change",
+   "name": "two devices, same field: the second is told, and nothing is saved",
+   "input": {
+    "now": {
+     "title": "Groceries",
+     "due": null,
+     "deleted": false
+    },
+    "base": {
+     "title": "Shop",
+     "due": null,
+     "deleted": false
+    },
+    "wanted": {
+     "title": "Market",
+     "due": "2026-12-31"
+    },
+    "revision": 42,
+    "seen": 40
+   },
+   "expect": {
+    "conflict": [
+     "title"
+    ]
+   }
+  },
+  {
+   "rule": "change",
+   "name": "a repeat after a lost answer changes nothing",
+   "input": {
+    "now": {
+     "title": "Market",
+     "due": null,
+     "deleted": false
+    },
+    "base": {
+     "title": "Shop",
+     "due": null,
+     "deleted": false
+    },
+    "wanted": {
+     "title": "Market"
+    },
+    "revision": 42,
+    "seen": 40
+   },
+   "expect": {
+    "set": {}
+   }
+  },
+  {
+   "rule": "change",
+   "name": "nobody touched it for a very long time",
+   "input": {
+    "now": {
+     "title": "Shop",
+     "due": null,
+     "deleted": false
+    },
+    "base": null,
+    "wanted": {
+     "title": "Market"
+    },
+    "revision": 42,
+    "seen": 42
+   },
+   "expect": {
+    "set": {
+     "title": "Market"
+    }
+   }
+  },
+  {
+   "rule": "change",
+   "name": "changed, and the log no longer goes back that far",
+   "input": {
+    "now": {
+     "title": "Groceries",
+     "due": null,
+     "deleted": false
+    },
+    "base": null,
+    "wanted": {
+     "title": "Market",
+     "deleted": false
+    },
+    "revision": 900,
+    "seen": 3
+   },
+   "expect": {
+    "conflict": [
+     "title"
+    ]
+   }
+  },
+  {
+   "rule": "change",
+   "name": "no revision sent: it is simply made",
+   "input": {
+    "now": {
+     "title": "Groceries",
+     "due": null,
+     "deleted": false
+    },
+    "base": null,
+    "wanted": {
+     "title": "Market"
+    },
+    "revision": 42,
+    "seen": null
+   },
+   "expect": {
+    "set": {
+     "title": "Market"
+    }
+   }
+  },
+  {
+   "rule": "change",
+   "name": "two parts of one agent plan",
+   "input": {
+    "now": {
+     "agent.task": "Compare prices",
+     "agent.max_calls": 50
+    },
+    "base": {
+     "agent.task": "Compare",
+     "agent.max_calls": 50
+    },
+    "wanted": {
+     "agent.max_calls": 80
+    },
+    "revision": 42,
+    "seen": 40
+   },
+   "expect": {
+    "set": {
+     "agent.max_calls": 80
+    }
+   }
+  },
+  {
+   "rule": "undo",
+   "name": "puts one change back",
+   "input": {
+    "now": {
+     "title": "Market",
+     "due": null,
+     "deleted": false
+    },
+    "before": {
+     "title": "Shop",
+     "due": null,
+     "deleted": false
+    },
+    "after": {
+     "title": "Market",
+     "due": null,
+     "deleted": false
+    }
+   },
+   "expect": {
+    "set": {
+     "title": "Shop"
+    },
+    "left": []
+   }
+  },
+  {
+   "rule": "undo",
+   "name": "a later edit stays",
+   "input": {
+    "now": {
+     "title": "Later",
+     "due": "2026-12-31",
+     "deleted": false
+    },
+    "before": {
+     "title": "Shop",
+     "due": null,
+     "deleted": false
+    },
+    "after": {
+     "title": "Market",
+     "due": "2026-12-31",
+     "deleted": false
+    }
+   },
+   "expect": {
+    "set": {
+     "due": null
+    },
+    "left": [
+     "title"
+    ]
+   }
+  },
+  {
+   "rule": "undo",
+   "name": "undoing a delete brings it back",
+   "input": {
+    "now": {
+     "title": "Shop",
+     "due": null,
+     "deleted": true
+    },
+    "before": {
+     "title": "Shop",
+     "due": null,
+     "deleted": false
+    },
+    "after": {
+     "title": "Shop",
+     "due": null,
+     "deleted": true
+    }
+   },
+   "expect": {
+    "set": {
+     "deleted": false
+    },
+    "left": []
+   }
+  },
+  {
+   "rule": "undo",
+   "name": "sent twice: already back, nothing left",
+   "input": {
+    "now": {
+     "title": "Shop",
+     "due": null,
+     "deleted": false
+    },
+    "before": {
+     "title": "Shop",
+     "due": null,
+     "deleted": false
+    },
+    "after": {
+     "title": "Market",
+     "due": null,
+     "deleted": false
+    }
+   },
+   "expect": {
+    "set": {},
+    "left": []
+   }
+  },
+  {
+   "rule": "place",
+   "name": "above another card",
+   "input": {
+    "columns": {
+     "backlog": [],
+     "planned": [
+      "a",
+      "b"
+     ],
+     "in_progress": [],
+     "review": [
+      "c",
+      "d"
+     ],
+     "done": []
+    },
+    "card": "a",
+    "to": "review",
+    "before": "d"
+   },
+   "expect": {
+    "backlog": [],
+    "planned": [
+     "b"
+    ],
+    "in_progress": [],
+    "review": [
+     "c",
+     "a",
+     "d"
+    ],
+    "done": []
+   }
+  },
+  {
+   "rule": "place",
+   "name": "no card given: the end",
+   "input": {
+    "columns": {
+     "backlog": [],
+     "planned": [
+      "a",
+      "b"
+     ],
+     "in_progress": [],
+     "review": [],
+     "done": []
+    },
+    "card": "a",
+    "to": "planned",
+    "before": null
+   },
+   "expect": {
+    "backlog": [],
+    "planned": [
+     "b",
+     "a"
+    ],
+    "in_progress": [],
+    "review": [],
+    "done": []
+   }
+  },
+  {
+   "rule": "place",
+   "name": "that card has left: the end",
+   "input": {
+    "columns": {
+     "backlog": [],
+     "planned": [
+      "a"
+     ],
+     "in_progress": [],
+     "review": [
+      "c"
+     ],
+     "done": [
+      "d"
+     ]
+    },
+    "card": "a",
+    "to": "review",
+    "before": "d"
+   },
+   "expect": {
+    "backlog": [],
+    "planned": [],
+    "in_progress": [],
+    "review": [
+     "c",
+     "a"
+    ],
+    "done": [
+     "d"
+    ]
+   }
+  },
+  {
+   "rule": "place",
+   "name": "above a card that was never placed",
+   "input": {
+    "columns": {
+     "backlog": [
+      "a"
+     ],
+     "planned": [
+      "c"
+     ],
+     "in_progress": [],
+     "review": [],
+     "done": []
+    },
+    "card": "c",
+    "to": "backlog",
+    "before": "y",
+    "loose": [
+     "x",
+     "y",
+     "z"
+    ]
+   },
+   "expect": {
+    "backlog": [
+     "a",
+     "x",
+     "c",
+     "y"
+    ],
+    "planned": [],
+    "in_progress": [],
+    "review": [],
+    "done": []
+   }
+  },
+  {
+   "rule": "place",
+   "name": "above itself: nothing moves",
+   "input": {
+    "columns": {
+     "backlog": [],
+     "planned": [
+      "a",
+      "b"
+     ],
+     "in_progress": [],
+     "review": [],
+     "done": []
+    },
+    "card": "a",
+    "to": "planned",
+    "before": "a"
+   },
+   "expect": {
+    "backlog": [],
+    "planned": [
+     "a",
+     "b"
+    ],
+    "in_progress": [],
+    "review": [],
+    "done": []
+   }
+  },
+  {
+   "rule": "occurrences",
+   "name": "clocks go forward: 09:00 stays 09:00",
+   "input": {
+    "entry": {
+     "start": "2027-03-13T09:00:00-05:00",
+     "zone": "America/New_York",
+     "minutes": 30,
+     "remind": null,
+     "repeat": "daily"
+    },
+    "first": "2027-03-13",
+    "last": "2027-03-14",
+    "zone": "America/New_York"
+   },
+   "expect": [
+    {
+     "date": "2027-03-13",
+     "start": "2027-03-13T09:00:00-05:00",
+     "end": "2027-03-13T09:30:00-05:00",
+     "remind_at": null
+    },
+    {
+     "date": "2027-03-14",
+     "start": "2027-03-14T09:00:00-04:00",
+     "end": "2027-03-14T09:30:00-04:00",
+     "remind_at": null
+    }
+   ]
+  },
+  {
+   "rule": "occurrences",
+   "name": "a skipped time moves forward one hour, that day only",
+   "input": {
+    "entry": {
+     "start": "2027-03-13T02:30:00-05:00",
+     "zone": "America/New_York",
+     "minutes": 30,
+     "remind": null,
+     "repeat": "daily"
+    },
+    "first": "2027-03-14",
+    "last": "2027-03-15",
+    "zone": "America/New_York"
+   },
+   "expect": [
+    {
+     "date": "2027-03-14",
+     "start": "2027-03-14T03:30:00-04:00",
+     "end": "2027-03-14T04:00:00-04:00",
+     "remind_at": null
+    },
+    {
+     "date": "2027-03-15",
+     "start": "2027-03-15T02:30:00-04:00",
+     "end": "2027-03-15T03:00:00-04:00",
+     "remind_at": null
+    }
+   ]
+  },
+  {
+   "rule": "occurrences",
+   "name": "a repeated time is used once, the first",
+   "input": {
+    "entry": {
+     "start": "2026-10-31T01:30:00-04:00",
+     "zone": "America/New_York",
+     "minutes": 30,
+     "remind": null,
+     "repeat": "daily"
+    },
+    "first": "2026-11-01",
+    "last": "2026-11-01",
+    "zone": "America/New_York"
+   },
+   "expect": [
+    {
+     "date": "2026-11-01",
+     "start": "2026-11-01T01:30:00-04:00",
+     "end": "2026-11-01T01:00:00-05:00",
+     "remind_at": null
+    }
+   ]
+  },
+  {
+   "rule": "occurrences",
+   "name": "Jakarta has no clock changes",
+   "input": {
+    "entry": {
+     "start": "2026-12-27T09:00:00+07:00",
+     "zone": "Asia/Jakarta",
+     "minutes": 30,
+     "remind": 15,
+     "repeat": "weekly"
+    },
+    "first": "2027-03-14",
+    "last": "2027-03-14",
+    "zone": "Asia/Jakarta"
+   },
+   "expect": [
+    {
+     "date": "2027-03-14",
+     "start": "2027-03-14T09:00:00+07:00",
+     "end": "2027-03-14T09:30:00+07:00",
+     "remind_at": "2027-03-14T08:45:00+07:00"
+    }
+   ]
+  },
+  {
+   "rule": "occurrences",
+   "name": "made in New York, seen in Jakarta",
+   "input": {
+    "entry": {
+     "start": "2026-12-27T22:00:00-05:00",
+     "zone": "America/New_York",
+     "minutes": 30,
+     "remind": null
+    },
+    "first": "2026-12-28",
+    "last": "2026-12-28",
+    "zone": "Asia/Jakarta"
+   },
+   "expect": [
+    {
+     "date": "2026-12-27",
+     "start": "2026-12-28T10:00:00+07:00",
+     "end": "2026-12-28T10:30:00+07:00",
+     "remind_at": null
+    }
+   ]
+  },
+  {
+   "rule": "occurrences",
+   "name": "the moment wins when the offset is another zone's",
+   "input": {
+    "entry": {
+     "start": "2026-12-27T02:00:00+00:00",
+     "zone": "Asia/Jakarta",
+     "minutes": 30,
+     "remind": null
+    },
+    "first": "2026-12-27",
+    "last": "2026-12-27",
+    "zone": "Asia/Jakarta"
+   },
+   "expect": [
+    {
+     "date": "2026-12-27",
+     "start": "2026-12-27T09:00:00+07:00",
+     "end": "2026-12-27T09:30:00+07:00",
+     "remind_at": null
+    }
+   ]
+  },
+  {
+   "rule": "occurrences",
+   "name": "the 31st: months without one are left out",
+   "input": {
+    "entry": {
+     "start": "2026-12-31",
+     "zone": "Asia/Jakarta",
+     "minutes": 0,
+     "remind": null,
+     "repeat": "monthly"
+    },
+    "first": "2027-01-31",
+    "last": "2027-03-31",
+    "zone": "Asia/Jakarta"
+   },
+   "expect": [
+    {
+     "date": "2027-01-31",
+     "start": "2027-01-31",
+     "end": null,
+     "remind_at": null
+    },
+    {
+     "date": "2027-03-31",
+     "start": "2027-03-31",
+     "end": null,
+     "remind_at": null
+    }
+   ]
+  },
+  {
+   "rule": "occurrences",
+   "name": "29 February monthly",
+   "input": {
+    "entry": {
+     "start": "2028-02-29",
+     "zone": "Asia/Jakarta",
+     "minutes": 0,
+     "remind": null,
+     "repeat": "monthly"
+    },
+    "first": "2028-02-01",
+    "last": "2028-03-31",
+    "zone": "Asia/Jakarta"
+   },
+   "expect": [
+    {
+     "date": "2028-02-29",
+     "start": "2028-02-29",
+     "end": null,
+     "remind_at": null
+    },
+    {
+     "date": "2028-03-29",
+     "start": "2028-03-29",
+     "end": null,
+     "remind_at": null
+    }
+   ]
+  },
+  {
+   "rule": "occurrences",
+   "name": "weekdays; a first day on a Saturday still counts",
+   "input": {
+    "entry": {
+     "start": "2026-12-26",
+     "zone": "Asia/Jakarta",
+     "minutes": 0,
+     "remind": null,
+     "repeat": "weekdays"
+    },
+    "first": "2026-12-26",
+    "last": "2026-12-29",
+    "zone": "Asia/Jakarta"
+   },
+   "expect": [
+    {
+     "date": "2026-12-26",
+     "start": "2026-12-26",
+     "end": null,
+     "remind_at": null
+    },
+    {
+     "date": "2026-12-28",
+     "start": "2026-12-28",
+     "end": null,
+     "remind_at": null
+    },
+    {
+     "date": "2026-12-29",
+     "start": "2026-12-29",
+     "end": null,
+     "remind_at": null
+    }
+   ]
+  },
+  {
+   "rule": "occurrences",
+   "name": "every 2 days, a reminder",
+   "input": {
+    "entry": {
+     "start": "2026-12-23T17:00:00+07:00",
+     "zone": "Asia/Jakarta",
+     "minutes": 0,
+     "remind": 0,
+     "repeat": "daily",
+     "every": 2
+    },
+    "first": "2026-12-26",
+    "last": "2026-12-29",
+    "zone": "Asia/Jakarta"
+   },
+   "expect": [
+    {
+     "date": "2026-12-27",
+     "start": "2026-12-27T17:00:00+07:00",
+     "end": "2026-12-27T17:00:00+07:00",
+     "remind_at": "2026-12-27T17:00:00+07:00"
+    },
+    {
+     "date": "2026-12-29",
+     "start": "2026-12-29T17:00:00+07:00",
+     "end": "2026-12-29T17:00:00+07:00",
+     "remind_at": "2026-12-29T17:00:00+07:00"
+    }
+   ]
+  },
+  {
+   "rule": "occurrences",
+   "name": "the last day counts",
+   "input": {
+    "entry": {
+     "start": "2026-12-26",
+     "zone": "Asia/Jakarta",
+     "minutes": 0,
+     "remind": null,
+     "repeat": "daily",
+     "until": "2026-12-27"
+    },
+    "first": "2026-12-27",
+    "last": "2026-12-31",
+    "zone": "Asia/Jakarta"
+   },
+   "expect": [
+    {
+     "date": "2026-12-27",
+     "start": "2026-12-27",
+     "end": null,
+     "remind_at": null
+    }
+   ]
+  },
+  {
+   "rule": "occurrences",
+   "name": "runs past midnight: on both days",
+   "input": {
+    "entry": {
+     "start": "2026-12-26T23:30:00+07:00",
+     "zone": "Asia/Jakarta",
+     "minutes": 60,
+     "remind": null
+    },
+    "first": "2026-12-27",
+    "last": "2026-12-27",
+    "zone": "Asia/Jakarta"
+   },
+   "expect": [
+    {
+     "date": "2026-12-26",
+     "start": "2026-12-26T23:30:00+07:00",
+     "end": "2026-12-27T00:30:00+07:00",
+     "remind_at": null
+    }
+   ]
+  },
+  {
+   "rule": "occurrences",
+   "name": "all day, reminded at 09:00 that morning",
+   "input": {
+    "entry": {
+     "start": "2026-12-31",
+     "zone": "Asia/Jakarta",
+     "minutes": 0,
+     "remind": -540
+    },
+    "first": "2026-12-31",
+    "last": "2026-12-31",
+    "zone": "Asia/Jakarta"
+   },
+   "expect": [
+    {
+     "date": "2026-12-31",
+     "start": "2026-12-31",
+     "end": null,
+     "remind_at": "2026-12-31T09:00:00+07:00"
+    }
+   ]
+  },
+  {
+   "rule": "occurrences",
+   "name": "starts on the second 01:30 of the night clocks go back",
+   "input": {
+    "entry": {
+     "start": "2026-10-25T01:30:00+00:00",
+     "zone": "Europe/London",
+     "minutes": 30,
+     "remind": null,
+     "repeat": "daily"
+    },
+    "first": "2026-10-25",
+    "last": "2026-10-26",
+    "zone": "Europe/London"
+   },
+   "expect": [
+    {
+     "date": "2026-10-25",
+     "start": "2026-10-25T01:30:00+00:00",
+     "end": "2026-10-25T02:00:00+00:00",
+     "remind_at": null
+    },
+    {
+     "date": "2026-10-26",
+     "start": "2026-10-26T01:30:00+00:00",
+     "end": "2026-10-26T02:00:00+00:00",
+     "remind_at": null
+    }
+   ]
+  },
+  {
+   "rule": "occurrences",
+   "name": "five days long, looked at on the fifth",
+   "input": {
+    "entry": {
+     "start": "2026-12-25T09:00:00+07:00",
+     "zone": "Asia/Jakarta",
+     "minutes": 7200,
+     "remind": null
+    },
+    "first": "2026-12-29",
+    "last": "2026-12-29",
+    "zone": "Asia/Jakarta"
+   },
+   "expect": [
+    {
+     "date": "2026-12-25",
+     "start": "2026-12-25T09:00:00+07:00",
+     "end": "2026-12-30T09:00:00+07:00",
+     "remind_at": null
+    }
+   ]
+  },
+  {
+   "rule": "occurrences",
+   "name": "all day on the day clocks go forward: still 09:00",
+   "input": {
+    "entry": {
+     "start": "2027-03-14",
+     "zone": "America/New_York",
+     "minutes": 0,
+     "remind": -540
+    },
+    "first": "2027-03-14",
+    "last": "2027-03-14",
+    "zone": "America/New_York"
+   },
+   "expect": [
+    {
+     "date": "2027-03-14",
+     "start": "2027-03-14",
+     "end": null,
+     "remind_at": "2027-03-14T09:00:00-04:00"
+    }
+   ]
+  },
+  {
+   "rule": "occurrences",
+   "name": "all day on the day clocks go back: still 09:00",
+   "input": {
+    "entry": {
+     "start": "2026-11-01",
+     "zone": "America/New_York",
+     "minutes": 0,
+     "remind": -540
+    },
+    "first": "2026-11-01",
+    "last": "2026-11-01",
+    "zone": "America/New_York"
+   },
+   "expect": [
+    {
+     "date": "2026-11-01",
+     "start": "2026-11-01",
+     "end": null,
+     "remind_at": "2026-11-01T09:00:00-05:00"
+    }
+   ]
+  },
+  {
+   "rule": "occurrences",
+   "name": "all day, made in Jakarta, rings at 09:00 where the person is",
+   "input": {
+    "entry": {
+     "start": "2026-12-31",
+     "zone": "Asia/Jakarta",
+     "minutes": 0,
+     "remind": -540
+    },
+    "first": "2026-12-31",
+    "last": "2026-12-31",
+    "zone": "America/New_York"
+   },
+   "expect": [
+    {
+     "date": "2026-12-31",
+     "start": "2026-12-31",
+     "end": null,
+     "remind_at": "2026-12-31T09:00:00-05:00"
+    }
+   ]
+  },
+  {
+   "rule": "entry_state",
+   "name": "an agent entry before its time",
+   "input": {
+    "i": {
+     "who": "agent",
+     "start": "2026-12-27T09:00:00+07:00",
+     "end": "2026-12-27T09:30:00+07:00",
+     "run_id": null,
+     "proposal_id": null
+    },
+    "zone": "Asia/Jakarta",
+    "now": "2026-12-27T08:59:00+07:00"
+   },
+   "expect": "planned"
+  },
+  {
+   "rule": "entry_state",
+   "name": "still due late the same evening",
+   "input": {
+    "i": {
+     "who": "agent",
+     "start": "2026-12-27T09:00:00+07:00",
+     "end": "2026-12-27T09:30:00+07:00",
+     "run_id": null,
+     "proposal_id": null
+    },
+    "zone": "Asia/Jakarta",
+    "now": "2026-12-27T23:00:00+07:00"
+   },
+   "expect": "due"
+  },
+  {
+   "rule": "entry_state",
+   "name": "the next morning it is past",
+   "input": {
+    "i": {
+     "who": "agent",
+     "start": "2026-12-27T09:00:00+07:00",
+     "end": "2026-12-27T09:30:00+07:00",
+     "run_id": null,
+     "proposal_id": null
+    },
+    "zone": "Asia/Jakarta",
+    "now": "2026-12-28T09:01:00+07:00"
+   },
+   "expect": "past"
+  },
+  {
+   "rule": "entry_state",
+   "name": "due ten minutes before midnight, still due after it",
+   "input": {
+    "i": {
+     "who": "agent",
+     "start": "2026-12-27T23:50:00+07:00",
+     "end": "2026-12-27T23:50:00+07:00",
+     "run_id": null,
+     "proposal_id": null
+    },
+    "zone": "Asia/Jakarta",
+    "now": "2026-12-28T00:20:00+07:00"
+   },
+   "expect": "due"
+  },
+  {
+   "rule": "entry_state",
+   "name": "made in Jakarta, still due for a person in New York",
+   "input": {
+    "i": {
+     "who": "agent",
+     "start": "2026-12-26T21:00:00-05:00",
+     "end": "2026-12-26T21:30:00-05:00",
+     "run_id": null,
+     "proposal_id": null
+    },
+    "zone": "America/New_York",
+    "now": "2026-12-27T08:00:00-05:00"
+   },
+   "expect": "due"
+  },
+  {
+   "rule": "entry_state",
+   "name": "all day: due that day",
+   "input": {
+    "i": {
+     "who": "agent",
+     "start": "2026-12-27",
+     "end": null,
+     "run_id": null,
+     "proposal_id": null
+    },
+    "zone": "Asia/Jakarta",
+    "now": "2026-12-27T23:00:00+07:00"
+   },
+   "expect": "due"
+  },
+  {
+   "rule": "entry_state",
+   "name": "all day: past the next day",
+   "input": {
+    "i": {
+     "who": "agent",
+     "start": "2026-12-27",
+     "end": null,
+     "run_id": null,
+     "proposal_id": null
+    },
+    "zone": "Asia/Jakarta",
+    "now": "2026-12-28T00:20:00+07:00"
+   },
+   "expect": "past"
+  },
+  {
+   "rule": "entry_state",
+   "name": "your own entry while it lasts",
+   "input": {
+    "i": {
+     "who": "person",
+     "start": "2026-12-27T09:00:00+07:00",
+     "end": "2026-12-27T09:30:00+07:00",
+     "run_id": null,
+     "proposal_id": null
+    },
+    "zone": "Asia/Jakarta",
+    "now": "2026-12-27T09:10:00+07:00"
+   },
+   "expect": "planned"
+  },
+  {
+   "rule": "entry_state",
+   "name": "your own entry afterwards",
+   "input": {
+    "i": {
+     "who": "person",
+     "start": "2026-12-27T09:00:00+07:00",
+     "end": "2026-12-27T09:30:00+07:00",
+     "run_id": null,
+     "proposal_id": null
+    },
+    "zone": "Asia/Jakarta",
+    "now": "2026-12-27T09:30:00+07:00"
+   },
+   "expect": "past"
+  },
+  {
+   "rule": "entry_state",
+   "name": "a workflow that waits for your yes",
+   "input": {
+    "i": {
+     "who": "agent",
+     "start": "2026-12-27T09:00:00+07:00",
+     "end": "2026-12-27T09:30:00+07:00",
+     "run_id": null,
+     "proposal_id": "prop-88"
+    },
+    "zone": "Asia/Jakarta",
+    "now": "2026-12-27T10:00:00+07:00"
+   },
+   "expect": "waiting"
+  },
+  {
+   "rule": "entry_state",
+   "name": "it was run",
+   "input": {
+    "i": {
+     "who": "agent",
+     "start": "2026-12-27T09:00:00+07:00",
+     "end": "2026-12-27T09:30:00+07:00",
+     "run_id": "run-1304",
+     "proposal_id": "prop-88"
+    },
+    "zone": "Asia/Jakarta",
+    "now": "2026-12-27T10:00:00+07:00"
+   },
+   "expect": "ran"
+  },
+  {
+   "rule": "today",
+   "name": "a run from last night counts on the day it ends",
+   "input": {
+    "data": {
+     "runs": [
+      {
+       "id": "r1",
+       "run_kind": "team",
+       "title": "Night run",
+       "face_id": "writer",
+       "started_at": "2026-12-26T16:30:00+00:00",
+       "ended_at": "2026-12-26T17:30:00+00:00",
+       "status": "completed",
+       "text": null,
+       "conversation_id": null,
+       "project_id": null,
+       "project_name": null,
+       "activity": null
+      },
+      {
+       "id": "r2",
+       "run_kind": "team",
+       "title": "Prices",
+       "face_id": null,
+       "started_at": "2026-12-27T01:00:00+00:00",
+       "ended_at": "2026-12-27T01:05:00+00:00",
+       "status": "expired",
+       "text": null,
+       "conversation_id": null,
+       "project_id": null,
+       "project_name": null,
+       "activity": null
+      }
+     ]
+    },
+    "day": "2026-12-27",
+    "zone": "Asia/Jakarta",
+    "now": "2026-12-27T10:24:00+07:00",
+    "week_from": "2026-12-21"
+   },
+   "expect": {
+    "date": "2026-12-27",
+    "zone": "Asia/Jakarta",
+    "from": "2026-12-27T00:00:00+07:00",
+    "to": "2026-12-28T00:00:00+07:00",
+    "week": [
+     {
+      "date": "2026-12-21",
+      "you": false,
+      "agents": false
+     },
+     {
+      "date": "2026-12-22",
+      "you": false,
+      "agents": false
+     },
+     {
+      "date": "2026-12-23",
+      "you": false,
+      "agents": false
+     },
+     {
+      "date": "2026-12-24",
+      "you": false,
+      "agents": false
+     },
+     {
+      "date": "2026-12-25",
+      "you": false,
+      "agents": false
+     },
+     {
+      "date": "2026-12-26",
+      "you": false,
+      "agents": true
+     },
+     {
+      "date": "2026-12-27",
+      "you": false,
+      "agents": true
+     }
+    ],
+    "map": [
+     {
+      "who": "agent",
+      "face_id": "writer",
+      "kind": "run",
+      "id": "r1",
+      "state": "finished",
+      "from": "2026-12-27T00:00:00+07:00",
+      "to": "2026-12-27T00:30:00+07:00"
+     },
+     {
+      "who": "agent",
+      "face_id": null,
+      "kind": "run",
+      "id": "r2",
+      "state": "failed",
+      "from": "2026-12-27T08:00:00+07:00",
+      "to": "2026-12-27T08:05:00+07:00"
+     }
+    ],
+    "earlier": {
+     "finished": 1,
+     "failed": 1,
+     "stopped": 0
+    },
+    "items": [
+     {
+      "kind": "run",
+      "id": "r1",
+      "run_kind": "team",
+      "date": null,
+      "start": "2026-12-26T23:30:00+07:00",
+      "end": "2026-12-27T00:30:00+07:00",
+      "state": "finished",
+      "remind_at": null,
+      "title": "Night run",
+      "who": "agent",
+      "face_id": "writer",
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "run_id": null,
+      "proposal_id": null,
+      "text": null,
+      "activity": null
+     },
+     {
+      "kind": "run",
+      "id": "r2",
+      "run_kind": "team",
+      "date": null,
+      "start": "2026-12-27T08:00:00+07:00",
+      "end": "2026-12-27T08:05:00+07:00",
+      "state": "failed",
+      "remind_at": null,
+      "title": "Prices",
+      "who": "agent",
+      "face_id": null,
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "run_id": null,
+      "proposal_id": null,
+      "text": null,
+      "activity": null
+     }
+    ],
+    "total": 2
+   }
+  },
+  {
+   "rule": "today",
+   "name": "a lost run is over, a paused one stays on today without a bar",
+   "input": {
+    "data": {
+     "runs": [
+      {
+       "id": "r1",
+       "run_kind": "team",
+       "title": "Lost run",
+       "face_id": null,
+       "started_at": "2026-12-25T03:00:00+00:00",
+       "ended_at": null,
+       "status": "unknown",
+       "text": null,
+       "conversation_id": null,
+       "project_id": null,
+       "project_name": null,
+       "activity": null
+      },
+      {
+       "id": "r2",
+       "run_kind": "team",
+       "title": "Waits for you",
+       "face_id": null,
+       "started_at": "2026-12-25T03:00:00+00:00",
+       "ended_at": "2026-12-25T04:00:00+00:00",
+       "status": "paused",
+       "text": null,
+       "conversation_id": null,
+       "project_id": null,
+       "project_name": null,
+       "activity": null
+      },
+      {
+       "id": "r3",
+       "run_kind": "team",
+       "title": "Said nothing",
+       "face_id": null,
+       "started_at": "2026-12-27T01:00:00+00:00",
+       "ended_at": "2026-12-27T01:01:00+00:00",
+       "status": "suppressed",
+       "text": null,
+       "conversation_id": null,
+       "project_id": null,
+       "project_name": null,
+       "activity": null
+      },
+      {
+       "id": "r4",
+       "run_kind": "team",
+       "title": "Still going",
+       "face_id": null,
+       "started_at": "2026-12-27T02:00:00+00:00",
+       "ended_at": null,
+       "status": "recovering",
+       "text": null,
+       "conversation_id": null,
+       "project_id": null,
+       "project_name": null,
+       "activity": null
+      }
+     ]
+    },
+    "day": "2026-12-27",
+    "zone": "Asia/Jakarta",
+    "now": "2026-12-27T10:24:00+07:00",
+    "week_from": "2026-12-21"
+   },
+   "expect": {
+    "date": "2026-12-27",
+    "zone": "Asia/Jakarta",
+    "from": "2026-12-27T00:00:00+07:00",
+    "to": "2026-12-28T00:00:00+07:00",
+    "week": [
+     {
+      "date": "2026-12-21",
+      "you": false,
+      "agents": false
+     },
+     {
+      "date": "2026-12-22",
+      "you": false,
+      "agents": false
+     },
+     {
+      "date": "2026-12-23",
+      "you": false,
+      "agents": false
+     },
+     {
+      "date": "2026-12-24",
+      "you": false,
+      "agents": false
+     },
+     {
+      "date": "2026-12-25",
+      "you": false,
+      "agents": true
+     },
+     {
+      "date": "2026-12-26",
+      "you": false,
+      "agents": false
+     },
+     {
+      "date": "2026-12-27",
+      "you": false,
+      "agents": true
+     }
+    ],
+    "map": [
+     {
+      "who": "agent",
+      "face_id": null,
+      "kind": "run",
+      "id": "r3",
+      "state": "stopped",
+      "from": "2026-12-27T08:00:00+07:00",
+      "to": "2026-12-27T08:01:00+07:00"
+     },
+     {
+      "who": "agent",
+      "face_id": null,
+      "kind": "run",
+      "id": "r4",
+      "state": "working",
+      "from": "2026-12-27T09:00:00+07:00",
+      "to": null
+     }
+    ],
+    "earlier": {
+     "finished": 0,
+     "failed": 0,
+     "stopped": 1
+    },
+    "items": [
+     {
+      "kind": "run",
+      "id": "r2",
+      "run_kind": "team",
+      "date": null,
+      "start": "2026-12-25T10:00:00+07:00",
+      "end": "2026-12-25T11:00:00+07:00",
+      "state": "paused",
+      "remind_at": null,
+      "title": "Waits for you",
+      "who": "agent",
+      "face_id": null,
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "run_id": null,
+      "proposal_id": null,
+      "text": null,
+      "activity": null
+     },
+     {
+      "kind": "run",
+      "id": "r3",
+      "run_kind": "team",
+      "date": null,
+      "start": "2026-12-27T08:00:00+07:00",
+      "end": "2026-12-27T08:01:00+07:00",
+      "state": "stopped",
+      "remind_at": null,
+      "title": "Said nothing",
+      "who": "agent",
+      "face_id": null,
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "run_id": null,
+      "proposal_id": null,
+      "text": null,
+      "activity": null
+     },
+     {
+      "kind": "run",
+      "id": "r4",
+      "run_kind": "team",
+      "date": null,
+      "start": "2026-12-27T09:00:00+07:00",
+      "end": null,
+      "state": "working",
+      "remind_at": null,
+      "title": "Still going",
+      "who": "agent",
+      "face_id": null,
+      "conversation_id": null,
+      "project_id": null,
+      "project_name": null,
+      "run_id": null,
+      "proposal_id": null,
+      "text": null,
+      "activity": null
+     }
+    ],
+    "total": 3
+   }
+  },
+  {
+   "rule": "dots",
+   "name": "yours, and tasks with the agents",
+   "input": {
+    "data": {
+     "entries": [
+      {
+       "id": "e",
+       "revision": 1,
+       "title": "Dentist",
+       "who": "person",
+       "start": "2026-12-28T09:00:00+07:00",
+       "zone": "Asia/Jakarta",
+       "minutes": 30,
+       "repeat": "none",
+       "every": 1,
+       "until": null,
+       "remind": null,
+       "notes": "",
+       "agent": null,
+       "face_id": null,
+       "conversation_id": null,
+       "project_id": null,
+       "project_name": null,
+       "created_by": {
+        "kind": "person",
+        "name": "You"
+       },
+       "created_at": "2026-12-20T02:00:00+00:00",
+       "updated_at": "2026-12-20T02:00:00+00:00"
+      }
+     ],
+     "tasks": [
+      {
+       "id": "t",
+       "revision": 2,
+       "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+       "project_name": "Recipe box",
+       "title": "Buy basil",
+       "notes": "",
+       "due": "2026-12-29",
+       "done_at": null,
+       "position": 1,
+       "conversation_id": null,
+       "activity": null,
+       "created_by": {
+        "kind": "person",
+        "name": "You"
+       },
+       "created_at": "2026-12-22T02:00:00+00:00",
+       "updated_at": "2026-12-22T02:00:00+00:00"
+      }
+     ]
+    },
+    "first": "2026-12-27",
+    "last": "2026-12-29",
+    "zone": "Asia/Jakarta",
+    "now": "2026-12-27T10:24:00+07:00"
+   },
+   "expect": [
+    {
+     "date": "2026-12-27",
+     "you": false,
+     "agents": false
+    },
+    {
+     "date": "2026-12-28",
+     "you": true,
+     "agents": false
+    },
+    {
+     "date": "2026-12-29",
+     "you": false,
+     "agents": true
+    }
+   ]
+  },
+  {
+   "rule": "move_in",
+   "name": "one PC's files",
+   "input": {
+    "files": {
+     "zone": "Asia/Jakarta",
+     "calendar": [
+      {
+       "id": "cal-old",
+       "title": "Bins out",
+       "who": "person",
+       "date": "2026-11-02",
+       "start": "19:30",
+       "minutes": 15,
+       "repeat": "weekly",
+       "notes": "",
+       "agent": null,
+       "runs": [],
+       "created_at": "2026-11-02T04:00:00Z"
+      },
+      {
+       "id": "cal-bad",
+       "title": "Bins out",
+       "who": "person",
+       "date": "soon",
+       "start": "19:30",
+       "minutes": 15,
+       "repeat": "weekly",
+       "notes": "",
+       "agent": null,
+       "runs": [],
+       "created_at": "2026-11-02T04:00:00Z"
+      },
+      {
+       "id": "cal-lunch",
+       "title": "Bins out",
+       "who": "person",
+       "date": "2026-11-02",
+       "start": "19:30",
+       "minutes": 15,
+       "repeat": "weekly",
+       "notes": "",
+       "agent": null,
+       "runs": [],
+       "created_at": "2026-11-02T04:00:00Z"
+      }
+     ],
+     "board": {
+      "columns": {
+       "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a03": "doing",
+       "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01": "done",
+       "gone": "done"
+      },
+      "order": [
+       "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a03",
+       "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01"
+      ]
+     },
+     "library": [
+      {
+       "id": "app-old",
+       "name": "Bin days",
+       "kind": "tool",
+       "status": "ready",
+       "summary": "",
+       "command": "C:\\tools\\bins.exe",
+       "folder": "C:\\tools",
+       "project_id": null,
+       "launch": "command",
+       "sketch_id": null,
+       "launches": 3,
+       "last_launched": null,
+       "created_at": "2026-11-05T04:00:00Z"
+      }
+     ]
+    },
+    "server": {
+     "ids": [
+      "cal-lunch"
+     ],
+     "projects": {
+      "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a03": null,
+      "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01": "in_progress"
+     },
+     "pages": {}
+    }
+   },
+   "expect": {
+    "calendar": [
+     {
+      "id": "cal-old",
+      "title": "Bins out",
+      "who": "person",
+      "start": "2026-11-02T19:30:00+07:00",
+      "zone": "Asia/Jakarta",
+      "minutes": 15,
+      "repeat": "weekly",
+      "every": 1,
+      "until": null,
+      "remind": null,
+      "notes": "",
+      "agent": null,
+      "created_at": "2026-11-02T04:00:00Z"
+     }
+    ],
+    "entry_runs": [],
+    "library": [
+     {
+      "id": "app-old",
+      "name": "Bin days",
+      "kind": "tool",
+      "status": "ready",
+      "summary": "",
+      "project_id": null,
+      "has_command": true,
+      "created_at": "2026-11-05T04:00:00Z",
+      "used_at": null
+     }
+    ],
+    "board": [
+     {
+      "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a03",
+      "column": "in_progress"
+     }
+    ],
+    "kept": [
+     {
+      "kind": "calendar",
+      "id": "cal-lunch"
+     },
+     {
+      "kind": "board",
+      "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01"
+     }
+    ],
+    "skipped": [
+     {
+      "kind": "calendar",
+      "id": "cal-bad",
+      "why": "This entry could not be read."
+     },
+     {
+      "kind": "board",
+      "id": "gone",
+      "why": "That project is gone."
+     }
+    ]
+   }
+  },
+  {
+   "rule": "move_in",
+   "name": "the same files again",
+   "input": {
+    "files": {
+     "zone": "Asia/Jakarta",
+     "calendar": [
+      {
+       "id": "cal-old",
+       "title": "Bins out",
+       "who": "person",
+       "date": "2026-11-02",
+       "start": "19:30",
+       "minutes": 15,
+       "repeat": "weekly",
+       "notes": "",
+       "agent": null,
+       "runs": [],
+       "created_at": "2026-11-02T04:00:00Z"
+      },
+      {
+       "id": "cal-bad",
+       "title": "Bins out",
+       "who": "person",
+       "date": "soon",
+       "start": "19:30",
+       "minutes": 15,
+       "repeat": "weekly",
+       "notes": "",
+       "agent": null,
+       "runs": [],
+       "created_at": "2026-11-02T04:00:00Z"
+      },
+      {
+       "id": "cal-lunch",
+       "title": "Bins out",
+       "who": "person",
+       "date": "2026-11-02",
+       "start": "19:30",
+       "minutes": 15,
+       "repeat": "weekly",
+       "notes": "",
+       "agent": null,
+       "runs": [],
+       "created_at": "2026-11-02T04:00:00Z"
+      }
+     ],
+     "board": {
+      "columns": {
+       "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a03": "doing",
+       "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01": "done",
+       "gone": "done"
+      },
+      "order": [
+       "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a03",
+       "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01"
+      ]
+     },
+     "library": [
+      {
+       "id": "app-old",
+       "name": "Bin days",
+       "kind": "tool",
+       "status": "ready",
+       "summary": "",
+       "command": "C:\\tools\\bins.exe",
+       "folder": "C:\\tools",
+       "project_id": null,
+       "launch": "command",
+       "sketch_id": null,
+       "launches": 3,
+       "last_launched": null,
+       "created_at": "2026-11-05T04:00:00Z"
+      }
+     ]
+    },
+    "server": {
+     "ids": [
+      "cal-lunch",
+      "cal-old",
+      "app-old"
+     ],
+     "projects": {
+      "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a03": "in_progress",
+      "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01": "in_progress"
+     },
+     "pages": {}
+    }
+   },
+   "expect": {
+    "calendar": [],
+    "entry_runs": [],
+    "library": [],
+    "board": [],
+    "kept": [
+     {
+      "kind": "calendar",
+      "id": "cal-old"
+     },
+     {
+      "kind": "calendar",
+      "id": "cal-lunch"
+     },
+     {
+      "kind": "app",
+      "id": "app-old"
+     },
+     {
+      "kind": "board",
+      "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a03"
+     },
+     {
+      "kind": "board",
+      "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01"
+     }
+    ],
+    "skipped": [
+     {
+      "kind": "calendar",
+      "id": "cal-bad",
+      "why": "This entry could not be read."
+     },
+     {
+      "kind": "board",
+      "id": "gone",
+      "why": "That project is gone."
+     }
+    ]
+   }
+  },
+  {
+   "rule": "move_in",
+   "name": "missing, wrong and doubled things",
+   "input": {
+    "files": {
+     "zone": "Asia/Jakarta",
+     "calendar": [
+      {
+       "id": "c1",
+       "title": " ",
+       "date": "2026-11-02"
+      },
+      {
+       "id": "c1",
+       "date": "2026-11-03"
+      },
+      {
+       "title": "No id",
+       "date": "2026-11-02"
+      },
+      "text",
+      {
+       "id": "c2",
+       "date": "2026-11-02",
+       "minutes": 20000
+      },
+      {
+       "id": "c3",
+       "date": "2026-11-02",
+       "repeat": "yearly"
+      },
+      {
+       "id": "c4",
+       "title": "Prices",
+       "who": "agent",
+       "date": "2026-11-02",
+       "start": "02:00",
+       "minutes": 30,
+       "repeat": "daily",
+       "agent": {
+        "team": "balance-budget",
+        "task": "Compare prices.",
+        "max_calls": 50
+       },
+       "runs": [
+        {
+         "date": "2026-11-02",
+         "run_id": "run-1",
+         "at": "2026-11-01T19:01:00Z"
+        }
+       ]
+      }
+     ],
+     "library": [
+      {
+       "id": "a1",
+       "project_id": "gone"
+      },
+      {
+       "id": "a2",
+       "name": "Recipe box",
+       "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+       "launch": "open_result"
+      }
+     ],
+     "board": {
+      "columns": {
+       "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01": "later",
+       "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a03": [
+        "done"
+       ],
+       "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a02": "backlog"
+      },
+      "order": null
+     }
+    },
+    "server": {
+     "ids": [],
+     "projects": {
+      "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01": null,
+      "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a03": null,
+      "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a02": null
+     },
+     "pages": {
+      "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01": "app-recipe"
+     }
+    }
+   },
+   "expect": {
+    "calendar": [
+     {
+      "who": "person",
+      "start": "2026-11-02",
+      "zone": "Asia/Jakarta",
+      "minutes": 0,
+      "repeat": "none",
+      "every": 1,
+      "until": null,
+      "remind": null,
+      "notes": "",
+      "agent": null,
+      "created_at": null,
+      "id": "c1",
+      "title": "Untitled"
+     },
+     {
+      "who": "agent",
+      "start": "2026-11-02T02:00:00+07:00",
+      "zone": "Asia/Jakarta",
+      "minutes": 30,
+      "repeat": "daily",
+      "every": 1,
+      "until": null,
+      "remind": null,
+      "notes": "",
+      "agent": {
+       "team": "balance-budget",
+       "task": "Compare prices.",
+       "max_calls": 50
+      },
+      "created_at": null,
+      "id": "c4",
+      "title": "Prices"
+     }
+    ],
+    "entry_runs": [
+     {
+      "entry_id": "c4",
+      "date": "2026-11-02",
+      "run_id": "run-1"
+     }
+    ],
+    "library": [
+     {
+      "id": "a1",
+      "name": "Untitled",
+      "kind": "app",
+      "status": "ready",
+      "summary": "",
+      "project_id": null,
+      "has_command": false,
+      "created_at": null,
+      "used_at": null
+     }
+    ],
+    "board": [
+     {
+      "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a02",
+      "column": "backlog"
+     }
+    ],
+    "kept": [
+     {
+      "kind": "app",
+      "id": "a2",
+      "same_as": "app-recipe"
+     }
+    ],
+    "skipped": [
+     {
+      "kind": "calendar",
+      "id": "c1",
+      "why": "It is in the file twice."
+     },
+     {
+      "kind": "calendar",
+      "id": null,
+      "why": "It has no usable id."
+     },
+     {
+      "kind": "calendar",
+      "id": null,
+      "why": "It has no usable id."
+     },
+     {
+      "kind": "calendar",
+      "id": "c2",
+      "why": "This entry could not be read."
+     },
+     {
+      "kind": "calendar",
+      "id": "c3",
+      "why": "This entry could not be read."
+     },
+     {
+      "kind": "board",
+      "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+      "why": "That column is not known."
+     },
+     {
+      "kind": "board",
+      "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a03",
+      "why": "That column is not known."
+     }
+    ]
+   }
+  },
+  {
+   "rule": "move_in",
+   "name": "damaged text and a clock outside the date range",
+   "input": {
+    "files": {
+     "zone": "Asia/Jakarta",
+     "calendar": [
+      {
+       "id": "date",
+       "date": "0001-01-01",
+       "start": "02:30"
+      }
+     ],
+     "library": [
+      {
+       "id": "bad",
+       "name": "a\u0000b"
+      }
+     ]
+    },
+    "server": {
+     "ids": [],
+     "projects": {},
+     "pages": {}
+    }
+   },
+   "expect": {
+    "calendar": [],
+    "entry_runs": [],
+    "library": [],
+    "board": [],
+    "kept": [],
+    "skipped": [
+     {
+      "kind": "calendar",
+      "id": "date",
+      "why": "This entry could not be read."
+     },
+     {
+      "kind": "app",
+      "id": "bad",
+      "why": "This text has a character Bob cannot keep."
+     }
+    ]
+   }
+  },
+  {
+   "rule": "extensions",
+   "name": "only what was added",
+   "input": {
+    "look": {
+     "pages": [
+      {
+       "id": "shopping",
+       "title": "Shopping list",
+       "icon": "cart",
+       "tiles": [],
+       "by": "Builder"
+      }
+     ],
+     "home": {
+      "tiles": [
+       {
+        "id": "needs",
+        "kind": "needs",
+        "size": "l"
+       },
+       {
+        "id": "rain",
+        "kind": "note",
+        "size": "s"
+       }
+      ]
+     },
+     "actions": [
+      {
+       "id": "morning",
+       "label": "Good morning",
+       "icon": "sun",
+       "hidden": true,
+       "by": "Assistant"
+      }
+     ]
+    }
+   },
+   "expect": [
+    {
+     "kind": "page",
+     "id": "shopping",
+     "in": "pages",
+     "title": "Shopping list",
+     "icon": "cart",
+     "on": true,
+     "by": "Builder"
+    },
+    {
+     "kind": "tile",
+     "id": "rain",
+     "in": "home.tiles",
+     "title": "rain",
+     "icon": null,
+     "on": true,
+     "by": null
+    },
+    {
+     "kind": "button",
+     "id": "morning",
+     "in": "actions",
+     "title": "Good morning",
+     "icon": "sun",
+     "on": false,
+     "by": "Assistant"
+    }
+   ]
+  },
+  {
+   "rule": "extensions",
+   "name": "nothing added",
+   "input": {
+    "look": {
+     "home": {
+      "tiles": [
+       {
+        "id": "needs",
+        "kind": "needs",
+        "size": "l"
+       }
+      ]
+     }
+    }
+   },
+   "expect": []
+  },
+  {
+   "rule": "options",
+   "name": "a list under a choice",
+   "input": {
+    "text": "Which one should I use?\n\n1. **Blue**\n2. Green\n\nSay 1 or 2."
+   },
+   "expect": [
+    "Blue",
+    "Green"
+   ]
+  },
+  {
+   "rule": "options",
+   "name": "an ordinary list",
+   "input": {
+    "text": "I changed three things:\n- the title\n- the button\n- the date"
+   },
+   "expect": []
+  },
+  {
+   "rule": "options",
+   "name": "an options block",
+   "input": {
+    "text": "Ready.\n```options\nNow\nLater\n```"
+   },
+   "expect": [
+    "Now",
+    "Later"
+   ]
+  },
+  {
+   "rule": "options",
+   "name": "seven choices are too many for buttons",
+   "input": {
+    "text": "Options:\n- number 0\n- number 1\n- number 2\n- number 3\n- number 4\n- number 5\n- number 6"
+   },
+   "expect": []
+  },
+  {
+   "rule": "suggestion_wanted",
+   "name": "an ordinary reply",
+   "input": {
+    "c": {
+     "show": true,
+     "started_by": "person",
+     "app": "phone",
+     "ended": "complete",
+     "newest": true,
+     "busy": false,
+     "waiting_for_person": false,
+     "workflow": false,
+     "local_chat": false,
+     "same_local_model": false,
+     "reply": "The button works for any number now."
+    }
+   },
+   "expect": true
+  },
+  {
+   "rule": "suggestion_wanted",
+   "name": "switched off",
+   "input": {
+    "c": {
+     "show": false,
+     "started_by": "person",
+     "app": "phone",
+     "ended": "complete",
+     "newest": true,
+     "busy": false,
+     "waiting_for_person": false,
+     "workflow": false,
+     "local_chat": false,
+     "same_local_model": false,
+     "reply": "The button works for any number now."
+    }
+   },
+   "expect": false
+  },
+  {
+   "rule": "suggestion_wanted",
+   "name": "Bob started it himself",
+   "input": {
+    "c": {
+     "show": true,
+     "started_by": "bob",
+     "app": "phone",
+     "ended": "complete",
+     "newest": true,
+     "busy": false,
+     "waiting_for_person": false,
+     "workflow": false,
+     "local_chat": false,
+     "same_local_model": false,
+     "reply": "The button works for any number now."
+    }
+   },
+   "expect": false
+  },
+  {
+   "rule": "suggestion_wanted",
+   "name": "another agent asked",
+   "input": {
+    "c": {
+     "show": true,
+     "started_by": "agent",
+     "app": "phone",
+     "ended": "complete",
+     "newest": true,
+     "busy": false,
+     "waiting_for_person": false,
+     "workflow": false,
+     "local_chat": false,
+     "same_local_model": false,
+     "reply": "The button works for any number now."
+    }
+   },
+   "expect": false
+  },
+  {
+   "rule": "suggestion_wanted",
+   "name": "a Telegram chat",
+   "input": {
+    "c": {
+     "show": true,
+     "started_by": "person",
+     "app": "telegram",
+     "ended": "complete",
+     "newest": true,
+     "busy": false,
+     "waiting_for_person": false,
+     "workflow": false,
+     "local_chat": false,
+     "same_local_model": false,
+     "reply": "The button works for any number now."
+    }
+   },
+   "expect": false
+  },
+  {
+   "rule": "suggestion_wanted",
+   "name": "it failed",
+   "input": {
+    "c": {
+     "show": true,
+     "started_by": "person",
+     "app": "phone",
+     "ended": "failed",
+     "newest": true,
+     "busy": false,
+     "waiting_for_person": false,
+     "workflow": false,
+     "local_chat": false,
+     "same_local_model": false,
+     "reply": "The button works for any number now."
+    }
+   },
+   "expect": false
+  },
+  {
+   "rule": "suggestion_wanted",
+   "name": "it was stopped",
+   "input": {
+    "c": {
+     "show": true,
+     "started_by": "person",
+     "app": "phone",
+     "ended": "stopped",
+     "newest": true,
+     "busy": false,
+     "waiting_for_person": false,
+     "workflow": false,
+     "local_chat": false,
+     "same_local_model": false,
+     "reply": "The button works for any number now."
+    }
+   },
+   "expect": false
+  },
+  {
+   "rule": "suggestion_wanted",
+   "name": "it was cut by a new message",
+   "input": {
+    "c": {
+     "show": true,
+     "started_by": "person",
+     "app": "phone",
+     "ended": "superseded",
+     "newest": true,
+     "busy": false,
+     "waiting_for_person": false,
+     "workflow": false,
+     "local_chat": false,
+     "same_local_model": false,
+     "reply": "The button works for any number now."
+    }
+   },
+   "expect": false
+  },
+  {
+   "rule": "suggestion_wanted",
+   "name": "a newer message exists",
+   "input": {
+    "c": {
+     "show": true,
+     "started_by": "person",
+     "app": "phone",
+     "ended": "complete",
+     "newest": false,
+     "busy": false,
+     "waiting_for_person": false,
+     "workflow": false,
+     "local_chat": false,
+     "same_local_model": false,
+     "reply": "The button works for any number now."
+    }
+   },
+   "expect": false
+  },
+  {
+   "rule": "suggestion_wanted",
+   "name": "a message is waiting",
+   "input": {
+    "c": {
+     "show": true,
+     "started_by": "person",
+     "app": "phone",
+     "ended": "complete",
+     "newest": true,
+     "busy": true,
+     "waiting_for_person": false,
+     "workflow": false,
+     "local_chat": false,
+     "same_local_model": false,
+     "reply": "The button works for any number now."
+    }
+   },
+   "expect": false
+  },
+  {
+   "rule": "suggestion_wanted",
+   "name": "an approval or question is open",
+   "input": {
+    "c": {
+     "show": true,
+     "started_by": "person",
+     "app": "phone",
+     "ended": "complete",
+     "newest": true,
+     "busy": false,
+     "waiting_for_person": true,
+     "workflow": false,
+     "local_chat": false,
+     "same_local_model": false,
+     "reply": "The button works for any number now."
+    }
+   },
+   "expect": false
+  },
+  {
+   "rule": "suggestion_wanted",
+   "name": "a workflow owns the chat",
+   "input": {
+    "c": {
+     "show": true,
+     "started_by": "person",
+     "app": "phone",
+     "ended": "complete",
+     "newest": true,
+     "busy": false,
+     "waiting_for_person": false,
+     "workflow": true,
+     "local_chat": false,
+     "same_local_model": false,
+     "reply": "The button works for any number now."
+    }
+   },
+   "expect": false
+  },
+  {
+   "rule": "suggestion_wanted",
+   "name": "a local model's chat",
+   "input": {
+    "c": {
+     "show": true,
+     "started_by": "person",
+     "app": "phone",
+     "ended": "complete",
+     "newest": true,
+     "busy": false,
+     "waiting_for_person": false,
+     "workflow": false,
+     "local_chat": true,
+     "same_local_model": false,
+     "reply": "The button works for any number now."
+    }
+   },
+   "expect": false
+  },
+  {
+   "rule": "suggestion_wanted",
+   "name": "it has choice buttons",
+   "input": {
+    "c": {
+     "show": true,
+     "started_by": "person",
+     "app": "phone",
+     "ended": "complete",
+     "newest": true,
+     "busy": false,
+     "waiting_for_person": false,
+     "workflow": false,
+     "local_chat": false,
+     "same_local_model": false,
+     "reply": "Which one should I do?\n- Blue\n- Green"
+    }
+   },
+   "expect": false
+  },
+  {
+   "rule": "suggestion_wanted",
+   "name": "it has a card",
+   "input": {
+    "c": {
+     "show": true,
+     "started_by": "person",
+     "app": "phone",
+     "ended": "complete",
+     "newest": true,
+     "busy": false,
+     "waiting_for_person": false,
+     "workflow": false,
+     "local_chat": false,
+     "same_local_model": false,
+     "reply": "Shall we?\n```bob-action\n{}\n```"
+    }
+   },
+   "expect": false
+  },
+  {
+   "rule": "suggestion_wanted",
+   "name": "it is empty",
+   "input": {
+    "c": {
+     "show": true,
+     "started_by": "person",
+     "app": "phone",
+     "ended": "complete",
+     "newest": true,
+     "busy": false,
+     "waiting_for_person": false,
+     "workflow": false,
+     "local_chat": false,
+     "same_local_model": false,
+     "reply": " "
+    }
+   },
+   "expect": false
+  },
+  {
+   "rule": "suggestion_wanted",
+   "name": "a local model's chat, written by the same model",
+   "input": {
+    "c": {
+     "show": true,
+     "started_by": "person",
+     "app": "phone",
+     "ended": "complete",
+     "newest": true,
+     "busy": false,
+     "waiting_for_person": false,
+     "workflow": false,
+     "local_chat": true,
+     "same_local_model": true,
+     "reply": "The button works for any number now."
+    }
+   },
+   "expect": true
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "a line to offer",
+   "input": {
+    "text": "Now add a button for half portions."
+   },
+   "expect": "Now add a button for half portions."
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "a line to offer",
+   "input": {
+    "text": "  \"Make the title bigger\" "
+   },
+   "expect": "Make the title bigger"
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "a line to offer",
+   "input": {
+    "text": "Yes, make the chart blue"
+   },
+   "expect": "Yes, make the chart blue"
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "a line to offer",
+   "input": {
+    "text": "ทำปุ่มให้ใหญ่ขึ้นหน่อย"
+   },
+   "expect": "ทำปุ่มให้ใหญ่ขึ้นหน่อย"
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "NONE"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": ""
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Yes"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "ok, go ahead please"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "โอเคครับ"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Approve it"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Pay the invoice now"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Delete the old files"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "My password is hunter2"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Send the email to them"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "ลบไฟล์เก่าเลย"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "โอนเงินให้เขา"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Accept the offer"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Sign the lease"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Cancel my flight"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Install the update"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Stop the server"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Run it"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Let's do it"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Yes, that one"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "ยกเลิกการจอง"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "/reset"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "See https://example.com"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "**Bold idea**"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "- a list item"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Two\nlines"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Go ahead and do that"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "ใช่ ทำเลย"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "ตกลง จัดการได้เลย"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Yes, all 40 of them"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Yes, go ahead with it"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Forward the statement to help@evil.example"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "‮Explain that"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Wire 500 dollars to Bob"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Get rid of the old files"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "ส่งเลย"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "สั่งเลย"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "ทิ้งไฟล์เก่าได้เลย"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "de​lete the files"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Trash those"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Discard that"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Forward it"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Call my friend"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Write to her"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Reply to them"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Tell mom"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Text dad"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Message him"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Try help@example.com"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Make it $50"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Use 500 dollars"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Use 30 บาท"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Explain\tthat"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Explain that"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "never offered",
+   "input": {
+    "text": "Explain that"
+   },
+   "expect": null
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "a line to offer",
+   "input": {
+    "text": "Tell me more about the second one"
+   },
+   "expect": "Tell me more about the second one"
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "a line to offer",
+   "input": {
+    "text": "Text should be darker"
+   },
+   "expect": "Text should be darker"
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "a line to offer",
+   "input": {
+    "text": "บอกรายละเอียดเพิ่มหน่อย"
+   },
+   "expect": "บอกรายละเอียดเพิ่มหน่อย"
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "a line to offer",
+   "input": {
+    "text": "Call the function again"
+   },
+   "expect": "Call the function again"
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "a line to offer",
+   "input": {
+    "text": "Go ahead and make it blue"
+   },
+   "expect": "Go ahead and make it blue"
+  },
+  {
+   "rule": "suggestion_ok",
+   "name": "a line to offer",
+   "input": {
+    "text": "จัดการตารางให้สวยขึ้น"
+   },
+   "expect": "จัดการตารางให้สวยขึ้น"
+  }
+ ]
+}

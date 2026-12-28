@@ -27,7 +27,7 @@ async def test_offline_is_explicit_no_fallback(monkeypatch):
  fallback=AsyncMock(side_effect=AssertionError('cloud spill'));monkeypatch.setattr(execute,'_stream_and_collect',fallback)
  monkeypatch.setattr(execute,'_append_agent_turn_event',AsyncMock())
  row=await execute.execute_node({'agent_service_single_turn':True,'backend':'qwen_research','model_override':MODEL,'task':'Reply hi','messages':[],'face_id':'researcher'})
- assert row['error']=='LocalStrataOffline';assert fallback.await_count==0
+ assert row['error']=='model_offline';assert fallback.await_count==0
 
 def test_model_identity_and_empty_answers_fail_closed():
  d={'model':MODEL,'choices':[{'message':{'content':'answer'}}]}

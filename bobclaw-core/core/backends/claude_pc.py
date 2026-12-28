@@ -16,7 +16,12 @@ import json
 import os
 import time
 
-class ClaudePCError(RuntimeError): pass
+from core.context.cli import PC_CHARS
+from .provider_failure import AdapterError, ProviderFailure, cli_failure
+
+
+class ClaudePCError(AdapterError):
+    pass
 
 # Liveness cache: (host_name, expires_at). A probe costs one BatchMode ssh.
 _HOST_CACHE: dict[str, object] = {"host": None, "expires": 0.0}
@@ -78,7 +83,7 @@ async def choose_host() -> str:
             _HOST_CACHE["host"] = host
             _HOST_CACHE["expires"] = now + HOST_PROBE_TTL
             return host
-    raise ClaudePCError("claude_pc_unreachable")
+    raise ClaudePCError("claude_pc_unreachable", failure=ProviderFailure("model_offline"))
 
 
 class ClaudePCClient:
@@ -109,10 +114,16 @@ class ClaudePCClient:
 
     @classmethod
     def parse(cls, raw, returncode):
-        if returncode: raise ClaudePCError('claude_pc_cli_failed')
+        if returncode == 255:
+            raise ClaudePCError('claude_pc_unreachable', failure=ProviderFailure('model_offline'))
         try: data = json.loads(raw)
-        except (ValueError, TypeError): raise ClaudePCError('claude_pc_invalid_response')
-        if data.get('is_error') or data.get('subtype') != 'success': raise ClaudePCError('claude_pc_generation_failed')
+        except (ValueError, TypeError):
+            raise ClaudePCError('claude_pc_cli_failed' if returncode else 'claude_pc_invalid_response') from None
+        if returncode:
+            raise ClaudePCError('claude_pc_cli_failed', failure=cli_failure(data))
+        if not isinstance(data, dict):
+            raise ClaudePCError('claude_pc_invalid_response')
+        if data.get('is_error') or data.get('subtype') != 'success': raise ClaudePCError('claude_pc_generation_failed', failure=cli_failure(data))
         models = data.get('modelUsage') or {}
         if set(models) != {cls.MODEL}: raise ClaudePCError('claude_pc_model_mismatch')
         text = data.get('result')
@@ -159,7 +170,10 @@ class ClaudePCClient:
         return self.TIMEOUT * 1.5 if self.EFFORT in ("high", "xhigh") else self.TIMEOUT
 
     async def chat(self, prompt, host: str | None = None):
-        if not isinstance(prompt, str) or not 1 <= len(prompt) <= 200000: raise ClaudePCError('invalid_prompt')
+        if not isinstance(prompt, str) or not prompt:
+            raise ClaudePCError('invalid_prompt')
+        if len(prompt) > PC_CHARS:
+            raise ClaudePCError('invalid_prompt', failure=ProviderFailure('model_context_limit'))
         if self.HOST_SETTING and not self.HOST:
             raise ClaudePCError("Claude PC is unavailable: set " + self.HOST_SETTING + ".")
         host = host or self.HOST or await choose_host()
@@ -172,7 +186,7 @@ class ClaudePCClient:
                 *self._argv(host),
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         try:
-            out, _ = await asyncio.wait_for(process.communicate(prompt.encode('utf-8')), timeout=self._timeout())
+            out, _ = await asyncio.wait_for(process.communicate(prompt.encode('utf-8', 'replace')), timeout=self._timeout())
         except (TimeoutError, asyncio.CancelledError):
             process.kill(); await process.wait(); raise
         return self.parse(out.decode('utf-8-sig'), process.returncode)

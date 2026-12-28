@@ -218,7 +218,7 @@ def test_verifier_domain_binding_and_noncanonical_secret_rejected():
 def test_broker_safe_factor_projection_and_lost_reply_once(broker,monkeypatch):
     module,instance,_ = broker
     if not hasattr(instance,'op_factors_prepare'):
-        pytest.skip('Sibling app half has not applied S3G; maintained source and snapshot required')
+        pytest.skip('This broker copy has no factor recovery')
     owner_transport(module,instance,monkeypatch)
     instance._require_owner_operation = lambda op: None
     calls=[]
@@ -244,7 +244,7 @@ def test_broker_renewal_cannot_cross_recovery_epoch(broker,monkeypatch):
     import jwt
     module,instance,_=broker
     if not hasattr(instance,'op_factors_prepare'):
-        pytest.skip('Sibling app half is separate')
+        pytest.skip('This broker copy has no factor recovery')
     before=jwt.encode({'sub':'owner','token_type':'portal','service_epoch':0},'fixture-recovery-key-at-least-32-characters',algorithm='HS256')
     after=jwt.encode({'sub':'owner','token_type':'portal','service_epoch':2},'fixture-recovery-key-at-least-32-characters',algorithm='HS256')
     monkeypatch.setattr(module,'load_token',lambda path:after)

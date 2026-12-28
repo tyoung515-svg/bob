@@ -1,4 +1,4 @@
-"""Work-lane memory router — the SPS lane, server-enforced.
+"""Work-lane memory router, server-enforced.
 
 The lane is one self-contained unit (exportable, then deletable wholesale):
   collection : sps__2560 on the box Qdrant (127.0.0.1:56333)

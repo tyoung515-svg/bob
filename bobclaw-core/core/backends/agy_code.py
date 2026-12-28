@@ -46,13 +46,14 @@ import logging
 import os
 from typing import Any, AsyncIterator, Optional
 
+from core.backends import provider_failure as failures
 from core.config import config
 from core.spawn_context import SpawnContext, resolve_spawn_context
 
 logger = logging.getLogger(__name__)
 
 
-class AgyError(RuntimeError):
+class AgyError(failures.AdapterError):
     """An agy spawn failed, errored, or returned a non-zero exit code."""
 
 
@@ -544,7 +545,7 @@ class AntigravityClient:
                 await asyncio.wait_for(proc.wait(), timeout=5)
             except (asyncio.TimeoutError, ProcessLookupError):
                 pass
-            raise AgyError(f"agy CLI timed out after {self.timeout}s")
+            raise AgyError(f"agy CLI timed out after {self.timeout}s", failure=failures.ProviderFailure("model_timeout"))
         except asyncio.CancelledError:
             # MS9-W5 (finding B, agy guard): the OUTER per-seat timeout — panel_worker's
             # asyncio.wait_for(WORKER_TIMEOUT_SECONDS), which is SHORTER than this

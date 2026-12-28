@@ -1,0 +1,16 @@
+{
+  "id": "speed-long-prompt",
+  "title": "Speed: long prompt",
+  "kind": "speed",
+  "description": "Prompt processing on about 2,000 tokens of input, then a short summary.",
+  "repeat": 2,
+  "prompts": [
+    {
+      "messages": [
+        { "role": "system", "content": "You summarise text in three bullet points." },
+        { "role": "user", "content": "{{filler:1500}}\n\nSummarise the text above in three bullet points." }
+      ],
+      "max_tokens": 160
+    }
+  ]
+}

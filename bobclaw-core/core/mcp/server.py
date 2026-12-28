@@ -33,7 +33,7 @@ from core.paths import family_memory_path
 
 logger = logging.getLogger("bobclaw.mcp")
 
-# IPv4 literal — the gateway binds 0.0.0.0 IPv4-only; "localhost" can resolve to
+# IPv4 literal — the gateway listens on IPv4 only; "localhost" can resolve to
 # ::1 and fail to connect. Mirror the rest of Bob's client code.
 DEFAULT_GATEWAY = "http://127.0.0.1:7826"
 COUNCIL_FACE = "council-max"
@@ -121,7 +121,7 @@ class MCPConfig:
         Two conditions: the token reads personal memory (personal may look into
         work), AND the operator has not killed the crossing with
         ``BOB_WORK_READ_TOOLS=0``. The switch exists because a personal CLOUD
-        model that reads work-lane text ships SPS content to its provider; the
+        model that reads work-lane text ships its content to its provider; the
         barrier is per-surface, not per-request.
         """
         return self.personal_memory_allowed and self.work_read_tools
@@ -236,6 +236,13 @@ async def _consume_stream(ws) -> str:
         etype = evt.get("type")
         if etype == "chunk":
             parts.append(evt.get("content", ""))
+        elif etype in ("message_complete", "error") and (problem := evt.get("failure")):
+            from core.backends.provider_failure import usable_limited_reply
+            text = "".join(parts)
+            if etype == "message_complete" and usable_limited_reply(problem, text):
+                return text
+            marker = f"[error:{problem['code']}] {problem['text']}"
+            return f"{text}\n{marker}" if problem["partial"] and text else marker
         elif etype == "message_complete":
             completed = True
             break
@@ -452,14 +459,14 @@ def build_server(cfg: MCPConfig) -> FastMCP:
     if cfg.work_read_allowed:
         @mcp.tool()
         async def bob_work_search(query: str, limit: int = 10, offset: int = 0) -> str:
-            """Search the SPS work lane READ-ONLY (semantic over sps__2560 plus literal hits). Returns work-lane source IDs and excerpts. This never writes and never touches personal memory."""
+            """Search the work lane READ-ONLY (semantic plus literal hits). Returns work-lane source IDs and excerpts. This never writes and never touches personal memory."""
             return await _gw_json("POST", "/work-memory/search",
                                   json_body={"query": query, "limit": limit, "offset": offset},
                                   timeout=180)
 
         @mcp.tool()
         async def bob_work_read(source_id: str, offset: int = 0, max_chars: int = 6000) -> str:
-            """Read one SPS work-lane source by the exact ID a work search returned (sps:note:…, sps:chunk:…, sps:doc:…). READ-ONLY; follow next_offset when truncated."""
+            """Read one work-lane source by the exact ID a work search returned (a note, chunk or doc). READ-ONLY; follow next_offset when truncated."""
             return await _gw_json("POST", "/work-memory/read",
                                   json_body={"source_id": source_id, "offset": offset,
                                              "max_chars": max_chars},

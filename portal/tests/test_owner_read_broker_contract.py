@@ -36,6 +36,18 @@ def module(request, tmp_path, monkeypatch):
         sys.modules.pop(name, None)
 
 
+# The broker adds these itself: they are chat API routes, outside the gateway's
+# operations registry, so they are there whatever the registry says.
+CHAT_API = {'conversations.preferences.get', 'conversations.preferences.update',
+            'commands.list', 'commands.run', 'chat.queued',
+            *('look.' + op for op in ('get', 'update', 'undo', 'history', 'restore', 'reset', 'save', 'catalog'))}
+
+
+def registry(hello):
+    assert CHAT_API <= set(hello['operations'])
+    return {name: row for name, row in hello['operations'].items() if name not in CHAT_API}
+
+
 @pytest.mark.parametrize('fixture', FIXTURES, ids=lambda f: f['name'])
 def test_shared_owner_read_contract(module, fixture):
     calls = []
@@ -64,7 +76,7 @@ def test_discovery_and_typed_expiry(module):
             return {'operations': operations}
         raise module.BrokerError('gateway_http_410', 'snapshot_expired')
     broker = module.Broker(SimpleNamespace(rest=rest), {'sub': 'orchid-7'}, SimpleNamespace())
-    assert broker.op_hello({})['operations'] == operations
+    assert registry(broker.op_hello({})) == operations
     with pytest.raises(module.BrokerError) as raised:
         broker.handle({'id': 1, 'op': 'memory.list', 'args': {'cursor': 'opaque'}})
     assert raised.value.code == 'snapshot_expired'
@@ -74,7 +86,7 @@ def test_older_server_unavailable(module):
     def rest(*args, **kwargs):
         raise module.BrokerError('gateway_http_404', '404: Not Found')
     broker = module.Broker(SimpleNamespace(rest=rest), {'sub': 'orchid-7'}, SimpleNamespace())
-    assert broker.op_hello({})['operations'] == {}
+    assert registry(broker.op_hello({})) == {}
     with pytest.raises(module.BrokerError) as raised:
         broker.handle({'id': 1, 'op': 'files.roots', 'args': {}})
     assert raised.value.code == 'unavailable'
@@ -110,3 +122,24 @@ def test_portal_identity_still_requires_gateway_authentication_and_same_subject(
     with pytest.raises(module.BrokerError) as raised:
         module.bind_identity(transport, dict(claims, token_type='admin'), 'http://127.0.0.1:7836')
     assert raised.value.code == 'token_type_unsupported'
+
+
+def test_part_one_operations_are_conditional_on_server_offers(module, monkeypatch):
+    offered = {'queue.list', 'queue.change', 'queue.remove', 'conversations.list',
+               'conversations.seen', 'conversations.get', 'projects.get'}
+    flags = {'conversation_wakes': True, 'offers': sorted(offered | {'future.operation'})}
+    transport = SimpleNamespace(rest=lambda *a, **kw: {'capabilities': flags})
+    monkeypatch.setattr(module, '_thread_spawn', lambda run: None)
+    broker = module.Broker(transport, {'sub': 'orchid-7', 'token_type': 'portal'}, SimpleNamespace())
+    hello = broker.op_hello({})
+    assert hello['offers'] == sorted(offered)
+    assert offered <= set(registry(hello))
+    # Follow is a socket command, not one of the REST offers.
+    assert broker.handle({'id': 1, 'op': 'chat.follow', 'args': {'chats': []}}).value == {'chats': []}
+    flags.clear()
+    legacy = broker.op_hello({})
+    assert legacy['offers'] == []
+    assert not offered.intersection(registry(legacy))
+    with pytest.raises(module.BrokerError) as refused:
+        broker.op_chat_follow({'chats': []})
+    assert refused.value.code == 'operation_unavailable'

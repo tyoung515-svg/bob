@@ -2,7 +2,7 @@
 
 Mirrors :mod:`humaneval_plus` — the SECOND benchmark plugin proving the interface is
 extensible (SPEC §1). ``evalplus`` is imported LAZILY; the live dataset load is the
-deferred live sweep (Travis's, SPEC §10).
+deferred live sweep (the owner's, SPEC §10).
 """
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from core.testpipe.types import SPINE_BUILD, TestItem
 
 _INSTALL_HINT = (
     "MBPP+ requires the 'evalplus' package (not a bobclaw dependency). Install it in "
-    "the live-sweep env: `uv pip install evalplus` — the LIVE sweep is Travis's "
+    "the live-sweep env: `uv pip install evalplus` — the LIVE sweep is the owner's "
     "(SPEC §10), deferred; MS5-P1 proves the plugin INTERFACE only."
 )
 

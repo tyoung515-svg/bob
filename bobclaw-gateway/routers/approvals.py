@@ -24,6 +24,7 @@ import aiohttp
 from aiohttp import WSMsgType, web
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
+from core.execution.attention import describe
 from app_state import POSTGRES_POOL_KEY
 from auth import authenticate_ws, CredentialWebSocketResponse
 from config import config
@@ -44,6 +45,18 @@ _VALID_DECISIONS = {"approve", "reject"}
 # MS9-F6 adds ``forest_experiment`` (a research-forest experiment above the §7.4 auto-budget OR a
 # state-mutating one): proposal-only, always human-decided — mirrors the ``forest_fork`` pattern.
 KNOWN_APPROVAL_KINDS: dict[str, dict] = {
+    "work_change": {
+        "label": "Change your work",
+        "proposal_only": True,
+        "requires_human": True,
+        "description": "An agent would like to change your board, tasks, calendar or Library.",
+    },
+    "look_change": {
+        "label": "Change your look",
+        "proposal_only": True,
+        "requires_human": True,
+        "description": "An agent would like to change how your app looks.",
+    },
     "task_approval": {
         "label": "Task approval",
         "proposal_only": False,
@@ -127,6 +140,7 @@ def _record_to_dict(record):
             data["details"] = json.loads(details)
         except (ValueError, json.JSONDecodeError):
             pass
+    data["about"] = describe("approval", data)
     return data
 
 
@@ -222,7 +236,7 @@ async def list_approvals(request: web.Request) -> web.Response:
 async def approvals_digest(request: web.Request) -> web.Response:
     """Gate-activity digest for the authenticated user (GR-P3-finish).
 
-    Surfaces two slices so Travis can review what the scope Gate did unattended:
+    Surfaces two slices so the owner can review what the scope Gate did unattended:
       * ``gate_cleared``    — recent rows the Gate auto-cleared (``approved_by='gate'``).
       * ``flagged_pending`` — pending worker_scope_review rows that need a human
         decision (``status='pending'`` AND ``action_type='worker_scope_review'``).
@@ -342,6 +356,7 @@ async def _persist_resume_output(
         return {"status": "not_applicable"}
     # Local imports: chat.py is a sibling router and must not load at module import.
     from routers.chat import (
+        TOOL_LEDGER_CHARS,
         _parse_stream_event,
         _persist_approval,
         _publish_approval,
@@ -356,16 +371,20 @@ async def _persist_resume_output(
     completion = None
     pending_approval = None
     fault = None
+    tool_ledger = None
     buffer = b""
 
     def _handle(event: dict) -> None:
-        nonlocal completion, pending_approval, fault
+        nonlocal completion, pending_approval, fault, tool_ledger
         if not isinstance(event, dict):
             return
         kind = event.get("type")
         if kind == "chunk":
             parts.append(event.get("content") or "")
-        elif kind == "message_complete":
+        elif kind == "tool_ledger":
+            if isinstance(event.get("text"), str) and event["text"].strip():
+                tool_ledger = event["text"][:TOOL_LEDGER_CHARS]
+        elif kind == "message_complete" or (kind == "error" and event.get("failure")):
             completion = event
         elif kind == "approval_request":
             pending_approval = event
@@ -415,6 +434,15 @@ async def _persist_resume_output(
         })
         return {"status": "awaiting_approval", "approval_id": approval_hex}
 
+    failed = {}
+    if problem := (completion or {}).get("failure"):
+        code = problem["code"]
+        failed = dict(failure=problem, stopped_reason=completion.get("stopped_reason") or code,
+                      error=code, error_type=code)
+        if completion.get("turn_id"):
+            failed["turn_id"] = completion["turn_id"]
+        if not problem["partial"] or not parts:
+            parts = [problem["text"]]
     if decision == "reject" and completion is not None and not parts:
         # A rejection completes with a system message and no assistant output; core
         # still emits message_complete for it, so judge by the missing content only.
@@ -434,6 +462,8 @@ async def _persist_resume_output(
             "tokens_in": (completion or {}).get("tokens_in", 0),
             "tokens_out": (completion or {}).get("tokens_out", 0),
             "resumed_from_approval": approval_id_hex,
+            **({"tool_ledger": tool_ledger} if tool_ledger else {}),
+            **failed,
         },
     )
     return {
@@ -454,7 +484,7 @@ async def decide_approval(request: web.Request) -> web.Response:
             text='{"error": "decision must be approve or reject"}',
             content_type="application/json",
         )
-    # Optional human-edited content (C4 cc_edit: Travis tweaks the diff before
+    # Optional human-edited content (C4 cc_edit: the owner tweaks the diff before
     # approving). Forwarded verbatim to core so the edited version is applied.
     edit_content = body_json.get("edit_content")
     pool = _get_pool(request)
@@ -466,6 +496,14 @@ async def decide_approval(request: web.Request) -> web.Response:
     # still pending. Every refusal is typed, 403, and leaves the row untouched.
     # Human tokens skip this block entirely (unchanged behaviour).
     deciding_principal = user_id
+    if request.get('user', {}).get('token_type') == 'channel':
+        from channel_auth import check, refusal, principal
+        denied = check(request, write=True)
+        if denied is not None:
+            return denied
+        if set(body_json) - {'decision'}:
+            return refusal()
+        deciding_principal = principal(request['user'])
     if _is_agent_request(request):
         if not _portal_approvals_enabled():
             raise _agent_refusal("agent_approval_disabled")
@@ -486,11 +524,13 @@ async def decide_approval(request: web.Request) -> web.Response:
         deciding_principal = f"agent:{user_id}"
 
     # Atomically update only if pending and owned. Returns the row on success.
+    from channel_auth import audit
+    await audit(request, 'approvals.decide', {'approval_id':approval_id,'decision':decision})
     row = await pool.fetchrow(
         """
         UPDATE approvals
         SET status = $2, decided_at = NOW(), approved_by = $4
-        WHERE id = $1 AND user_id = $3 AND status = 'pending'
+        WHERE id = $1 AND user_id = $3 AND status = 'pending' AND action_type NOT IN ('look_change','work_change')
         RETURNING id, conversation_id, user_id, action_type, details, status, approved_by, decided_at, created_at
         """,
         approval_id,
@@ -499,8 +539,59 @@ async def decide_approval(request: web.Request) -> web.Response:
         deciding_principal,
     )
     if row is None:
-        # Either not found, not owned, or already decided
-        raise web.HTTPNotFound()
+        # A look proposal never resumes a chat turn. Keep the ordinary path a single UPDATE.
+        from core import look
+        from core.execution.api import lane_id
+        from routers.look import is_look_owner, problem
+
+        # Channel decisions have already passed the normal write and account checks above.
+        claims = request.get("user", {})
+        if claims.get("token_type") != "channel" and not is_look_owner(claims):
+            raise web.HTTPNotFound()
+        from core.work.store import apply_proposal, transaction
+        from core.work.validation import Problem
+
+        async with transaction(pool, lane_id(), user_id) as work:
+            proposal = await work.conn.fetchrow(
+                """UPDATE approvals SET status=$2,decided_at=now(),approved_by=$4
+                   WHERE id=$1 AND user_id=$3 AND action_type='work_change' AND status='pending'
+                   RETURNING *""",
+                approval_id,
+                "approved" if decision == "approve" else "rejected",
+                user_id,
+                deciding_principal,
+            )
+            if proposal:
+                result = _record_to_dict(proposal)
+                if decision == "approve":
+                    work.chat = proposal["conversation_id"]
+                    work.author = result["details"]["author"]
+                    try:
+                        async with work.conn.transaction():
+                            await apply_proposal(work, result["details"])
+                    except Problem as exc:
+                        await work.conn.execute(
+                            """UPDATE approvals SET status='expired',approved_by=NULL
+                               WHERE id=$1 AND user_id=$2 AND action_type='work_change'""",
+                            approval_id, user_id)
+                        return web.json_response(exc.body, status=exc.status)
+                return web.json_response({**result, "decision": "recorded"})
+        try:
+            # Take the owner lock before the approval row, as the proposing turn does.
+            async with look.transaction(pool, lane_id(), user_id) as store:
+                row = await store.conn.fetchrow(
+                    """UPDATE approvals SET status=$2, decided_at=now(), approved_by=$4
+                       WHERE id=$1 AND user_id=$3 AND action_type='look_change' AND status='pending'
+                       RETURNING *""", approval_id,
+                    "approved" if decision == "approve" else "rejected", user_id, deciding_principal)
+                if row is None:
+                    raise web.HTTPNotFound()
+                result = _record_to_dict(row)
+                if decision == "approve":
+                    await store.write("update", **result["details"])
+            return web.json_response({**result, "decision": "recorded"})
+        except look.LookError as exc:
+            return problem(exc)
 
     # Proxy to core /api/chat/approval to resume the agent turn.
     # core uses the 32-char hex form of the approval_id as resume token.
@@ -567,6 +658,7 @@ async def decide_approval(request: web.Request) -> web.Response:
                 user_id=user_id,
                 approval_id_hex=approval_id_hex,
                 decision=decision,
+                app=request.app,
             )
         )
     except Exception as exc:
@@ -588,7 +680,7 @@ async def decide_approval(request: web.Request) -> web.Response:
 
 
 async def _drain_resume_response(session, response, *, pool, conversation_id,
-                                 user_id, approval_id_hex, decision) -> None:
+                                 user_id, approval_id_hex, decision, app=None) -> None:
     """Own an already-open resume response: persist its output, then close the session."""
     try:
         try:
@@ -617,6 +709,14 @@ async def _drain_resume_response(session, response, *, pool, conversation_id,
             })
         except Exception:  # noqa: BLE001 — notification is best-effort
             pass
+        # The answer came outside a live reply, so tell the open apps to read the chat.
+        from routers.chat_work import TURN_RUNTIME
+        runtime = app.get(TURN_RUNTIME) if app is not None else None
+        if runtime and conversation_id:
+            try:
+                await runtime.work_changed(user_id, "chat", conversation_id, "Bob answered")
+            except Exception:  # noqa: BLE001 — the answer is saved either way
+                logger.warning("Open apps were not told about approval %s", approval_id_hex)
     finally:
         await session.close()
 

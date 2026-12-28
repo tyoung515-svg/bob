@@ -31,11 +31,10 @@ __all__ = [
 DIGEST_KIND = "watch_digest"
 DIGEST_VERSION = 0
 SEVERITY_ORDER: dict[str, int] = {"info": 0, "notable": 1, "alert": 2}
+# Folders of the example ledgers (data/ledger_instances.example.json): digests never go there.
 LIVE_CORPUS_ROOTS: tuple[Path, ...] = (
-    Path("C:/dev/unwinding"),
     Path("C:/dev/wiki"),
-    Path("C:/dev/sps"),
-    Path("C:/dev/music-maker"),
+    Path("C:/dev/recipes"),
 )
 
 

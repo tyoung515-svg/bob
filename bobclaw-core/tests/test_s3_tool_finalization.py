@@ -15,9 +15,9 @@ async def test_empty_or_reasoning_only_reply_gets_visible_fallback(monkeypatch, 
     events = []
     reply = await execute._run_tool_loop([], 'deepseek_v4_flash', 'assistant-tools', events.append)
     assert reply.strip()
-    assert 'no visible answer' in reply
+    assert reply.stopped_reason == 'model_stopped' and reply == reply.failure.sentence
     assert 'private' not in reply
-    assert [e['content'] for e in events if e['type'] == 'token'] == [reply]
+    assert not [e for e in events if e['type'] == 'token']  # explanation travels separately
 
 
 @pytest.mark.parametrize('fails', [False, True])
@@ -47,7 +47,7 @@ async def test_capped_tool_only_reply_is_streamed_and_persisted(monkeypatch, fai
     assert result.get('stopped_reason') == 'tool_round_limit'
     assert result['error'] is None
     assert save.call_args.kwargs['assistant_response'] == reply
-    assert [e['content'] for e in events if e['type'] == 'token'] == [reply]
+    assert not [e for e in events if e['type'] == 'token']  # explanation travels separately
     assert len(fake.bound_model.invocations) == 2
 
 

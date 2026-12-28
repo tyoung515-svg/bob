@@ -1,0 +1,111 @@
+{
+  "run": {
+    "id": "00000000-0000-0000-0000-000000000004",
+    "status": "accepted",
+    "reason": null,
+    "name": "Plan → Build → Review → Fix",
+    "project_id": "00000000-0000-0000-0000-000000000002",
+    "origin_conversation_id": null,
+    "revision": 2,
+    "event_seq": 1,
+    "created_at": "2026-11-16T12:00:00+00:00",
+    "updated_at": "2026-11-16T12:00:00+00:00",
+    "definition_ref": {
+      "id": "premade-plan-build-review-fix",
+      "revision": 1
+    },
+    "definition_digest": "86e49f9a0639cab09c4d69f7d143449d6e726bafae18471ccc82fa684eaa0eca",
+    "grant": {
+      "id": "00000000-0000-0000-0000-00000000000b",
+      "expires_at": "2026-11-17T12:00:00Z",
+      "active": true
+    },
+    "budget": {
+      "limit": {
+        "calls": 100,
+        "active_seconds": 7200,
+        "job_seconds": 3600,
+        "max_job_attempts": 100
+      },
+      "consumed_calls": 0,
+      "reserved_calls": 0,
+      "unknown_calls": 0,
+      "active_seconds": 0,
+      "job_seconds": 0,
+      "job_attempts": 0
+    },
+    "stages": [
+      {
+        "key": "plan",
+        "ordinal": 0,
+        "kind": "agent",
+        "state": "pending",
+        "unit_id": null,
+        "agent_alias": "planner",
+        "conversation_id": null,
+        "request_id": null,
+        "actual_models": [],
+        "input_digest": "e59eb7349ff6e0b2b2efc1d8ebb663453472e893aa74df3f48056472f9b79e61",
+        "output_artifact_id": null,
+        "snapshot": null,
+        "reason": null
+      },
+      {
+        "key": "work",
+        "ordinal": 1,
+        "kind": "repair",
+        "state": "pending",
+        "unit_id": null,
+        "agent_alias": null,
+        "conversation_id": null,
+        "request_id": null,
+        "actual_models": [],
+        "input_digest": "2a82a99b6859c7962a069a2670786b41ffee50e0642e87e145236cd9dc7229a6",
+        "output_artifact_id": null,
+        "snapshot": null,
+        "reason": null
+      },
+      {
+        "key": "owner",
+        "ordinal": 2,
+        "kind": "gate",
+        "state": "pending",
+        "unit_id": null,
+        "agent_alias": null,
+        "conversation_id": null,
+        "request_id": null,
+        "actual_models": [],
+        "input_digest": "e99527fe2b7d33a9940c38b41db3f485baa45356645ec01bef9caadc9d91704a",
+        "output_artifact_id": null,
+        "snapshot": null,
+        "reason": null
+      },
+      {
+        "key": "report",
+        "ordinal": 3,
+        "kind": "report",
+        "state": "pending",
+        "unit_id": null,
+        "agent_alias": null,
+        "conversation_id": null,
+        "request_id": null,
+        "actual_models": [],
+        "input_digest": "bc0665adaa32f02d20a30fbc4ed816ecfda1e0ceed10f4840a7b7c995641c5a9",
+        "output_artifact_id": null,
+        "snapshot": null,
+        "reason": null
+      }
+    ],
+    "next_stage_cursor": null,
+    "needs_you": [],
+    "report": null,
+    "review": {
+      "policy": "different_model",
+      "policy_met": true,
+      "violations": [],
+      "same_model_choice_required": false,
+      "allow_same_model_review": false,
+      "downgraded": false
+    }
+  }
+}

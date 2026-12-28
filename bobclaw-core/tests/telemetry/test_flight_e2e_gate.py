@@ -5,7 +5,7 @@ The KICKOFF §6 gate: assert monitor events actually arrive DURING a real fan-ou
 through a real LangGraph streaming context and asserts on the ``custom`` stream — the same
 channel the emit layer's in-turn fork writes to. Backends are mocked (no network); the emit
 Redis fork fails open (sockets disabled). N=20 (deepseek single-wave cap); the LIVE 100-agent
-run over real Redis + /ws/monitor is the Travis-gated confirmation
+run over real Redis + /ws/monitor is the owner-run confirmation
 (``scripts/flight_monitor_e2e.py``).
 
 Proves:

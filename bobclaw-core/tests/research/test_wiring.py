@@ -100,7 +100,7 @@ class TestParseResearchLksInstances:
         assert parse_research_lks_instances("hermes") == ("hermes",)
 
     def test_many_order_preserved(self):
-        assert parse_research_lks_instances("hermes,wiki,sps") == ("hermes", "wiki", "sps")
+        assert parse_research_lks_instances("notes,wiki,recipes") == ("notes", "wiki", "recipes")
 
     def test_whitespace_stripped(self):
         assert parse_research_lks_instances("  hermes ,\twiki  ") == ("hermes", "wiki")

@@ -1,8 +1,9 @@
+import { Protected } from './look/Protected';
 import { useEffect, useRef, useState } from 'react';
 import type { PortalClient } from './portal-client';
 import type { Catalog, Identity, RecoveryPair, RecoveryAction, RecoveryStatus } from './portal-protocol';
 import { operationReason } from './durable-runs';
-import { toPortalError } from './portal-protocol';
+import { portalMessage } from './portal-protocol';
 export const recoveryOwner = (identity?: Identity | null) => identity?.token_type === 'portal' && identity.owner_controls_eligible === true;
 export function recoveryReason(catalog: Catalog | null) {
   return ['binding', 'prepare', 'commit', 'cancel'].map(op => operationReason(catalog, 'auth.factors.' + op)).find(Boolean) || operationReason(catalog, 'settings.status', 1);
@@ -33,7 +34,7 @@ export function FactorRecovery({ client, catalog, onReconnect }: { client: Porta
   async function start() {
     setBusy(true); setMessage('');
     try { const next = await client.recoveryStart(pair, printed); if (live.current) received(next); }
-    catch (e) { if (live.current) setMessage('Recovery did not finish: ' + toPortalError(e).code + '. Check the original receipt before starting again.'); }
+    catch (e) { if (live.current) setMessage('Recovery did not finish: ' + portalMessage(e) + ' Check the original receipt before starting again.'); }
     finally {
       // Native metadata also recovers a dropped generic IPC reply. Never repeat
       // start automatically; this query is local and contains no factor input.
@@ -45,7 +46,7 @@ export function FactorRecovery({ client, catalog, onReconnect }: { client: Porta
     if (!status) return;
     setBusy(true); setMessage('');
     try { const next = await client.recoveryAct(status.handle, action); if (live.current) received(next); }
-    catch (e) { if (live.current) setMessage(toPortalError(e).code + '. Material remains PENDING. No factors were resent. Before commit, old factors remain authoritative.'); }
+    catch (e) { if (live.current) setMessage(portalMessage(e) + ' Material remains PENDING. No factors were resent. Before commit, old factors remain authoritative.'); }
     finally {
       try { const next = await client.recoveryPending(); if (live.current) received(next); } catch { if (live.current) setMessage('Outcome unknown. Check the original recovery receipt.'); }
       if (live.current) setBusy(false);
@@ -54,10 +55,10 @@ export function FactorRecovery({ client, catalog, onReconnect }: { client: Porta
   const expired = !!status && status.expires_at * 1000 <= now;
   const prepared = status && ['proof_verified', 'material_saved'].includes(status.phase);
   const terminal = status && ['activated', 'not_changed', 'cancelled'].includes(status.phase);
-  return <section className="set-card" aria-label="Two-factor enrollment and recovery">
+  return <Protected label="Manage two-factor sign-in"><section className="set-card" aria-label="Two-factor enrollment and recovery">
     <h3>Authenticator and recovery stick</h3>
     <p>Any two of your password, authenticator and recovery stick recover the third. Every recovery replaces the stick and ends all sessions. If two factors are lost, use an administrator at the machine’s console.</p>
-    <p>Factor entry and authenticator setup open in a protected Windows window. Keep the replacement file or printout PENDING until its receipt proves activation.</p>
+    <p>Factor entry and authenticator setup open in a protected window. Keep the replacement file or printout PENDING until its receipt proves activation.</p>
     {reason && <p role="status">{reason}</p>}{nativeReason && <p role="status">{nativeReason}</p>}
     {!status && <fieldset disabled={busy || !!reason || !!nativeReason}><legend>Set up or recover</legend>
       <label>Factors you have <select aria-label="Recovery factors" value={pair} onChange={e => setPair(e.target.value as RecoveryPair)}>
@@ -88,5 +89,5 @@ export function FactorRecovery({ client, catalog, onReconnect }: { client: Porta
       {status.phase === 'activated' && <button onClick={onReconnect}>Reconnect after recovery</button>}
     </>}
     {message && <p role="alert">{message}</p>}
-  </section>;
+  </section></Protected>;
 }

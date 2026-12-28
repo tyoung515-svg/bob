@@ -31,7 +31,10 @@ def authority(request):
     claims = request.get('user', {})
     owner = os.environ.get('BOB_DEFAULT_OWNER', '')
     lane = os.environ.get('BOB_LANE_ROOT', '')
-    if (claims.get('token_type') != 'portal' or claims.get('sub') != owner
+    from channel_auth import is_app
+    from .look import is_look_owner
+    phone = is_app(claims) and is_look_owner(claims) and request.path.startswith(('/files/', '/projects/'))
+    if ((claims.get('token_type') != 'portal' and not phone) or claims.get('sub') != owner
             or not re.fullmatch(r'[a-z][a-z0-9-]{0,31}', owner) or owner == 'shared'):
         raise ResourceError('scope_denied', 403)
     if not lane or not Path(lane).is_absolute():

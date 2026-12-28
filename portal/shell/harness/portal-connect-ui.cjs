@@ -109,7 +109,7 @@ async function exhaustCatalog() {
   );
   assert.ok(!document.querySelector(".window-fault-notice"), "transient catalog errors stay quiet during retries");
   await exhaustCatalog();
-  assert.ok(document.body.textContent.includes("identity dad"), "the successful hello is kept when the catalogue fails over HTTP");
+  assert.ok(document.body.textContent.includes("Signed in as dad"), "the successful hello is kept when the catalogue fails over HTTP");
   assert.ok(!document.body.textContent.includes("server unreachable"), "an HTTP-error catalogue is not 'server unreachable'");
   assert.ok(document.body.textContent.includes("catalogue could not be refreshed"), "the notice says what is missing");
   await flush(async () => root.unmount());
@@ -130,7 +130,7 @@ async function exhaustCatalog() {
   restoreClock();
   // 3. A healthy (even empty) catalogue is unchanged.
   root = await mount(makeInvoke(() => EMPTY_CATALOG));
-  assert.ok(document.body.textContent.includes("identity dad"), "an empty catalogue connects");
+  assert.ok(document.body.textContent.includes("Signed in as dad"), "an empty catalogue connects");
   assert.ok(!document.body.textContent.includes("catalogue could not be refreshed"), "no catalogue notice when it loaded");
   await flush(async () => root.unmount());
 
@@ -211,7 +211,7 @@ async function exhaustCatalog() {
   for (const field of ["user", "host", "broker"]) assert.equal(document.getElementById(`connection-${field}`), null);
   assert.equal(document.getElementById("connection-lane").value, "");
   await flush(() => button("Save").click());
-  assert.match(section.querySelector('[role="alert"]').textContent, /invalid connection lane/);
+  assert.match(section.querySelector('[role="alert"]').textContent, /Check the lane name/);
   await change("lane", "dad");
   await flush(() => button("Save").click());
   assert.deepEqual(calls.filter((call) => call.cmd === "portal_connection_set").at(-1).args, { mode: "this_pc", lane: "dad" });

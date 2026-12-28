@@ -30,7 +30,10 @@ def test_fixed_cli_uses_only_documented_options_and_no_default_usage_caps():
     servers = json.loads(argv[argv.index('--mcp-config')+1])['mcpServers']
     assert set(servers) == {'bob'}
     history = json.loads(input_frame(value['history']))
-    assert json.loads(history['message']['content'].split('\n', 1)[1]) == value['history']
+    blocks = history['message']['content']
+    assert [json.loads(b['text']) for b in blocks[1:]] == value['history']
+    assert [i for i, b in enumerate(blocks) if 'cache_control' in b] == [2]
+    assert blocks[2]['cache_control'] == {'type': 'ephemeral', 'ttl': '1h'}
 
 
 def test_environment_is_fresh_and_never_inherits_redirects(monkeypatch):
@@ -40,8 +43,21 @@ def test_environment_is_fresh_and_never_inherits_redirects(monkeypatch):
         monkeypatch.setenv(name, 'MUST-NOT-INHERIT')
     env = turn_environment({'claude_home': '/lane/claude'}, '/private', {'HTTPS_PROXY': 'lease'})
     assert 'MUST-NOT-INHERIT' not in json.dumps(env)
+    assert env['CLAUDE_CODE_PROMPT_CACHE_TTL'] == '1h'
     assert env['MCP_TOOL_TIMEOUT'] == str(MCP_TIMEOUT_MS)
     assert env['CLAUDE_CONFIG_DIR'] == '/lane/claude' and env['HOME'] == '/private'
+
+
+@pytest.mark.parametrize('level', ['low', 'medium', 'high', 'xhigh'])
+def test_conversation_effort_is_an_optional_validated_cli_argument(level):
+    value = start()
+    assert '--effort' not in invocation(value, '/private/requests', '/private/responses')
+    value['effort'] = level
+    argv = invocation(validate_start(value), '/private/requests', '/private/responses')
+    assert argv[argv.index('--effort')+1] == level
+    value['effort'] = '--mcp-config'
+    with pytest.raises(ValueError, match='effort'):
+        validate_start(value)
 
 
 @pytest.mark.parametrize('field,value', [('model', 'other'), ('timeout', float('nan')), ('tools', {}),

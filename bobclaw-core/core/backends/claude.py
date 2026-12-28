@@ -6,10 +6,11 @@ NOT OpenAI-compatible — translates message format and headers.
 """
 from __future__ import annotations
 
-import json
 from typing import Any, AsyncGenerator, Optional
 
 import aiohttp
+
+from core.backends import provider_failure as failures
 
 from core.config import config
 
@@ -102,8 +103,7 @@ class ClaudeClient:
                 headers=self._headers(),
                 allow_redirects=False,
             ) as resp:
-                resp.raise_for_status()
-                return await resp.json(content_type=None)
+                return await failures.read_reply(resp)
 
     async def stream_chat(
         self,
@@ -127,22 +127,5 @@ class ClaudeClient:
                 json=payload,
                 headers=self._headers(),
             ) as resp:
-                resp.raise_for_status()
-                async for raw_line in resp.content:
-                    line = raw_line.decode("utf-8", errors="replace").strip()
-                    if not line.startswith("data:"):
-                        continue
-                    chunk = line[5:].strip()
-                    if not chunk:
-                        continue
-                    try:
-                        obj = json.loads(chunk)
-                        event_type = obj.get("type", "")
-                        if event_type == "content_block_delta":
-                            text = obj.get("delta", {}).get("text", "")
-                            if text:
-                                yield text
-                        elif event_type == "message_stop":
-                            break
-                    except Exception:
-                        continue
+                async for delta in failures.stream_reply(resp, claude=True):
+                    yield delta

@@ -38,7 +38,7 @@ def test_bounty_lifecycle_end_to_end(bounty):
     c = bounty(poc_reproduced=poc)
     assert c.run_triage() is TriageBucket.FAST_APPROVE                        # clean, reproduced
 
-    OperatorSurface(c).ratify("travis")                                       # human write
+    OperatorSurface(c).ratify("sam")                                       # human write
     assert c.status is ContractStatus.RATIFIED
 
     grant = issue_grant(c, now=_NOW, fetcher=lambda urls: "0" * 64)           # I3/I8 re-verify
@@ -57,7 +57,7 @@ def test_bounty_lifecycle_end_to_end(bounty):
 def test_dataset_lifecycle_end_to_end(dataset):
     c = dataset()
     assert c.run_triage() is TriageBucket.FAST_APPROVE                        # licensed, no PII, portfolio
-    OperatorSurface(c).ratify("travis")
+    OperatorSurface(c).ratify("sam")
     grant = issue_grant(c, now=_NOW, fetcher=lambda urls: "a" * 64)
     assert grant["scope"]["deny"] == ["scrape non-listed sources"]
     assert audit_action(c, "ingest source", "kaggle:acme-corpus", source_license="CC-BY-4.0").authorized
@@ -97,7 +97,7 @@ def test_i4_binding_modifications(bounty):
                             in_scope_actions=["static review of in-scope contracts"],
                             out_of_scope=["mainnet interaction", "fork-test poc"],
                             authorization_basis="operator-tightened", ai_policy=c.scope.ai_policy)
-    OperatorSurface(c).modify("travis", scope=tightened)
+    OperatorSurface(c).modify("sam", scope=tightened)
     assert c.ratified_scope.out_of_scope == ["mainnet interaction", "fork-test poc"]  # operator's version
 
 def test_i5_poc_compound_gate():

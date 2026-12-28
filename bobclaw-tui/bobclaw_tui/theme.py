@@ -27,7 +27,7 @@ from textual.theme import Theme
 # Dark values track the app's landed gui-theme (GitHub-dark-ish canvas #0F1316), tuned
 # for ≥4.5:1 text contrast. Light values are the VOCABULARY §1 / UIUX-PLAN §4.1 proposals
 # (success #1F883D · warn #B58500 · alert #D9530B on a #F6F8F9 canvas) — beta-flagged there,
-# a §6.3 Travis sign-off for the app, but fine to render in the watch-only TUI.
+# a §6.3 owner sign-off for the app, but fine to render in the watch-only TUI.
 BOBCLAW_DARK = Theme(
     name="bobclaw-dark",
     primary="#58A6FF",

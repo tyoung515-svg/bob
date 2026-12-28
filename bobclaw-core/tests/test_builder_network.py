@@ -320,7 +320,7 @@ async def test_proxy_setup_refused_but_submitted_command_failure_stays_unknown(m
     from core.builder import network_client
     from core.worker import client
     from core.worker.contract import WorkerUnavailable
-    row = {'project_id': uuid.uuid4(),'session_id':'session'}
+    row = {'project_id': uuid.uuid4(),'session_id':'session','session_until':time.time()+600}
     approval = {'id': 'approval-one', 'conversation_id': uuid.uuid4(), 'project_id': row['project_id'],'session_id':'session',
                 'expires_at': time.time()+60, 'execution_state': 'pending', 'turn_id': 'turn-one',
                 'payload': {'operation': 'shell_run', 'args': {'command': 'curl example.com'}}}
@@ -333,6 +333,8 @@ async def test_proxy_setup_refused_but_submitted_command_failure_stays_unknown(m
     connection = SimpleNamespace(execute=AsyncMock(), fetchrow=AsyncMock(side_effect=lookup), transaction=lambda: scope(None))
     async def save(sql, identifier, *args):
         assert identifier == approval['id']
+        if 'SET execution_until=' in sql:
+            return
         record['execution_state'] = ('unknown' if "execution_state='unknown'" in sql else 'failed' if "execution_state='failed'" in sql else args[1] if len(args)>1 else 'completed') if args else 'unknown'
         if args:
             record['result'] = json.loads(args[0])
@@ -787,6 +789,7 @@ async def network_pg():
         pytest.skip('S4B_TEST_POSTGRES_DSN not set; real Postgres required')
     assert urlparse(dsn).hostname in {None, 'localhost', '127.0.0.1', '::1'}
     import asyncpg
+    from postgres_schema import install_schema
     schema = 's1b_' + uuid.uuid4().hex
     admin = await asyncpg.connect(dsn, timeout=5)
     await admin.execute('CREATE SCHEMA "' + schema + '"')
@@ -794,8 +797,7 @@ async def network_pg():
     try:
         pool = await asyncpg.create_pool(dsn, min_size=1, max_size=6,
             server_settings={'search_path': schema}, command_timeout=5)
-        await pool.execute('CREATE TABLE projects(id UUID PRIMARY KEY,user_id TEXT,is_archived BOOLEAN DEFAULT FALSE);'
-                           'CREATE TABLE conversations(id UUID PRIMARY KEY,user_id TEXT,project_id UUID)')
+        await install_schema(pool)
         await Store(pool, 'lane').initialize()
         yield pool
     finally:
@@ -808,8 +810,8 @@ async def network_pg():
 async def test_allow_project_persists_scoped_owner_edit_and_receipts(network_pg, monkeypatch):
     pool = network_pg
     project, conversation = uuid.uuid4(), uuid.uuid4()
-    await pool.execute('INSERT INTO projects(id,user_id) VALUES($1,$2)', project, 'owner')
-    await pool.execute('INSERT INTO conversations VALUES($1,$2,$3)', conversation, 'owner', project)
+    await pool.execute("INSERT INTO projects(id,user_id,name) VALUES($1,$2,'Fixture')", project, 'owner')
+    await pool.execute('INSERT INTO conversations(id,user_id,project_id) VALUES($1,$2,$3)', conversation, 'owner', project)
     auth = Authority('lane', 'owner', 'owner', {}, 'portal')
     owner = replace(auth, token_type='human', session_kind='owner_stepup',
                     allowed_operations=('builder.approve', 'builder.network.set'))
@@ -853,8 +855,8 @@ async def test_allow_project_persists_scoped_owner_edit_and_receipts(network_pg,
 async def test_network_approval_retry_and_method_binding(network_pg, monkeypatch, decision):
     pool = network_pg
     project, conversation = uuid.uuid4(), uuid.uuid4()
-    await pool.execute('INSERT INTO projects(id,user_id) VALUES($1,$2)', project, 'owner')
-    await pool.execute('INSERT INTO conversations VALUES($1,$2,$3)', conversation, 'owner', project)
+    await pool.execute("INSERT INTO projects(id,user_id,name) VALUES($1,$2,'Fixture')", project, 'owner')
+    await pool.execute('INSERT INTO conversations(id,user_id,project_id) VALUES($1,$2,$3)', conversation, 'owner', project)
     auth = Authority('lane', 'owner', 'owner', {}, 'portal')
     from core.execution import owner
     monkeypatch.setattr(owner, 'require_owner', AsyncMock())

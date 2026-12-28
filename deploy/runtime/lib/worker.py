@@ -397,11 +397,19 @@ def service_environments(root, *, models_only=False):
         lane['BOB_SETTINGS_ID'] = ids['lane_id']
         lane['BOB_GATEWAY_UID'] = str(ids['gateway_uid'])
     core = {**storage, **{k: v for k, v in lane.items() if k not in
-                        {'BOBCLAW_PASSWORD', 'TOTP_SECRET', 'JWT_SECRET', 'BOB_OWNER_WORK_APPROVAL'}}}
+                        {'BOBCLAW_PASSWORD', 'TOTP_SECRET', 'JWT_SECRET', 'BOB_OWNER_WORK_APPROVAL',
+                         'BOB_OWNER_SESSION_SECONDS'}}}
     # Desktop defaults only; explicit shared and per-lane settings win.
-    gateway = {'RATE_LIMIT_PER_MINUTE': '600', 'RATE_LIMIT_BURST': '300',
-               **storage, **{k: shared[k] for k in ('RATE_LIMIT_PER_MINUTE', 'RATE_LIMIT_BURST') if k in shared},
+    from core.execution.limits import value as limit_value
+    gateway = {'RATE_LIMIT_PER_MINUTE': str(limit_value('gateway.requests', {})),
+               'RATE_LIMIT_BURST': str(limit_value('gateway.burst', {})),
+               'BOB_LIMITS_GATEWAY_SOURCE': 'desktop_defaults',
+               **storage, **{k: shared[k] for k in ('RATE_LIMIT_PER_MINUTE', 'RATE_LIMIT_BURST',
+                   'BOBCLAW_MAX_CONCURRENT_STREAMS_PER_USER','BOB_OWNER_SESSION_SECONDS') if k in shared},
                **lane}
+    gateway['BOB_LIMITS_GATEWAY_EXPLICIT'] = ','.join(k for k in
+        ('RATE_LIMIT_PER_MINUTE','RATE_LIMIT_BURST','BOBCLAW_MAX_CONCURRENT_STREAMS_PER_USER')
+        if k in lane or k in shared)
     bridge = {k: lane[k] for k in ('BOB_BRIDGE_ENGINE', 'BOB_BRIDGE_PORT')}
     if split:
         bridge.update(BOB_SETTINGS_ID=ids['lane_id'], BOB_LANE_ROOT=str(root))
@@ -504,9 +512,12 @@ def provision_claude(ids, root):
 
 
 def provision_claude_turn(ids, root, config):
-    """Claude's model loop must not hold the queue used by its Bob tool jobs."""
+    """Claude's (and since FB F4 Codex's) model loop must not hold the queue used by its Bob tool jobs."""
     key = ids['lane_id']
     config['claude_turn_socket'] = f'/run/bob-workers/{key}/claude-turn.sock'
+    # FB F4: Codex turns run in the same supervisor and need the lane's Codex home.
+    codex_home = config.get('codex_home') or str(root / 'codex-home')
+    config['codex_turns'] = True
     for kind in ('service', 'socket'):
         folder = SYSTEMD / f'bob-claude-turn@{key}.{kind}.d'
         root_directory(folder)
@@ -515,6 +526,6 @@ def provision_claude_turn(ids, root, config):
         else:
             home = config['claude_home']
             text = (f'[Service]\nUser={ids["worker_user"]}\nGroup={ids["worker_user"]}\n'
-                    f'ReadWritePaths={home}\nBindPaths={home}\n'
+                    f'ReadWritePaths={home} {codex_home}\nBindPaths={home} {codex_home}\n'
                     f'BindReadOnlyPaths=/run/bob-workers/{key}/policy.json /run/bob-workers/{key}/check.sock\n')
         private_replace(folder / 'identity.conf', text, 0, 0)

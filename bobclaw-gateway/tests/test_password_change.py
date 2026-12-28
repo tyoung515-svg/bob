@@ -232,7 +232,7 @@ async def test_wrong_context_rules_and_lost_commit_reply_never_claims_unchanged(
 def test_broker_combined_form_lost_reply_safe_errors_no_resend(broker, monkeypatch):
     module, instance, _ = broker
     if not hasattr(instance, 'op_password_change'):
-        pytest.skip('Sibling app not yet upgraded; source and packaged copies required')
+        pytest.skip('This broker copy has no password change')
     calls, _, _, _ = owner_transport(module, instance, monkeypatch)
     args = dict(contract_version=2, current='old-password-canary', new='new-password-canary', totp='123456', request_key='once')
     native = instance.transport.rest
@@ -265,7 +265,7 @@ def test_broker_safe_receipt_uses_only_unix_socket_without_gateway(broker, monke
     import sys
     module, instance, _ = broker
     if not hasattr(instance, 'op_password_change'):
-        pytest.skip('Sibling app not yet upgraded; source and packaged copies required')
+        pytest.skip('This broker copy has no password change')
     monkeypatch.setenv('BOB_SETTINGS_ID', 'a'*12)
     value = dict(operation_id='safe', phase=phase, secret='CANARY')
     if result:

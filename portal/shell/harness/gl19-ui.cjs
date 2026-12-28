@@ -45,6 +45,7 @@ async function invoke(cmd,args){
     case 'calendar_read':return [];
     case 'portal_teams_list_v2':return {items:[],next_cursor:null};
     case 'portal_pins':return {};
+    case 'portal_approval_get':return {approval:clone(pendingApprovals.find(a=>a.id===args.approval_id))};
     case 'portal_approvals':return {items:clone(pendingApprovals)};
     case 'portal_owner_status_v2':return {owner_session:{active:true,expires_at:Date.now()/1000+300,allowed_operations:['builder.approve']}};
     case 'pc_poll':return queue;
@@ -69,7 +70,7 @@ const flush=async(fn=()=>{})=>act(async()=>{await fn();await new Promise(r=>orig
 const button=(label,scope=document)=>[...scope.querySelectorAll('button')].find(b=>b.textContent===label);
 const run=()=>document.querySelector('.managed-run');
 const sends=()=>calls.filter(c=>c.cmd==='portal_send');
-const current=()=>document.querySelector('.session-divider').textContent;
+const current=()=>document.querySelector('.thread-title .session-title').textContent;
 async function click(n){assert.ok(n,'click target');await flush(()=>n.click());}
 async function emit(event,data){await flush(()=>{for(const fn of listeners)fn({payload:JSON.stringify({event,data})});});}
 async function mount(){root=createRoot(document.getElementById('root'));await flush(()=>root.render(React.createElement(PortalApp,{invoke,profiles:null,onProfiles:()=>{}})));await click([...document.querySelectorAll('.conversation-list button')].find(b=>b.textContent.includes('Assistant')));}
@@ -93,7 +94,7 @@ async function open(id){
   if(expand.getAttribute('aria-expanded')==='false')await click(expand);
   await click(document.getElementById(expand.getAttribute('aria-controls')).querySelectorAll('button')[siblings.findIndex(s=>s.id===id)]);
 }
-async function send(text){await type(text);await click(button('Send to Bob'));}
+async function send(text){await type(text);await click(button('Send'));}
 const transcript=()=>document.querySelector('.transcript').textContent;
 const needsButton=()=>[...document.querySelectorAll('button')].find(b=>b.title.startsWith('Needs you'));
 async function pair(experience){reset(experience);sendFault=false;sessions.push({id:'b',face_id:'fixer',title:'Fixer review'});history.b=[];await mount();}
@@ -108,7 +109,7 @@ async function refusalChecks(experience,legacy) {
   assert.equal(document.getElementById('composer').value,'Keep B draft');
   assert.equal(composer().textContent.split(RATE_LIMIT_SEND_LINE).length-1,1);
   assert.doesNotMatch(composer().textContent,/gateway_http|unknown|AFTER/);
-  assert.ok(!button('Send to Bob').disabled); assert.equal(sends().length,2);
+  assert.ok(!button('Send').disabled); assert.equal(sends().length,2);
   await advance(10000); assert.equal(sends().length,2,'no send replay');
   await open('a');assert.ok(document.querySelector('.streaming'));
   assert.ok(!composer().textContent.includes(RATE_LIMIT_SEND_LINE));
@@ -121,7 +122,7 @@ async function refusalChecks(experience,legacy) {
   await emit('error',{request_id:'r1',conversation_id:'a',...refusal(legacy)});
   assert.ok(!composer().textContent.includes(RATE_LIMIT_SEND_LINE));
   await open('a');assert.equal(document.getElementById('composer').value,'Async draft');
-  assert.ok(!button('Send to Bob').disabled);assert.ok(!document.querySelector('.streaming'));
+  assert.ok(!button('Send').disabled);assert.ok(!document.querySelector('.streaming'));
   assert.doesNotMatch(transcript(),/unknown|rate_limited|gateway_http_429/);await unmount();
 
   // The server's list can lag a newly-created conversation.
@@ -138,8 +139,8 @@ async function refusalChecks(experience,legacy) {
   faults.portal_answer=[refusal(legacy)];await click(button('Choose this'));
   assert.ok(document.querySelector('.ask-card'));assert.ok(!button('Choose this').disabled);
   assert.match(composer().textContent,/wasn't applied/);assert.equal(count('portal_answer'),1);
-  faults.portal_stop=[refusal(legacy)];await click(button('Stop turn'));
-  assert.ok(document.querySelector('.streaming'));assert.ok(!button('Stop turn').disabled);
+  faults.portal_stop=[refusal(legacy)];await click(button('Stop'));
+  assert.ok(document.querySelector('.streaming'));assert.ok(!button('Stop').disabled);
   await advance(10000);assert.equal(count('portal_answer'),1);assert.equal(count('portal_stop'),1);await unmount();
 
   // Both generic and Builder approval cards remain actionable.
@@ -158,14 +159,14 @@ async function refusalChecks(experience,legacy) {
 
   // Managed worker dispatches and reports are writes too.
   await pair(experience);faults.portal_send=[refusal(legacy)];const worker=await start();
-  await click(button('Open Builder',run()));
+  await click(run().closest('.msg').querySelector('.work-status-strip a'));
   assert.equal(document.getElementById('composer').value,action.brief);
   assert.ok(composer().textContent.includes(RATE_LIMIT_SEND_LINE));
   await advance(10000);assert.equal(sends().length,1);await unmount();
   await pair(experience);const reportingWorker=await start();faults.portal_send=[refusal(legacy)];
   await finish(reportingWorker,'r1','Worker finished');
   assert.equal(sends().length,2);assert.match(document.getElementById('composer').value,/Builder report:/);
-  assert.ok(composer().textContent.includes(RATE_LIMIT_SEND_LINE));assert.ok(!button('Send to Bob').disabled);
+  assert.ok(composer().textContent.includes(RATE_LIMIT_SEND_LINE));assert.ok(!button('Send').disabled);
   assert.doesNotMatch(run().textContent,/report delivery uncertain/i);
   await advance(10000);assert.equal(sends().length,2);await unmount();
 }

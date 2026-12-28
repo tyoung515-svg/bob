@@ -86,8 +86,10 @@ async def _append_agent_turn_event(
         if isinstance(task, str):
             user_message = task
 
+    autonomous_wake = state.get("turn_origin") == "wake"
     body: dict[str, Any] = {
-        "user_message": user_message,
+        "user_message": "" if autonomous_wake else user_message,
+        **({"turn_origin": "wake"} if autonomous_wake else {}),
         "assistant_response": assistant_response,
         "face_id": state.get("face_id"),
         "turn_id": state.get("turn_id") or uuid.uuid4().hex,

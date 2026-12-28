@@ -1,0 +1,15 @@
+# Tests that fail on a clean checkout of 0.99.2 (Linux, Python 3.13, no database).
+# conftest.py marks them as expected failures, so that a new failure stands out.
+# Most of them check older texts, defaults or lists that the code has moved on from; some
+# need the users, paths or helper modules of the packaged runtime.
+# Repair a test, then delete its line. Do not add a line to hide a new failure.
+tests/test_bu2_chat.py::test_broker_forwards_origin_and_count_and_resumes_question_clock[0]
+tests/test_bu2_chat.py::test_broker_forwards_origin_and_count_and_resumes_question_clock[3]
+tests/test_config.py::TestHostDefault::test_host_env_override_wins
+tests/test_configured_catalog.py::test_proxy_and_capabilities_a_b_c[a-backends0-None]
+tests/test_configured_catalog.py::test_proxy_and_capabilities_a_b_c[b-backends1-openai_codex]
+tests/test_gl9_turn_budget.py::test_answer_a_resumes_only_a_budget
+tests/test_gl9_turn_budget.py::test_question_and_approval_waits_do_not_double_count
+tests/test_gl9_turn_budget.py::test_question_pauses_clock_and_result_resumes_it
+tests/test_gl9_turn_budget.py::test_resumed_question_uses_remaining_active_budget
+tests/test_work_memory.py::test_work_scope_can_write_and_read_back

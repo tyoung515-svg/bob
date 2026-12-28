@@ -33,16 +33,25 @@ function FileText({ text }: { text: string }) {
  * so the reply reads as a short list first and full text on demand.
  */
 
+export function plainPreview(text: string) {
+  return text.replace(/!?\[([^\]\n]+)\]\((?:[^()\n]|\([^()\n]*\))*\)/g, '$1')
+    .replace(/\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|`([^`\n]+)`|(?<![\w*])\*([^*\s](?:[^*\n]*[^*\s])?)\*(?![\w*])/g, '$1$2$3$4');
+}
+
 function inline(text: string): ReactNode[] {
   return text
-    .split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/g)
+    .split(/(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|(?<![\w*])\*[^*\s](?:[^*\n]*[^*\s])?\*(?![\w*]))/g)
     .map((part, i) =>
       part.startsWith('`') ? (
         <code key={i}><FileText text={part.slice(1, -1)} /></code>
       ) : part.startsWith('**') ? (
         <strong key={i}><FileText text={part.slice(2, -2)} /></strong>
+      ) : part.length > 4 && part.startsWith('~~') && part.endsWith('~~') ? (
+        <del key={i}><FileText text={part.slice(2, -2)} /></del>
+      ) : part.length > 2 && part.startsWith('*') && part.endsWith('*') ? (
+        <em key={i}><FileText text={part.slice(1, -1)} /></em>
       ) : (
-        <Fragment key={i}><FileText text={part.replace(/!\[([^\]]*)\]\([^)]*\)/g, '[Image disabled: $1]')} /></Fragment>
+        <Fragment key={i}><FileText text={part.replace(/!\[([^\]]*)\]\([^)]*\)/g, '[Image disabled: $1]').replace(/(?<!!)\[([^\]\n]+)\]\((https?:\/\/[^\s()]*(?:\([^\s()]*\)[^\s()]*)*)\)/g, '$1 ($2)')} /></Fragment>
       ),
     );
 }
@@ -99,7 +108,7 @@ function ToolResult({ text, language }: { text: string; language: string }) {
 
 function FencedBlock({ text, language }: { text: string; language: string }) {
   const simple = useExperience() === 'simple';
-  if (simple) return <details className="md-code-fold"><summary>Code · {language || 'code'} · {text ? text.split('\n').length : 0} lines · Show</summary><CodeBlock text={text} language={language} /></details>;
+  if (simple) return <details className="md-code-fold"><summary>Code · {language || 'code'} · {text ? text.split('\n').length : 0} lines · <span className="md-show">Show</span><span className="md-hide">Hide</span></summary><CodeBlock text={text} language={language} /></details>;
   return text.split('\n').length > 20 || language === 'diff' || language === 'json' ? <ToolResult text={text} language={language} /> : <CodeBlock text={text} language={language} />;
 }
 
@@ -181,14 +190,17 @@ function detailsBlock(lines: string[], start: number): { body: string; end: numb
 
 /** Split the reply into blocks. `:::options` and ```options fences are removed
  *  here because the caller renders them as buttons instead of code. */
-function blocks(text: string, actions?: { context: ActionContext; simple: boolean; index: number }, outside?: ReactNode[]): ReactNode[] {
+type ParsedAction = { action: NonNullable<ReturnType<typeof validateAction>>; index: number };
+function blocks(text: string, actions?: { context: ActionContext; simple: boolean; index: number; parsed: ParsedAction[] }, outside?: ReactNode[], folded = false): ReactNode[] {
   const lines = text.split('\n');
   const out: ReactNode[] = [];
   let i = 0;
   let key = 0;
   function fold(title: string, text: string) {
     const visible: ReactNode[] = [];
-    const body = blocks(text, actions, visible);
+    // Inside a fold a paragraph is already out of the way. Wrapping it in a second
+    // "Details" made the first click show nothing but another closed "Details".
+    const body = blocks(text, actions, visible, true);
     if (body.length) out.push(<details key={key++} className="md-subtask"><summary>{title}</summary><div className="md-subtask-body">{body}</div></details>);
     // Bubble through nested folds without reparsing or changing action indices.
     (outside ?? out).push(...visible);
@@ -212,7 +224,10 @@ function blocks(text: string, actions?: { context: ActionContext; simple: boolea
       if (language === 'bob-action' && actions) {
         const index = actions.index++;
         const action = complete && index < 2 ? validateAction(body.join('\n'), actions.context.faces) : null;
-        if (action) (outside ?? out).push(<ActionCard key={`action-${index}`} action={action} index={index} />);
+        if (action) {
+          actions.parsed.push({ action, index });
+          (outside ?? out).push(<ActionCard key={`action-${index}`} action={action} index={index} />);
+        }
         else if (!complete && index < 2 && actions.context.streaming) (outside ?? out).push(<p key={`action-${index}`}>An action is being prepared.</p>);
         else if (!actions.simple && (complete || !actions.context.streaming)) out.push(<CodeBlock key={key++} language={language} text={body.join('\n')} />);
       } else if (!/^options?$/i.test(language) && !language.startsWith('bob-')) {
@@ -346,7 +361,7 @@ function blocks(text: string, actions?: { context: ActionContext; simple: boolea
     }
     if (para.length) {
       const text = para.join('\n');
-      if (/\b(?:[a-f0-9]{64}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\b/i.test(text)) {
+      if (!folded && /\b(?:[a-f0-9]{64}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\b/i.test(text)) {
         out.push(<details key={key++}><summary>Details</summary><p>{inline(text)}</p></details>);
       } else out.push(<p key={key++}>{inline(text)}</p>);
     }
@@ -355,8 +370,9 @@ function blocks(text: string, actions?: { context: ActionContext; simple: boolea
   return out;
 }
 
-export function PortalMarkdown({ text, role }: { text: string; role?: string }) {
+export function PortalMarkdown({ text, role, footer }: { text: string; role?: string; footer?: (actions: ParsedAction[]) => ReactNode }) {
   const context = useContext(ActionCardsContext), simple = useExperience() === 'simple';
-  const actions = role === 'assistant' && context ? { context, simple, index: 0 } : undefined;
-  return <div className="content md">{blocks(readableTranscript(text, !!actions), actions)}</div>;
+  const parsed: ParsedAction[] = [];
+  const actions = role === 'assistant' && context ? { context, simple, index: 0, parsed } : undefined;
+  return <><div className="content md">{blocks(readableTranscript(text, !!actions), actions)}</div>{footer?.(parsed)}</>;
 }

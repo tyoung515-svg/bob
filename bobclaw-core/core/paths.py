@@ -2,7 +2,7 @@
 
 Read the environment at call time so callers can load their existing env file
 first. Relative memory database paths remain relative to bobclaw-core, as in
-the memory bootstrap. The new SPS variable takes precedence over its old alias.
+the memory bootstrap. The new variable takes precedence over its old alias.
 """
 from __future__ import annotations
 

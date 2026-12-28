@@ -7,7 +7,6 @@ shared OpenAI-compatible /v1/chat/completions endpoint.
 """
 from __future__ import annotations
 
-import json
 import re
 import sys
 from dataclasses import dataclass, field
@@ -15,11 +14,21 @@ from typing import AsyncGenerator, Optional
 
 import aiohttp
 
+from core.backends import provider_failure as failures
+
 from core.config import config
-from core.lane_config import configured_mode, get_lane, chat_model, chat_model_entry
+from core.lane_config import LOCAL_URL_KEYS, configured_mode, get_lane, chat_model, chat_model_entry
 
 
 # ─── Data types ───────────────────────────────────────────────────────────────
+
+def no_backend_text() -> str:
+    if config.LOCAL_URL:
+        return ("No model is running on this PC — start one in BoB's Local tab "
+                "and retry, or pick another provider.")
+    return ("No local backend available — start Ollama or LM Studio "
+            "and retry, or configure a cloud backend.")
+
 
 @dataclass
 class LocalBackendInfo:
@@ -139,10 +148,11 @@ class LocalModelRouter:
         backends: list[LocalBackendInfo] = []
         async with aiohttp.ClientSession(timeout=self._DISCOVER_TIMEOUT) as session:
             for name, url in [
+                ("local",    config.LOCAL_URL),
                 ("ollama",   config.OLLAMA_URL),
                 ("lmstudio", config.LMSTUDIO_URL),
             ]:
-                if configured_mode() and url not in {get_lane().values.get("OLLAMA_URL"), get_lane().values.get("LMSTUDIO_URL")} :
+                if configured_mode() and url not in {get_lane().values.get(k) for k in LOCAL_URL_KEYS} - {None, ""}:
                     continue
                 if not url:
                     continue
@@ -186,9 +196,11 @@ class LocalModelRouter:
         if not pool:
             return None
         by_name = {b.name: b for b in pool}
+        # "local" is the desktop app's relay: it already merges every engine
+        # running on the owner's PC, so it comes first when present.
         preferred_order = (
-            ["ollama", "lmstudio"] if sys.platform == "linux"
-            else ["lmstudio", "ollama"]
+            ["local", "ollama", "lmstudio"] if sys.platform == "linux"
+            else ["local", "lmstudio", "ollama"]
         )
         for name in preferred_order:
             if name in by_name:
@@ -335,10 +347,7 @@ class LocalModelRouter:
                 await self.discover()
             backend = self.get_best_backend()
         if backend is None:
-            raise RuntimeError(
-                "No local backend available — start Ollama or LM Studio "
-                "and retry, or configure a cloud backend."
-            )
+            raise failures.ReplyError(failures.ProviderFailure("model_offline"), no_backend_text())
 
         if model is not None:
             # Per-request override: honor it exactly, or error clearly.
@@ -352,7 +361,8 @@ class LocalModelRouter:
                     detail = f"resident: {resident}"
                 else:
                     detail = f"known: {backend.models}"
-                raise RuntimeError(
+                raise failures.ReplyError(
+                    failures.ProviderFailure("model_missing" if backend.models else "model_offline"),
                     f"Requested model {model!r} is not available on backend "
                     f"{backend.name!r} ({detail})"
                 )
@@ -362,7 +372,8 @@ class LocalModelRouter:
                 backend.models, resident=backend.resident_models or None
             )
             if chosen_model is None:
-                raise RuntimeError(
+                raise failures.ReplyError(
+                    failures.ProviderFailure("model_offline"),
                     f"No models available on backend '{backend.name}'"
                 )
 
@@ -375,48 +386,13 @@ class LocalModelRouter:
 
         async with aiohttp.ClientSession() as session:
             async with session.post(url, json=payload) as resp:
-                resp.raise_for_status()
                 if not stream:
-                    data = await resp.json(content_type=None)
-                    if "error" in data:
-                        raise RuntimeError(
-                            f"Backend {backend.name!r} returned error for model "
-                            f"{chosen_model!r}: {data['error']}"
-                        )
+                    data = await failures.read_reply(resp)
                     yield data["choices"][0]["message"]["content"]
                     return
-                yielded_any = False
-                async for raw_line in resp.content:
-                    line = raw_line.decode("utf-8", errors="replace").strip()
-                    if not line.startswith("data:"):
-                        # Non-SSE lines may carry plain JSON error bodies
-                        # (e.g. LM Studio returning {"error":"..."} instead
-                        # of SSE for an unloaded model).
-                        try:
-                            err_body = json.loads(line)
-                            if "error" in err_body:
-                                raise RuntimeError(
-                                    f"Backend {backend.name!r} returned error for model "
-                                    f"{chosen_model!r}: {err_body['error']}"
-                                )
-                        except json.JSONDecodeError:
-                            pass
-                        continue
-                    chunk = line[5:].strip()
-                    if chunk == "[DONE]":
-                        break
-                    try:
-                        obj = json.loads(chunk)
-                        delta = obj["choices"][0]["delta"].get("content", "")
-                        if delta:
-                            yielded_any = True
-                            yield delta
-                    except Exception:
-                        continue
-                if not yielded_any:
-                    resident = backend.resident_models
-                    raise RuntimeError(
-                        f"Model {chosen_model!r} on {backend.name!r} returned empty output"
-                        f" — installed but not loaded. Load it in {backend.name}"
-                        f" or pick a resident model: {resident or backend.models}"
-                    )
+                visible = False
+                async for delta in failures.stream_reply(resp):
+                    visible |= bool(delta.strip())
+                    yield delta
+                if not visible:
+                    raise failures.ReplyError(detail="Local model returned empty output")

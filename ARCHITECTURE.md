@@ -1,6 +1,6 @@
 # Architecture
 
-BoB 0.99.1 has a desktop app and a server runtime. A lane is a named space
+BoB 0.99.2 has a desktop app, an Android app and a server runtime. A lane is a named space
 with its own sign-in, service processes, conversations, memory files and workspace.
 The packaged runtime provisions these parts together. A standalone server built
 from source provisions a smaller set; see [AGENTS-SETUP.md](AGENTS-SETUP.md).
@@ -11,6 +11,8 @@ from source provisions a smaller set; see [AGENTS-SETUP.md](AGENTS-SETUP.md).
 | --- | --- | --- |
 | Desktop app | `portal/shell` | React interface in a Tauri window, with native Rust transport, setup and PC controls. |
 | App engine | `portal/engine` | Rust request, policy, approval, ledger and projection machinery; also supports the app's local engine surfaces. |
+| Phone and tablet app | `bob-android` | Kotlin and Jetpack Compose. Talks to the phone link only; keeps an encrypted copy of what it has shown. |
+| Phone link | `bobclaw-phone` | One service per lane in the packaged runtime. Accepts paired phones over an encrypted iroh connection and passes their requests to the lane gateway with a limited token. |
 | Broker | `portal-broker/portal-broker.py` | Exchanges newline-delimited JSON over standard input/output and calls a loopback gateway using a server-held portal bearer. |
 | Gateway | `bobclaw-gateway` | Password/authenticator login, token checks, conversations, REST and WebSocket APIs, and owner decisions. |
 | Core | `bobclaw-core` | Agent routing, model backends, tools, memory, workflows and orchestration. |
@@ -18,10 +20,11 @@ from source provisions a smaller set; see [AGENTS-SETUP.md](AGENTS-SETUP.md).
 | Workers | `bobclaw-core/core/worker` and `deploy/runtime` | Execute enrolled jobs under a separate lane worker identity with filesystem and network restrictions. |
 | Datastores | Postgres, Redis, Qdrant and SQLite | Application records, messaging/state, vectors and lane-local durable records. |
 | Runtime image | `deploy/runtime` | Ubuntu filesystem with systemd services, vendor CLIs, datastore setup, lane provisioning and worker controls. The Windows installer imports it into WSL 2. |
-| Other front ends | `bobclaw-tui`, `bobclaw-telegram` | Terminal and Telegram clients of the gateway, for source installations. Telegram additionally requires a bot token and an explicit numeric user allowlist. |
+| Messenger links | `bobclaw-telegram` | Telegram and Discord. The packaged runtime runs them per lane with `bob-channel`; a source install can run the Telegram client by hand with a bot token and a numeric user allowlist. |
+| Terminal client | `bobclaw-tui` | A gateway client for source installations. |
 
-`bobclaw-app` is the earlier Kotlin app; it does not work with this release and
-is kept until the mobile app is rebuilt.
+`bobclaw-app` is the earlier Kotlin app. `portal/shell` and `bob-android` have replaced
+it; it does not work with this release.
 
 ## Lanes and shared services
 
@@ -70,11 +73,36 @@ its whole API. Keep these ports private; see [SECURITY.md](SECURITY.md).
    gateway stores the response. Worker completion and approval records are
    separate from model prose: an answer alone does not prove a command succeeded.
 
-Owner decisions use a separate short-lived owner session, not the model's chat
+Owner decisions use a separate owner session that expires, not the model's chat
 scope. The installed default allows ordinary work confirmations by the signed-in
 app user; changing the approval policy still requires password and authenticator
 proof. Windows PC access has a separate native consent/grant path in the desktop
 app. A runtime Builder permission does not grant Windows access.
+
+A reply belongs to the server, not to the window that asked for it. The gateway keeps the
+running turn and every connected device follows it, so closing an app does not end the
+reply. A message sent during a turn waits in a queue. If a decision is not answered in
+time, the request is parked, the turn ends, and the answer later wakes the conversation.
+
+## One phone turn
+
+1. At home, the phone link keeps an outgoing iroh connection ready and holds a gateway
+   token that is limited to what phones may do.
+2. The phone connects with its own key. The link looks the key up among the lane's paired
+   devices and refuses unknown or removed ones. The data goes directly between the two when
+   the networks allow it, and otherwise through a relay that sees only encrypted packets.
+3. The link passes requests to the gateway together with the device's role. The gateway
+   checks each request against a fixed list, and requests that decide or change something
+   against the role.
+4. Chats, decisions, the calendar and the look come from the same gateway as on the
+   desktop. There is no separate copy for phones to keep in step.
+
+## Shared work and the look
+
+The calendar, tasks, project board and Library are gateway records in Postgres. Apps change them through
+the gateway and agents through the tools `work_read` and `work_change`; each change has a revision, a
+history entry and an Undo. The look is one document per lane with the
+same rules, drawn by the desktop app and the phone app from one shared list of settings.
 
 ## Execution boundaries
 
@@ -99,11 +127,11 @@ inspect encrypted methods or content within it. This is not data-loss prevention
 
 | Shape | What is provisioned |
 | --- | --- |
-| Windows installer / runtime image | WSL 2 runtime, shared datastores/schema, per-lane services, broker credentials, bridge, isolated workers, egress proxy, subscription enrollment and runtime credential/recovery controls. The embedder is an optional download. |
+| Windows installer / runtime image | WSL 2 runtime, shared datastores/schema, per-lane services, broker credentials, bridge, phone link, isolated workers, egress proxy, subscription enrollment and runtime credential/recovery controls. The embedder is an optional download. |
 | Standalone Ubuntu server from source | Core and gateway as host services, one `admin` lane, private environment and broker launcher/token. Datastores can be native services or the root Compose file. The terminal client and a desktop SSH connection use this gateway. |
 
-The install script does not install image worker services, subscription enrollment,
-credential/recovery controls or bridge-dependent PC features. Docker in that route
+The install script does not install image worker services, the phone link, messenger links,
+subscription enrollment, credential/recovery controls or bridge-dependent PC features. Docker in that route
 provides datastores and can support the older contract-build verification gate;
 it does not substitute for the runtime worker used by the desktop Builder.
 Do not expect every desktop control to be available on a standalone server.
@@ -139,8 +167,7 @@ unavailable, so a successful chat is not proof that memory was saved or recalled
 
 The Library holds apps, workflows and tools. The desktop can save and edit workflow
 definitions and start staged runs with agent/model choices, budgets and owner gates.
-Workflow definitions/runs have server storage; app Library entries also use local
-app storage. Workflows and unattended runs are a preview: a run can pause or stop
+Workflow definitions, runs and Library entries are stored on the server. Workflows and unattended runs are a preview: a run can pause or stop
 before completing. Scheduled items become due with a Run action; they do not
 start themselves in this release.
 

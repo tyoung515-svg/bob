@@ -262,10 +262,10 @@ def test_approvals_selected_row_marked():
 
 def test_approval_prompt_lines_render_action_and_details():
     frame = {"type": "approval_request", "approval_id": "abc123",
-             "action": "email_send", "details": {"to": "travis@x.z", "subject": "hi"}}
+             "action": "email_send", "details": {"to": "sam@x.z", "subject": "hi"}}
     lines = approval_prompt_lines(frame)
     assert lines[0].startswith("⚠ approval requested: email_send")
-    assert "to=travis@x.z" in lines[0] and "subject=hi" in lines[0]
+    assert "to=sam@x.z" in lines[0] and "subject=hi" in lines[0]
     assert "y" in lines[1] and "n" in lines[1] and "Esc" in lines[1]
 
 

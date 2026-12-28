@@ -109,7 +109,7 @@ async def test_signed_in_work_confirmation_is_bound_one_use_and_narrow(owner_h, 
     assert {"work.workspace.create", "work.publish", "grants.issue"} <= set(operations)
     assert "secrets.set" in operations
     assert not {"policy.get", "policy.set"} & set(operations)
-    assert result["owner_session"]["expires_at"] == h.now[0] + 300
+    assert result["owner_session"]["expires_at"] == h.now[0] + 43200
     import jwt
     portal_claims = jwt.decode(h.headers["Authorization"][7:], options={"verify_signature": False})
     owner = {"Authorization": "Bearer " + result["owner_bearer"],
@@ -207,7 +207,7 @@ async def test_owner_vouch_provenance_route_audience_and_original_portal_remains
                     replace(auth, broker_link_nonce="new-link"), replace(auth, session_kind="")):
         with pytest.raises(ExecutionError):
             await require_owner(changed, "runs.resume")
-    assert result["owner_session"]["expires_at"] == h.now[0] + 300
+    assert result["owner_session"]["expires_at"] == h.now[0] + 43200
     assert (await h.client.get("/health", headers=h.headers)).status == 200
     async with _sqlite_connection() as db:
         async with db.execute("SELECT token_hash FROM owner_sessions") as c:
@@ -216,15 +216,22 @@ async def test_owner_vouch_provenance_route_audience_and_original_portal_remains
 
 
 @pytest.mark.asyncio
-async def test_gateway_restart_link_binding_absolute_expiry_and_lock(owner_h):
+@pytest.mark.parametrize('seconds',[None, 31*86400, 45],ids=['default','raised','lowered'])
+async def test_gateway_restart_link_binding_absolute_expiry_and_lock(owner_h,monkeypatch,seconds):
     h = owner_h
+    if seconds is None:
+        monkeypatch.delenv('BOB_OWNER_SESSION_SECONDS',raising=False)
+    else:
+        monkeypatch.setenv('BOB_OWNER_SESSION_SECONDS',str(seconds))
+    lifetime = seconds or 43200
     owner, result = await stepup(h.client, h.headers)
+    assert result["owner_session"]["expires_at"] == h.now[0] + lifetime
     fresh = await h.new_client()
     try:
         response = await fresh.get("/auth/owner/status", headers=owner)
         assert response.status == 200 and (await response.json())["owner_session"] == result["owner_session"]
         assert (await fresh.get("/auth/owner/status", headers={**owner, "X-Bob-Broker-Link": "broker-restarted"})).status == 403
-        h.now[0] += 299
+        h.now[0] += lifetime-1
         assert (await fresh.get("/auth/owner/status", headers=owner)).status == 200
         h.now[0] += 1
         assert (await fresh.get("/auth/owner/status", headers=owner)).status == 403

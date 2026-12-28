@@ -1,6 +1,6 @@
 [package]
 name = "bob-engine"
-version = "0.99.1"
+version = "0.99.2"
 edition.workspace = true
 license.workspace = true
 description = "BoB M3 vertical slice — engine core (S1 ledger)"

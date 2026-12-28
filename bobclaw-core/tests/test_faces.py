@@ -296,6 +296,7 @@ def test_get_allowed_tools_returns_copy(registry: FaceRegistry):
     tools.clear()
     assert registry.get_allowed_tools("assistant-tools") == [
         "get_server_time", "list_backends", "create_team", "conv_search", "conv_expand", "bob_guide",
+        "result_read", "calc", "units", "datetime_calc", "count",
     ]
 
 
@@ -574,8 +575,9 @@ def test_skill_discovery_and_loading(tmp_path):
     import hashlib
     profile = _skill_profile(tmp_path)
     reg = FaceRegistry(tmp_path)
-    assert reg.list_skills("test") == [dict(skill_id="bob.clock", version=1,
-                                           summary="Read the clock.")]
+    # FB F5: shipped disk skills (source=shipped) are listed beside face YAML skills.
+    assert [s for s in reg.list_skills("test") if "source" not in s] == [
+        dict(skill_id="bob.clock", version=1, summary="Read the clock.")]
     assert profile["skills"][0]["body"] not in reg.get_system_prompt("test")
     loaded = reg.load_skill("test", "bob.clock", 1)
     assert loaded["sha256"] == hashlib.sha256(loaded["body"].encode()).hexdigest()
@@ -629,7 +631,7 @@ def test_duplicate_skills_and_unknown_face_fields(tmp_path):
 
 
 def test_assistant_pipe_skills_only_run_results_loads(registry):
-    summaries = registry.list_skills("assistant")
+    summaries = [s for s in registry.list_skills("assistant") if "source" not in s]
     assert len(summaries) == 6
     assert all(set(s) == {"skill_id", "version", "summary"} for s in summaries)
     for item in summaries:

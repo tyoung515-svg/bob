@@ -3,9 +3,11 @@
 from core.worker import mode as execution_mode
 from core.worker import client as worker_client
 import asyncio,json,os
+from .provider_failure import AdapterError, ProviderFailure, cli_failure
 MODEL='qwen3.8-flash-next-iq3_xxs'
-class LocalStrataOffline(RuntimeError):pass
-class LocalStrataError(RuntimeError):pass
+class LocalStrataOffline(RuntimeError):
+ reply_failure = ProviderFailure("model_offline")
+class LocalStrataError(AdapterError):pass
 class LocalStrataConfigurationError(LocalStrataOffline):
  """A fixed configuration reason safe for the availability catalog."""
  pass
@@ -15,7 +17,12 @@ class LocalStrataClient:
   if rc:raise LocalStrataOffline('pc_connection_failed')
   try:d=json.loads(raw)
   except (ValueError,TypeError):raise LocalStrataError('invalid_local_response')
-  if d.get('error'):raise LocalStrataOffline('local_backend_unavailable')
+  if not isinstance(d,dict):raise LocalStrataError('invalid_local_response')
+  if d.get('error'):
+   failure=cli_failure(d)
+   if failure.code=='model_offline' or d.get('error')=='offline':
+    raise LocalStrataOffline('local_backend_unavailable')
+   raise LocalStrataError('local_backend_error',failure=failure)
   if action=='status':
    if not d.get('available') or d.get('model')!=MODEL:raise LocalStrataOffline('model_not_loaded')
    return d

@@ -3,8 +3,8 @@
 
   Registers (or updates, idempotently) all four services as Task-Scheduler-owned
   tasks with:
-    - an At-Logon trigger      -> the stack comes back after a reboot (when Travis
-                                  logs in) with no manual start-all.
+    - an At-Logon trigger      -> the stack comes back after a reboot (when you
+                                  log in) with no manual start-all.
     - restart-on-failure        -> a crashed service is relaunched (every 1 min).
     - infinite execution limit  -> long-running servers are never auto-killed.
 

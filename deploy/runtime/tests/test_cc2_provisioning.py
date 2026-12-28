@@ -21,8 +21,9 @@ def test_fresh_and_idempotent_upgrade_preserve_other_profiles(runtime):
     assert before['claude_turn_socket'] == f'/run/bob-workers/{key}/claude-turn.sock'
     service = r.systemd / f'bob-claude-turn@{key}.service.d/identity.conf'
     text = service.read_text()
-    assert f'BindPaths={root}/cli/claude' in text
-    assert '/projects' not in text and '/scratch' not in text and 'codex-home' not in text
+    assert f'BindPaths={root}/cli/claude {root}/codex-home' in text
+    assert '/projects' not in text and '/scratch' not in text
+    assert before['codex_turns'] is True
     socket = r.systemd / f'bob-claude-turn@{key}.socket.d/identity.conf'
     assert socket.read_text() == f'[Socket]\nSocketUser={ids["service_user"]}\n'
     spec = importlib.util.spec_from_file_location('cc2_hooks', ROOT/'deploy/runtime/lib/upgrade_hooks.py')

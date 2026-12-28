@@ -1,0 +1,241 @@
+{
+  "decide": {
+    "items": [
+      {
+        "kind": "pc",
+        "id": "ced36ecf446b4fc3ae2e75af83147282",
+        "status": "pending",
+        "summary": "Run a command",
+        "conversation_id": "1153ce59-cf1b-4da4-8e6b-6f33cd4f88dc",
+        "at": 1795421467.0389202,
+        "data": {
+          "summary": "Run a command",
+          "details": null,
+          "status": "pending",
+          "agent": "assistant",
+          "host": "the enrolled Windows PC for this Bob lane",
+          "expires_at": 1795422067.0389204,
+          "app_only": true,
+          "needs_folder_scope": true,
+          "decidable": false,
+          "decision_channel": null
+        }
+      },
+      {
+        "kind": "pc",
+        "id": "6526c56bc36240c48491a888ade6cc65",
+        "status": "pending",
+        "summary": "List a folder",
+        "conversation_id": "1153ce59-cf1b-4da4-8e6b-6f33cd4f88dc",
+        "at": 1795421467.0374382,
+        "data": {
+          "summary": "List a folder",
+          "details": null,
+          "status": "pending",
+          "agent": "assistant",
+          "host": "the enrolled Windows PC for this Bob lane",
+          "expires_at": 1795422067.0374382,
+          "app_only": true,
+          "needs_folder_scope": false,
+          "decidable": false,
+          "decision_channel": null
+        }
+      },
+      {
+        "kind": "pc",
+        "id": "a02080ea56d74a869a9a7a4588043a90",
+        "status": "pending",
+        "summary": "Read the hardware summary",
+        "conversation_id": "1153ce59-cf1b-4da4-8e6b-6f33cd4f88dc",
+        "at": 1795421467.0361242,
+        "data": {
+          "summary": "Read the hardware summary",
+          "details": "Processor, graphics, memory, disk space and Windows version.",
+          "status": "pending",
+          "agent": "assistant",
+          "host": "the enrolled Windows PC for this Bob lane",
+          "expires_at": 1795422067.0361245,
+          "app_only": false,
+          "needs_folder_scope": false,
+          "decidable": true,
+          "decision_channel": null
+        }
+      },
+      {
+        "kind": "pc",
+        "id": "20f872e4cb814257afcebd79e0f42428",
+        "status": "pending",
+        "summary": "Read a file",
+        "conversation_id": "1153ce59-cf1b-4da4-8e6b-6f33cd4f88dc",
+        "at": 1795421467.034706,
+        "data": {
+          "summary": "Read a file",
+          "details": "File: \"C:\\\\fixture\\\\hello.txt\"",
+          "status": "pending",
+          "agent": "assistant",
+          "host": "the enrolled Windows PC for this Bob lane",
+          "expires_at": 1795422067.034706,
+          "app_only": false,
+          "needs_folder_scope": true,
+          "decidable": true,
+          "decision_channel": null
+        }
+      },
+      {
+        "kind": "pc",
+        "id": "fdd99c89f0f049e2836e1fd9adbfa01d",
+        "status": "pending",
+        "summary": "Run a command",
+        "conversation_id": "1153ce59-cf1b-4da4-8e6b-6f33cd4f88dc",
+        "at": 1795421467.031262,
+        "data": {
+          "summary": "Run a command",
+          "details": "Shell: cmd\nArguments: [\"/C\", \"echo fixture\"]\nWorking folder: \"C:\\\\fixture\"\nTimeout: 20 seconds",
+          "status": "pending",
+          "agent": "assistant",
+          "host": "the enrolled Windows PC for this Bob lane",
+          "expires_at": 1795422067.0312622,
+          "app_only": false,
+          "needs_folder_scope": true,
+          "decidable": true,
+          "decision_channel": null
+        }
+      }
+    ]
+  },
+  "notify": {
+    "items": [
+      {
+        "kind": "pc",
+        "id": "ced36ecf446b4fc3ae2e75af83147282",
+        "status": "pending",
+        "summary": "Run a command",
+        "conversation_id": "1153ce59-cf1b-4da4-8e6b-6f33cd4f88dc",
+        "at": 1795421467.0389202,
+        "data": {
+          "summary": "Run a command",
+          "details": null,
+          "status": "pending",
+          "agent": "assistant",
+          "host": "the enrolled Windows PC for this Bob lane",
+          "expires_at": 1795422067.0389204,
+          "app_only": true,
+          "needs_folder_scope": true,
+          "decidable": false,
+          "decision_channel": null
+        }
+      },
+      {
+        "kind": "pc",
+        "id": "6526c56bc36240c48491a888ade6cc65",
+        "status": "pending",
+        "summary": "List a folder",
+        "conversation_id": "1153ce59-cf1b-4da4-8e6b-6f33cd4f88dc",
+        "at": 1795421467.0374382,
+        "data": {
+          "summary": "List a folder",
+          "details": null,
+          "status": "pending",
+          "agent": "assistant",
+          "host": "the enrolled Windows PC for this Bob lane",
+          "expires_at": 1795422067.0374382,
+          "app_only": true,
+          "needs_folder_scope": false,
+          "decidable": false,
+          "decision_channel": null
+        }
+      },
+      {
+        "kind": "pc",
+        "id": "a02080ea56d74a869a9a7a4588043a90",
+        "status": "pending",
+        "summary": "Read the hardware summary",
+        "conversation_id": "1153ce59-cf1b-4da4-8e6b-6f33cd4f88dc",
+        "at": 1795421467.0361242,
+        "data": {
+          "summary": "Read the hardware summary",
+          "details": "Processor, graphics, memory, disk space and Windows version.",
+          "status": "pending",
+          "agent": "assistant",
+          "host": "the enrolled Windows PC for this Bob lane",
+          "expires_at": 1795422067.0361245,
+          "app_only": false,
+          "needs_folder_scope": false,
+          "decidable": false,
+          "decision_channel": null
+        }
+      },
+      {
+        "kind": "pc",
+        "id": "20f872e4cb814257afcebd79e0f42428",
+        "status": "pending",
+        "summary": "Read a file",
+        "conversation_id": "1153ce59-cf1b-4da4-8e6b-6f33cd4f88dc",
+        "at": 1795421467.034706,
+        "data": {
+          "summary": "Read a file",
+          "details": "File: \"C:\\\\fixture\\\\hello.txt\"",
+          "status": "pending",
+          "agent": "assistant",
+          "host": "the enrolled Windows PC for this Bob lane",
+          "expires_at": 1795422067.034706,
+          "app_only": false,
+          "needs_folder_scope": true,
+          "decidable": false,
+          "decision_channel": null
+        }
+      },
+      {
+        "kind": "pc",
+        "id": "fdd99c89f0f049e2836e1fd9adbfa01d",
+        "status": "pending",
+        "summary": "Run a command",
+        "conversation_id": "1153ce59-cf1b-4da4-8e6b-6f33cd4f88dc",
+        "at": 1795421467.031262,
+        "data": {
+          "summary": "Run a command",
+          "details": "Shell: cmd\nArguments: [\"/C\", \"echo fixture\"]\nWorking folder: \"C:\\\\fixture\"\nTimeout: 20 seconds",
+          "status": "pending",
+          "agent": "assistant",
+          "host": "the enrolled Windows PC for this Bob lane",
+          "expires_at": 1795422067.0312622,
+          "app_only": false,
+          "needs_folder_scope": true,
+          "decidable": false,
+          "decision_channel": null
+        }
+      }
+    ]
+  },
+  "approved": {
+    "request_id": "fdd99c89f0f049e2836e1fd9adbfa01d",
+    "status": "awaiting_pc",
+    "decision_channel": "telegram"
+  },
+  "rejected": {
+    "request_id": "20f872e4cb814257afcebd79e0f42428",
+    "status": "denied",
+    "decision_channel": "discord"
+  },
+  "late": {
+    "error": {
+      "code": "pc_request_already_decided"
+    }
+  },
+  "expired": {
+    "error": {
+      "code": "pc_request_expired"
+    }
+  },
+  "wait": {
+    "type": "builder_wait",
+    "approval_id": "fdd99c89f0f049e2836e1fd9adbfa01d",
+    "waiting": true,
+    "expires_at": 1795422067.0312622,
+    "conversation_id": "1153ce59-cf1b-4da4-8e6b-6f33cd4f88dc",
+    "agent": "assistant",
+    "wait_kind": "pc",
+    "summary": "Run a command",
+    "phase": "approval"
+  }
+}

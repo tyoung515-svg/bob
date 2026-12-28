@@ -150,8 +150,8 @@ async def test_non_throttle_error_degrades_gracefully(agy_session_db):
     client = _FakeAgyClient()
     client.chat = AsyncMock(side_effect=AgyError("no uuid recorded"))
     result = await _run_agy_turn(client, _state("conv-e"))
-    assert result["error"] == "no uuid recorded"
-    assert "Execution error" in result["messages"][0]["content"]
+    assert result["error"] == "model_stopped"
+    assert "stopped before finishing" in result["messages"][0]["content"]
     # resume sidecar is NOT written on a failed turn
     assert await _lookup_agy_session("conv-e") is None
 

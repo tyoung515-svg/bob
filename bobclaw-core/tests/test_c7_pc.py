@@ -250,9 +250,8 @@ async def test_pc_approval_timeout_explains_what_ran(monkeypatch, initial_state,
     result = await pc.PC(pool).request(context, 'pc.info', args, 'timeout-request', writer=events.append)
     assert result['status'] == expected
     if expected == 'expired':
-        assert 'did not approve' in result['detail'] and '10 minutes' in result['detail']
-        assert 'Nothing ran; nothing is wedged' in result['detail']
-        assert 'Windows app, under Needs you' in result['detail']
+        assert '10 minutes without a native claim' in result['detail']
+        assert 'Nothing ran.' in result['detail'] and 'Needs you' in result['detail']
     else:
         assert 'Unknown mutations are never replayed' in result['detail']
         assert 'Nothing ran' not in result['detail']
@@ -267,10 +266,128 @@ async def test_pc_pending_queue_keeps_conversation_and_agent():
     row = dict(id='request-a', task_id='task-a', operation='pc.info', args='{}',
                args_sha256='hash', expires_at=1000, conversation_id=conversation,
                agent='assistant', principal='owner', credential_epoch=1)
-    pool = SimpleNamespace(execute=AsyncMock(), fetch=AsyncMock(side_effect=[[row], []]))
+    pool = SimpleNamespace(execute=AsyncMock(), fetch=AsyncMock(side_effect=[[row], [], []]))
     auth = Authority('lane', 'owner', 'owner', {}, 'portal', credential_epoch=1)
     result = await pc.PC(pool).command(auth, 'pc.pending', {})
     assert result['requests'][0]['conversation_id'] == str(conversation)
     assert result['requests'][0]['agent'] == 'assistant'
     assert result['requests'][0]['args'] == {}
+    assert result['request_decisions'] == []
     assert pool.fetch.await_args_list[0].args[1:] == ('lane', 'owner', 1)
+
+
+# LT5: the Local tab as one PC operation.
+@pytest.mark.parametrize('args', [
+    {'action': 'status'},
+    {'action': 'start', 'engine': 'ollama'},
+    {'action': 'start', 'engine': 'llamacpp-1', 'model': 'Qwen3.5-9B'},
+    {'action': 'stop', 'engine': 'llamacpp-1'},
+    {'action': 'test', 'engine': 'llamacpp-1', 'model': 'q'},
+    {'action': 'bench', 'engine': 'llamacpp-1', 'model': 'q', 'bench': 'speed-short'},
+    {'action': 'install', 'flavour': 'cuda-13.5'},
+    {'action': 'link'},
+    {'action': 'link', 'plugin': 'local.myengine.toggle'},
+])
+def test_pc_local_accepts_each_action_with_its_fields(args):
+    assert pc.validate('pc.local', args) == args
+
+
+@pytest.mark.parametrize('args', [
+    {}, {'action': 'format'}, {'action': 'status', 'engine': 'x'}, {'action': 'test', 'engine': 'x'},
+    {'action': 'stop', 'engine': 3}, {'action': 'stop', 'engine': ''}, {'action': 'stop', 'engine': 'a\nb'},
+    {'action': 'stop', 'engine': 'x' * 1025}, {'action': 'install', 'flavour': 'cpu', 'path': 'C:/'},
+    {'action': 'link', 'engine': 'x'}, {'action': 'link', 'plugin': ''},
+])
+def test_pc_local_rejects_other_shapes(args):
+    with pytest.raises(pc.ExecutionError):
+        pc.validate('pc.local', args)
+
+
+def test_pc_local_details_timeouts_and_tool():
+    row = {'operation': 'pc.local', 'args': json.dumps({'action': 'bench', 'engine': 'llamacpp-1', 'model': 'q', 'bench': 'speed-short'})}
+    assert pc.phone_details(row) == 'Action: "bench"\nEngine: "llamacpp-1"\nModel: "q"\nBench: "speed-short"'
+    assert pc.phone_details({'operation': 'pc.local', 'args': json.dumps({'action': 'install', 'flavour': 'cpu'})}) is None
+    assert pc.claim_timeout('pc.local', {'action': 'bench'}) == 600
+    assert pc.claim_timeout('pc.local', {'action': 'status'}) == 30
+    assert pc.claim_timeout('pc.local', {'action': 'link'}) == 30
+    assert pc.claim_timeout('pc.run', {'timeout_s': 90}) == 90
+    assert pc.claim_timeout('pc.info', {}) == 30
+    assert 'pc.local' in pc.OPERATIONS and 'pc.local' in pc.NO_FOLDER
+    assert 'pc_local' in pc_tools.PC_TOOL_NAMES and pc_tools.pc_local in pc_tools.PC_TOOLS
+
+
+async def test_pc_local_tool_sends_only_the_given_fields(monkeypatch):
+    request = AsyncMock(return_value='receipt')
+    monkeypatch.setattr(pc_tools, 'invoke', request)
+    assert await pc_tools.pc_local.ainvoke({'action': 'test', 'engine': 'llamacpp-1', 'model': 'q', 'request_key': 'k'}) == 'receipt'
+    request.assert_awaited_once_with('pc.local', {'action': 'test', 'engine': 'llamacpp-1', 'model': 'q'}, 'k')
+    request.reset_mock()
+    await pc_tools.pc_local.ainvoke({'action': 'link', 'plugin': 'local.myengine.toggle', 'request_key': 'k2'})
+    request.assert_awaited_once_with('pc.local', {'action': 'link', 'plugin': 'local.myengine.toggle'}, 'k2')
+
+
+# FB F3: paged reads, search and edit (same shapes as the Windows app's pc.rs args_ok).
+P = 'C:/task/a.py'
+
+
+@pytest.mark.parametrize('operation, args', [
+    ('pc.read', {'path': P, 'offset': 1, 'limit': 2000}),
+    ('pc.read', {'path': P}),
+    ('pc.search', {'path': 'C:/task', 'pattern': 'x', 'literal': True, 'glob': '*.rs', 'mode': 'count',
+                   'context': 5, 'case_insensitive': False, 'offset': 0, 'limit': 10}),
+    ('pc.search', {'path': 'C:/task', 'pattern': 'fn main'}),
+    ('pc.edit', {'path': P, 'old': 'one', 'new': '', 'replace_all': True}),
+])
+def test_fb_new_pc_shapes_accepted(operation, args):
+    assert pc.validate(operation, args) == args
+
+
+@pytest.mark.parametrize('operation, args', [
+    ('pc.read', {'path': P, 'limit': 2001}), ('pc.read', {'path': P, 'offset': 0}),
+    ('pc.read', {'path': P, 'offset': '3'}), ('pc.read', {'path': P, 'offset': True}),
+    ('pc.search', {'path': 'C:/task', 'pattern': ''}), ('pc.search', {'path': 'C:/task'}),
+    ('pc.search', {'path': 'C:/task', 'pattern': 'x', 'mode': 'lines'}),
+    ('pc.search', {'path': 'C:/task', 'pattern': 'x', 'context': 6}),
+    ('pc.search', {'path': 'C:/task', 'pattern': 'x', 'literal': 'yes'}),
+    ('pc.search', {'path': 'C:/task', 'pattern': 'x', 'cwd': 'C:/'}),
+    ('pc.edit', {'path': P, 'old': '', 'new': 'x'}), ('pc.edit', {'path': P, 'old': 'x'}),
+    ('pc.edit', {'path': P, 'old': 'x', 'new': 'y', 'replace_all': 1}),
+    ('pc.edit', {'path': P, 'old': 'x' * 70000, 'new': 'y' * 70000}),
+])
+def test_fb_new_pc_shapes_refused(operation, args):
+    with pytest.raises(ExecutionError):
+        pc.validate(operation, args)
+
+
+def test_fb_phone_details_show_the_whole_search_or_change():
+    search = {'operation': 'pc.search', 'args': json.dumps({'path': 'C:/task', 'pattern': 'needle', 'glob': '*.rs'})}
+    assert pc.phone_details(search) == 'Folder: "C:/task"\nSearch for: "needle"\nFiles: "*.rs"'
+    edit = {'operation': 'pc.edit', 'args': json.dumps({'path': P, 'old': 'x = 1', 'new': 'x = 2'})}
+    assert pc.phone_details(edit) == 'File: "C:/task/a.py"\nReplace: "x = 1"\nWith: "x = 2"'
+    big = {'operation': 'pc.edit', 'args': json.dumps({'path': P, 'old': 'x' * 900, 'new': 'y' * 900})}
+    assert pc.phone_details(big) is None, 'a change too long for the phone card is decided at the PC'
+    assert {'pc.search', 'pc.edit'} <= pc.OPERATIONS and not {'pc.search', 'pc.edit'} & pc.NO_FOLDER
+    assert {'pc_search', 'pc_edit'} <= set(pc_tools.PC_TOOL_NAMES)
+    assert pc_tools.pc_search in pc_tools.PC_TOOLS and pc_tools.pc_edit in pc_tools.PC_TOOLS
+
+
+async def test_fb_tools_send_only_given_fields(monkeypatch):
+    request = AsyncMock(return_value='receipt')
+    monkeypatch.setattr(pc_tools, 'invoke', request)
+    await pc_tools.pc_read.ainvoke({'path': P, 'request_key': 'k'})
+    request.assert_awaited_once_with('pc.read', {'path': P}, 'k')
+    request.reset_mock()
+    await pc_tools.pc_read.ainvoke({'path': P, 'offset': 40, 'limit': 20, 'request_key': 'k'})
+    request.assert_awaited_once_with('pc.read', {'path': P, 'offset': 40, 'limit': 20}, 'k')
+    request.reset_mock()
+    await pc_tools.pc_search.ainvoke({'path': 'C:/task', 'pattern': 'x', 'glob': '*.py', 'request_key': 'k'})
+    request.assert_awaited_once_with('pc.search', {'path': 'C:/task', 'pattern': 'x', 'glob': '*.py'}, 'k')
+    request.reset_mock()
+    await pc_tools.pc_edit.ainvoke({'path': P, 'old': 'a', 'new': 'b', 'request_key': 'k'})
+    request.assert_awaited_once_with('pc.edit', {'path': P, 'old': 'a', 'new': 'b'}, 'k')
+
+
+def test_fb_new_tool_definitions_stay_lean():
+    from langchain_core.utils.function_calling import convert_to_openai_tool
+    for tool in (pc_tools.pc_search, pc_tools.pc_edit, pc_tools.pc_read):
+        assert len(json.dumps(convert_to_openai_tool(tool))) < 1400, tool.name

@@ -213,10 +213,10 @@ async def test_round_stop_preserves_progress_and_resets_request_context(monkeypa
     text = result['messages'][-1]['content']
     assert observed == ['bounded-turn'] and request_id.get() is None
     assert result['stopped_reason'] == 'tool_round_limit'
-    assert 'before finishing' in text and '"continue"' in text
+    assert 'before finishing' in result['failure']['text'] and result['failure']['action'] == 'continue'
     assert 'private_raw_result' not in text and 'Last results' not in text
     if progress: assert text.count(progress) == 1
-    assert ''.join(f['content'] for f in frames if f['type'] == 'token') == text
+    assert ''.join(f['content'] for f in frames if f['type'] == 'token') == (text if progress else '')
     assert len(fake.bound_model.invocations) == 1
 
 

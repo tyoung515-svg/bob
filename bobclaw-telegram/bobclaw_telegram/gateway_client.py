@@ -27,10 +27,9 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 
 import aiohttp
-import pyotp
+from .messenger import failure
 
 logger = logging.getLogger(__name__)
-from dotenv import dotenv_values
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _ENV_FILE = _REPO_ROOT / ".secrets" / "bobclaw.env"
@@ -78,6 +77,7 @@ def _load_credentials(env_file: Path | str) -> tuple[str, str]:
     The file is shared with Windows tooling and may carry CRLF endings, so
     normalize before handing it to ``dotenv_values``.
     """
+    from dotenv import dotenv_values
     path = Path(env_file)
     try:
         text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
@@ -112,6 +112,7 @@ def _write_cache(cache_path: Path | str, tokens: dict) -> None:
 
 
 async def _login(session, base: str, env_file: Path | str) -> dict:
+    import pyotp
     password, totp_secret = _load_credentials(env_file)
     async with session.post(
         f"{base}/auth/login",
@@ -163,6 +164,17 @@ async def get_access_token(
     ``/auth/login``. The resulting pair is cached (0600) for the next run /
     mid-session 401 retry.
     """
+    # A configured service bearer is authoritative, including a missing/empty
+    # file: never fall through to password, seed, refresh cache or sign-in.
+    bearer_file = os.environ.get('BOB_CHANNEL_BEARER_FILE')
+    if bearer_file is not None:
+        try:
+            bearer = Path(bearer_file).read_text().strip()
+            if not bearer:
+                raise ValueError()
+            return bearer
+        except (OSError, ValueError):
+            raise AuthError('The channel bearer is unavailable; ask the owner to enrol it again.') from None
     own_session = session is None
     if own_session:
         session = aiohttp.ClientSession()
@@ -241,6 +253,9 @@ async def stream_turn(
     session=None,
     on_approval: Callable[[dict], Awaitable[None]] | None = None,
     face_id: str | None = None,
+    on_event: Callable[[dict], Awaitable[None]] | None = None,
+    account_id: int | None = None,
+    shared_room: bool = False,
 ) -> AsyncIterator[str]:
     """Run one BoB turn over /ws/chat, yielding assistant text chunks.
 
@@ -261,15 +276,17 @@ async def stream_turn(
         )
         async with session.ws_connect(
             f"{_ws_base(gateway)}/ws/chat",
-            headers={"Authorization": f"Bearer {token}"},
+            headers={"Authorization": f"Bearer {token}", **({"X-Bob-Channel-Account":str(account_id)} if account_id else {})},
             heartbeat=30,
         ) as ws:
             await ws.send_json({
                 "type": "message",
                 "conversation_id": conversation_id,
                 "content": content,
+                **({"shared_room": True} if shared_room else {}),
                 **({"face_id": face_id} if face_id else {}),
             })
+            received_text = False
             async for msg in ws:
                 if msg.type != aiohttp.WSMsgType.TEXT:
                     if msg.type in (
@@ -279,18 +296,30 @@ async def stream_turn(
                     ):
                         # A mid-stream socket drop is NOT a clean end — without this the
                         # truncated reply looks complete (audit 3A task-2).
+                        if getattr(ws, 'close_code', None) == 4401:
+                            raise GatewayError("channel access was revoked", "channel_not_allowed")
                         raise GatewayError("chat socket closed mid-stream", "stream_closed")
                     continue
                 data = json.loads(msg.data)
                 frame_type = data.get("type")
+                if on_event is not None:
+                    try:
+                        await on_event(data)
+                    except Exception as exc:
+                        failure('Gateway progress hook', exc, quiet=True)
                 if frame_type == "chunk":
-                    yield str(data.get("content") or "")
+                    chunk = str(data.get("content") or "")
+                    received_text |= bool(chunk.strip())
+                    yield chunk
+                elif frame_type in ("error", "message_complete") and (problem := data.get("failure")):
+                    if problem["partial"] or not received_text:
+                        yield ("\n\n" if received_text else "") + problem["text"]
+                    raise GatewayError(problem["text"], problem["code"])
                 elif frame_type == "approval_request" and on_approval is not None:
                     try:
                         await on_approval(data)
-                    except Exception:  # noqa: BLE001 — a notify failure must
-                        # never abort the turn's frame loop (audit 3A task-3)
-                        logger.exception("approval notify hook failed")
+                    except Exception as exc:
+                        failure('Gateway approval hook', exc)
                 elif frame_type == "error":
                     raise GatewayError(
                         str(data.get("message") or "gateway error"),
@@ -298,6 +327,10 @@ async def stream_turn(
                     )
                 elif frame_type in ("message_complete", "generation_stopped"):
                     return
+            # aiohttp's iterator normally consumes CLOSE/CLOSED itself.
+            if getattr(ws, 'close_code', None) != 4401:
+                raise GatewayError("chat socket closed mid-stream", "stream_closed")
+            raise GatewayError("channel access was revoked", "channel_not_allowed")
     finally:
         if own_session:
             await session.close()

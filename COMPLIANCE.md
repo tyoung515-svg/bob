@@ -39,7 +39,9 @@ API-key route is always available.
 ## The Windows app: what is bundled, and how sign-in works
 
 The Windows installer carries a runtime that includes two vendor programs, so that
-sign-in works without a separate install:
+sign-in works without a separate install. A runtime that you build yourself with
+`deploy/runtime/build.sh` contains the same two programs; the build downloads them from their
+makers. This repository does not contain them:
 
 | Program | Licence | Changed by BoB? |
 | --- | --- | --- |

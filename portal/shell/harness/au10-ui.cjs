@@ -98,7 +98,7 @@ async function integration(){for(const experience of ['simple','pro']){
   await flush(()=>notifyModelChanged(invoke));assert.equal(byId('portal-chat-model-choice').value,'astra','offered non-default survives catalog reload');
   catalog.models[0].choices=[{model:'sol',label:'sol',default:true}];await flush(()=>notifyModelChanged(invoke));assert.equal(byId('portal-chat-model-choice').value,'astra');assert.match(byId('portal-chat-model-choice').selectedOptions[0].textContent,/not offered now/);
   catalog=makeCatalog();await flush(()=>notifyModelChanged(invoke));assert.equal(byId('portal-chat-model-choice').value,'astra');
-  await type('Hello');await click('Send to Bob');
+  await type('Hello');await click('Send');
   const send=calls.filter(c=>c.cmd==='portal_send').at(-1);assert.equal(send.args.backend,'gpt');assert.equal(send.args.model,'astra');assert.ok(!('choices' in send.args));
   assert.ok(byId('portal-chat-model').disabled);assert.ok(byId('portal-chat-model-choice').disabled);assert.ok(byId('portal-model-choice').disabled);
   await emit('stopped',{request_id:'r'+request,code:'stopped'});await unmount();
@@ -108,11 +108,11 @@ async function integration(){for(const experience of ['simple','pro']){
   assert.equal(document.querySelector('.model-receipt').textContent,'Answered by GPT (ChatGPT sign-in) / astra');
   await open('Second');await open('First');assert.equal(byId('portal-chat-model-choice').value,'astra');
   await choose('portal-chat-model','');assert.equal(byId('portal-chat-model-choice').tagName,'OUTPUT');assert.equal(byId('portal-chat-model-choice').textContent,'astra','Default follows effective server pin');
-  await type('Use default');await click('Send to Bob');const defaultSend=calls.filter(c=>c.cmd==='portal_send').at(-1);assert.equal(defaultSend.args.backend,undefined);assert.equal(defaultSend.args.model,undefined);await emit('stopped',{request_id:'r'+request,code:'stopped'});
+  await type('Use default');await click('Send');const defaultSend=calls.filter(c=>c.cmd==='portal_send').at(-1);assert.equal(defaultSend.args.backend,undefined);assert.equal(defaultSend.args.model,undefined);await emit('stopped',{request_id:'r'+request,code:'stopped'});
   await choose('portal-chat-model','gpt');await choose('portal-chat-model-choice','astra');
   const sentence='GPT (ChatGPT sign-in): astra is not offered.';
-  refusal=sentence;await type('Keep this draft');await click('Send to Bob');assert.equal(byId('composer').value,'Keep this draft');assert.ok([...document.querySelectorAll('[role="alert"]')].some(n=>n.textContent.includes(sentence)));
-  refusal=null;await click('Send to Bob');await emit('error',{request_id:'r'+request,code:'invalid_pin',message:sentence});assert.equal(byId('composer').value,'Keep this draft','acknowledged refusal restores draft too');
+  refusal=sentence;await type('Keep this draft');await click('Send');assert.equal(byId('composer').value,'Keep this draft');assert.ok([...document.querySelectorAll('[role="alert"]')].some(n=>n.textContent.includes(sentence)));
+  refusal=null;await click('Send');await emit('error',{request_id:'r'+request,code:'invalid_pin',message:sentence});assert.equal(byId('composer').value,'Keep this draft','acknowledged refusal restores draft too');
   await click('New session');assert.equal(byId('portal-chat-model').value,'','new conversation starts on Default');assert.equal(byId('portal-chat-model-choice').tagName,'OUTPUT');
   assert.equal(calls.filter(c=>/set_model|set_default|set_key|login|approval_decide/.test(c.cmd)).length,0,'chat picker never changes Settings or replays owner actions');await unmount();
 }}

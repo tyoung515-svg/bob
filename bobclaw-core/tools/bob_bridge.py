@@ -242,15 +242,23 @@ async def _consume_bob(
             raise BridgeError("bob engine returned malformed SSE", status=502, code="engine_protocol") from exc
         kind = event.get("type")
         if kind == "chunk":
+            if event.get("failure_text"):
+                continue  # a legacy display sentence, never an answer delta
             delta = event.get("content") or ""
             if delta:
                 pieces.append(delta)
                 chunk_count += 1
                 await on_chunk(delta)
         elif kind == "message_complete":
+            from core.backends.provider_failure import usable_limited_reply
+            problem = event.get("failure")
+            if problem and not usable_limited_reply(problem, "".join(pieces)):
+                raise BridgeError(problem["text"], status=502, code=problem["code"])
             usage = _usage(event)
             complete = True
         elif kind == "error":
+            if problem := event.get("failure"):
+                raise BridgeError(problem["text"], status=502, code=problem["code"])
             raise BridgeError(
                 f"bob engine error: {event.get('message', 'unknown error')}",
                 status=502,

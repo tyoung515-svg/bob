@@ -1,10 +1,16 @@
+import { PageRow } from './PageRow';
+import { Avatar } from './AgentList';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { WorkflowStore } from './workflow-store';
-import { useWorkflows, WorkflowRunView, RunAgainControl } from './WorkflowViews';
+import { duration, useWorkflows, WorkflowRunView, RunAgainControl } from './WorkflowViews';
 import { workflowEnded } from './workflow-types';
-import { toPortalError } from './portal-protocol';
+import { portalMessage, toPortalError } from './portal-protocol';
+import { localMessageTime } from './local-time';
 
-export type NeedItem = { id: string; kind: string; agent: string; conversation: string; ask: string; since?: string | number | null; observed?: boolean; content: ReactNode };
+export type NeedItem = { id: string; since?: string | number | null; content: ReactNode; ask: string; conversationId?: string } &
+  ({ standalone: true; name: string; expired?: boolean } | { standalone?: false; name?: string; kind: string; agentKey?: string; agent: string; conversation: string; observed?: boolean });
+export const actionableNeed = (item: NeedItem) => !item.standalone || !item.expired;
+const needAnchor = (id: string) => 'need-item-' + id;
 export function needTime(value?: string | number | null): number {
   return typeof value === 'number' ? value : value ? Date.parse(value) : NaN;
 }
@@ -13,26 +19,42 @@ export function waitingTime(value: NeedItem['since'], now: number): string {
   if (!Number.isFinite(at)) return 'The waiting time was not reported.';
   const minutes = Math.max(0, Math.floor((now - at) / 60000));
   if (!minutes) return 'Waiting for less than a minute.';
-  if (minutes < 60) return 'Waiting for ' + minutes + ' minute' + (minutes === 1 ? '' : 's') + '.';
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return 'Waiting for ' + hours + ' hour' + (hours === 1 ? '' : 's') + '.';
-  const days = Math.floor(hours / 24);
-  return 'Waiting for ' + days + ' day' + (days === 1 ? '' : 's') + '.';
+  const wholeMinutes = minutes < 60 ? minutes : minutes < 1440 ? Math.floor(minutes / 60) * 60 : Math.floor(minutes / 1440) * 1440;
+  return `Waiting for ${duration(wholeMinutes * 60)}.`;
 }
-export function NeedsYouPage({items, failures, checkedAt, checking, onRefresh, store}: {
-  items: NeedItem[]; failures: string[]; checkedAt: number | null; checking: boolean; onRefresh: () => void; store: WorkflowStore;
+export function NeedsYouPage({today,decisions=[],items, failures, checkedAt, checking, onRefresh, store, notice, pcActivity, target, onFocused}: {
+  today?:ReactNode; decisions?:{title:string;text:string;at:number;open?:()=>void}[]; items: NeedItem[]; failures: string[]; checkedAt: number | null; checking: boolean; onRefresh: () => void; store: WorkflowStore; notice?: ReactNode;
+  target?: string | null; onFocused?: () => void;
+  pcActivity?: ReactNode;
 }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 60000); return () => clearInterval(timer); }, []);
-  return <section className="needs-page" aria-label="Needs you">
-    <header><h1>{items.length ? items.length + (items.length === 1 ? ' thing needs you' : ' things need you') : failures.length ? 'Some things could not be checked.' : checking || !checkedAt ? 'Checking what needs you.' : 'Nothing needs you right now.'}</h1>
-      <p className="subtle">{checkedAt ? 'Last check on opening or with Check again: ' + new Date(checkedAt).toLocaleString() + '. Live updates also appear here.' : 'The first check has not finished.'} <button type="button" disabled={checking} onClick={onRefresh}>Check again</button></p>
+  useEffect(() => {
+    if (!target) return;
+    const card = document.getElementById(needAnchor(target));
+    if (!card) return;
+    card.scrollIntoView?.({ block: 'center' });
+    card.focus();
+    onFocused?.();
+  }, [target, items, onFocused]);
+  const count = items.filter(actionableNeed).length;
+  return <section id="needs-you" className="needs-page" aria-label="Needs you">
+    <header><h1>{count ? count + (count === 1 ? ' thing needs you' : ' things need you') : failures.length ? 'Some things could not be checked.' : checking || !checkedAt ? 'Checking what needs you.' : 'Nothing needs you right now.'}</h1>
+      <p className="subtle">{checkedAt ? 'Up to date as of ' + localMessageTime(new Date(checkedAt).toISOString(), new Date(now)) : 'The first check has not finished.'} <button type="button" disabled={checking} onClick={onRefresh}>Check again</button></p>
       {failures.map(line => <p role="alert" key={line}>{line}</p>)}
       {!items.length && !store.includeExpired && <p className="subtle">A workflow proposal that is not started within 15 minutes runs out and has to be asked for again.</p>}
+      {notice}
     </header>
-    {!!items.length && <ol className="needs-list" aria-label="Waiting for you">{[...items].sort((a,b) => (needTime(a.since) || Infinity) - (needTime(b.since) || Infinity) || a.id.localeCompare(b.id)).map(item => <li key={item.id}><article className="bob-action-card need-card" data-need-id={item.id}>
-      <h2>{item.kind}</h2><p>{item.conversation === 'From the Library' ? item.conversation : item.agent + ' · ' + item.conversation}</p><p className="need-ask">{item.ask}</p><p className="subtle">{waitingTime(item.since,now)}{item.observed && ' This is measured from when this app first saw the request.'}</p>{item.content}
+    {!!items.length && <ol className="needs-list" aria-label="Waiting for you">{[...items].sort((a,b) => (needTime(a.since) || Infinity) - (needTime(b.since) || Infinity) || a.id.localeCompare(b.id)).map(item => <li key={item.id}><article className="bob-action-card need-card" id={needAnchor(item.id)} tabIndex={-1} data-need-id={item.id}>
+      {!item.standalone && <><h2>{item.kind}</h2><p className="need-author">{item.agentKey!==undefined && <>
+        <Avatar agent={{key:item.agentKey,name:item.agent}} size={30} status="needs_you"/>
+        <span className="chip needs_you">Needs you</span>
+      </>}{item.conversation === 'From the Library' ? item.conversation : item.agent + ' · ' + item.conversation}</p><p className="need-ask">{item.ask}</p><p className="subtle">{waitingTime(item.since,now)}{item.observed && ' This is measured from when this app first saw the request.'}</p></>}{item.content}
     </article></li>)}</ol>}
+    {today}
+    {decisions.some(d=>new Date(d.at).toDateString()===new Date(now).toDateString()) && <section><h2>Decided today</h2>
+      {decisions.filter(d=>new Date(d.at).toDateString()===new Date(now).toDateString()).map((d,i)=><PageRow key={i} item={{title:d.title,note:d.text,at:d.at,open:d.open}}/>)}</section>}
+    {pcActivity}
     <Earlier store={store} now={now} />
   </section>;
 }
@@ -69,7 +91,7 @@ function Earlier({store, now}: {store: WorkflowStore; now: number}) {
         proposal_not_found: 'This proposal is no longer on record.',
         proposal_again_not_permitted: 'Only the signed-in owner can ask for this proposal again.',
       };
-      setError(prior => ({...prior,[id]:'The proposal could not be asked for again. ' + (words[detail] ?? detail)}));
+      setError(prior => ({...prior,[id]:'The proposal could not be asked for again. ' + (words[detail] ?? portalMessage(e))}));
     }
     finally { lock.current = false; setBusy(null); }
   }

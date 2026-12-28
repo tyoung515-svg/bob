@@ -11,6 +11,8 @@ import uuid
 
 from .models import Authority, ExecutionError, canonical, digest, integer, only, request_key, wire_integers
 from . import workflow_schema as schema
+from . import workflow_wakes as wakes
+from .workflow_views import PAGE_CHARS, bounded, detail_page, event_page, run_summary, size
 
 UNAVAILABLE = 'workflow runner not installed in this build'
 # Owner cancellation currently finishes as stopped; also honor explicit cancelled records.
@@ -19,26 +21,26 @@ WORKSPACE_REUSE_NOTICE = 'Files from the earlier run are still in this workspace
 OWNER_CLICKS = {'grant_start', 'resume', 'gate'}
 OWNER_WRITES = {'save', 'copy', 'delete', 'pause'}
 FIELDS = {
-    'catalog': set(), 'list': {'cursor','limit'}, 'get': {'id','revision'},
+    'catalog': {'view'}, 'list': {'cursor','limit'}, 'get': {'id','revision'},
     'save': {'id','definition','expected_revision','request_key'},
     'copy': {'id','revision','name','request_key'}, 'delete': {'id','expected_revision','request_key'},
     'propose': {'definition_ref','definition','inputs','bindings','project_id','workspace','origin_conversation_id',
-                'expires_at','run_mode','request_key'},
+                'expires_at','run_mode','notification_mode','request_key'},
     'proposal': {'proposal_id'}, 'propose_again': {'proposal_id'},
     'grant_start': {'proposal_id','proposal_revision','proposal_digest','allow_same_model_review','request_key'},
-    'runs': {'cursor','limit','project_id','status'}, 'run': {'run_id','stage_cursor'},
-    'events': {'run_id','after_seq','limit'}, 'pause': {'run_id','expected_revision','request_key'},
+    'runs': {'cursor','limit','project_id','status'},
+    'run': {'run_id','view','stage_cursor','child_cursor','child_limit','wait_cursor','stage_key','cursor'},
+    'events': {'run_id','after_seq','limit','view'}, 'pause': {'run_id','expected_revision','request_key'},
     'resume': {'run_id','expected_revision','wait_id','request_key'}, 'stop': {'run_id','request_key'},
     'message': {'run_id','stage_key','text','request_key'},
+    'notifications': {'run_id','mode','request_key'},
     'gate': {'run_id','wait_id','decision','expected_revision','request_key'},
     'artifact': {'run_id','artifact_id','offset','max_bytes'},
 }
-MUTATIONS = {'save','copy','delete','propose','grant_start','pause','resume','stop','message','gate'}
-LIMITS = {'run_controller_limit':2, 'workflow_parallelism':2, 'workflow_turn_seconds':1800, 'workflow_tool_rounds':100,
-          'effective_worker_slots':1, 'snapshot_max_files':2048, 'snapshot_max_bytes':33554432,
-          'snapshot_max_file_bytes':4194304,
-          'max_calls':100000, 'max_active_seconds':604800, 'max_job_seconds':604800,
-          'max_job_attempts':10000, 'max_grant_seconds':604800, 'max_expanded_leaves':4096}
+MUTATIONS = {'save','copy','delete','propose','grant_start','pause','resume','stop','message','gate','notifications'}
+from .limits import workflow_limits, value as limit_value, catalog as limits_catalog
+LIMITS = workflow_limits()
+
 PREMADES = json.loads(Path(__file__).with_name('workflow_premades.json').read_text(encoding='utf-8'))
 
 
@@ -81,16 +83,7 @@ class WorkflowRuntime:
         self.admission = admission
 
     async def limits(self, auth):
-        # Lane service environment is server-owned configuration, never an RPC
-        # argument. Installed ceilings may narrow the schema's hard maxima.
-        result = dict(LIMITS)
-        for key, maximum in LIMITS.items():
-            if key in {'effective_worker_slots','snapshot_max_files','snapshot_max_bytes','snapshot_max_file_bytes'}:
-                continue  # Installed snapshot/worker limits are fixed in 1.0.
-            value = os.environ.get('BOB_'+(key if key.startswith('workflow_') else 'workflow_'+key).upper())
-            if value is not None:
-                result[key] = number(value,1,16 if key in {'workflow_parallelism','run_controller_limit'} else maximum)
-        return result
+        return workflow_limits()
 
     async def bindings(self, auth):
         models = await self.admission.models()
@@ -135,7 +128,11 @@ class WorkflowRuntime:
         project = args.get('project_id')
         workspace = args.get('workspace')
         origin = args.get('origin_conversation_id')
-        await check_resources(self.admission.store.pool, auth, {'project_id':project,'conversation_id':origin})
+        # Two separate ownership checks. Checked together, check_resources also requires the
+        # conversation to be filed in the project, and a proposal made from an ordinary chat
+        # about an existing project was refused as conversation_not_found.
+        await check_resources(self.admission.store.pool, auth, {'project_id':project})
+        await check_resources(self.admission.store.pool, auth, {'conversation_id':origin})
         origin_row = None
         if origin:
             origin_row = await c.fetchrow('SELECT face_id,backend_preference,model_preference FROM conversations WHERE id=$1 AND user_id=$2 AND NOT is_archived', uuid.UUID(origin), auth.owner)
@@ -202,7 +199,9 @@ class WorkflowRuntime:
                 try:
                     face_obj = registry.get_face(face)
                     face_data = face_obj.model_dump(mode='json')
-                    faces[face] = {'digest':digest(face_data),'definition':face_data}
+                    from core.config import config
+                    faces[face] = {'digest':digest(face_data),'definition':face_data,
+                                   'default_tool_loop_max_rounds':config.TOOL_LOOP_MAX_ROUNDS}
                     for skill in step['skills']:
                         loaded = registry.load_skill(face, skill['skill_id'], skill['version'])
                         sha = loaded.get('sha256') or digest(loaded)
@@ -213,14 +212,15 @@ class WorkflowRuntime:
                 except (KeyError, ValueError, PermissionError) as exc:
                     raise ExecutionError('face_or_skill_unavailable',409,face) from exc
         assistant_binding = None
-        if origin_row:
+        if origin_row and not args.get('_origin_wakes'):
             from core.lane_config import configured_mode,get_lane
-            backend=origin_row['backend_preference'] or (get_lane().default_backend if configured_mode() else None)
-            model=origin_row['model_preference']
-            if not model and configured_mode():
-                selected = get_lane().backends.get(backend)
-                model = selected.model if selected else None
             origin_face = origin_row['face_id'] or 'assistant'
+            backend, model = origin_row['backend_preference'], origin_row['model_preference']
+            if configured_mode():
+                from core.agent_models import selection, require_selection
+                selected, source = selection(origin_face, backend=backend, model=model)
+                require_selection(origin_face, selected, refresh=source == 'agent')
+                backend, model = selected['backend'], selected['model']
             candidates=[b for b in await self.bindings(auth) if b['runnable'] and origin_face in b['face_ids']
                         and b['backend']==backend and (not model or b['model']==model)]
             if len(candidates)!=1:
@@ -290,7 +290,7 @@ class WorkflowService:
         return self.clock().isoformat()
 
     async def limits(self, auth):
-        return await self.runtime.limits(auth) if hasattr(self.runtime,'limits') else dict(LIMITS)
+        return await self.runtime.limits(auth) if hasattr(self.runtime,'limits') else workflow_limits()
 
     async def command(self, auth, operation, args):
         op = operation.removeprefix('workflows.')
@@ -306,7 +306,7 @@ class WorkflowService:
         if type(args.get('contract_version')) is not int or args['contract_version'] != 1:
             raise ExecutionError('workflow_contract_required',422,'contract_version: expected integer 1')
         args = deepcopy(args)
-        for k in ('revision','expected_revision','proposal_revision','after_seq','limit','offset','max_bytes'):
+        for k in ('revision','expected_revision','proposal_revision','after_seq','limit','child_limit','offset','max_bytes'):
             if args.get(k) is not None:
                 args[k] = number(args[k], 0 if k in {'after_seq','offset'} else 1)
         for k in ('id','proposal_id','run_id','wait_id','artifact_id'):
@@ -333,11 +333,19 @@ class WorkflowService:
         receipt_payload = deepcopy(args)
         try:
             async with self.store.transaction(exclusive_grants=op in MUTATIONS or op == 'propose_again') as c:
+                target = None
+                if op == 'notifications':
+                    if self.assistant_origin is None or auth.actor != auth.owner or auth.token_type not in {'human','portal'}:
+                        raise ExecutionError('not_found',404)
+                    target = await self.run_record(c,auth,args['run_id'])
+                    if target['run']['origin_conversation_id'] != self.assistant_origin:
+                        raise ExecutionError('not_found',404)
                 if op in MUTATIONS:
                     old = await self.store._mutation(c, auth, 'workflows.'+op, args['request_key'], receipt_payload)
                     if old:
                         return wire_integers({k:v for k,v in old['result'].items() if k!='operation_id'})
-                result = await getattr(self, '_'+op)(c, auth, args)
+                result = (await self._notifications(c, auth, args, target) if op == 'notifications'
+                          else await getattr(self, '_'+op)(c, auth, args))
                 if op in MUTATIONS:
                     # Existing receipt storage adds operation_id internally; v1 wire is exact.
                     await self.store._remember(c, auth, 'workflows.'+op, args['request_key'], receipt_payload,
@@ -371,6 +379,10 @@ class WorkflowService:
                 'created_at':created or self.now(),'updated_at':self.now(),'boundary':auth.boundary}
 
     async def _catalog(self, c, auth, args):
+        if args.get('view') not in {None,'limits'}:
+            raise ExecutionError('invalid_args',422,'view: expected limits or absent')
+        if args.get('view') == 'limits':
+            return {'limits_registry':limits_catalog()}
         await self.seed(c, auth)
         return {'templates':[self.eligibility(await self.definition(c,auth,k,1)) for k in PREMADES],
                 'bindings':await self.runtime.bindings(auth), 'limits':await self.limits(auth),
@@ -423,8 +435,16 @@ class WorkflowService:
         await self.store.wf_definition(c,auth,r)
         return {'id':r['id'], 'revision':r['revision'], 'deleted':True}
 
-    async def coverage(self, c, auth, a, d, planned_project):
-        resolved = await self.runtime.resolve(c,auth,a,d,planned_project)
+    async def wake_enrollment(self, c, auth, args):
+        from .owner import owner_mapping
+        origin = args.get('origin_conversation_id')
+        if (origin and type(auth.credential_epoch) is int and auth.credential_epoch >= 0
+                and owner_mapping(auth.owner) and hasattr(self.store, 'wf_wake_enrollment')):
+            return await self.store.wf_wake_enrollment(c, auth, origin)
+        return None
+
+    async def coverage(self, c, auth, a, d, planned_project, *, origin_wakes=False):
+        resolved = await self.runtime.resolve(c,auth,{**a, '_origin_wakes': True} if origin_wakes else a,d,planned_project)
         catalog = {b['binding_id']:b for b in await self.runtime.bindings(auth)}
         used = set()
         for _, s in schema.stages(d):
@@ -437,6 +457,19 @@ class WorkflowService:
             slot = d['agents'][alias]; selected = a['bindings'].get(alias,slot['binding_id'])
             if slot['binding_id'] and selected != slot['binding_id']:
                 raise ExecutionError('binding_override_denied',422,'bindings.'+alias+': expected the binding_id pinned by the workflow definition')
+            if not selected:
+                from core.lane_config import configured_mode
+                if configured_mode():
+                    from core.agent_models import selection, require_selection
+                    value, source = selection(slot['face_id'])
+                    try:
+                        require_selection(slot['face_id'], value, refresh=source == 'agent')
+                    except ValueError as exc:
+                        raise ExecutionError('binding_unavailable',409,str(exc)) from None
+                    matches = [item for item in catalog.values() if item['backend'] == value['backend']
+                        and item['model'] == value['model'] and slot['face_id'] in item['face_ids']]
+                    if len(matches) == 1:
+                        selected = matches[0]['binding_id']
             b = catalog.get(selected)
             if not b:
                 raise ExecutionError('binding_required',409,alias)
@@ -460,7 +493,8 @@ class WorkflowService:
         if schema.bounds(d)>limits['max_expanded_leaves']:
             raise ExecutionError('expansion_limit',409)
         for k in d['budget']:
-            if d['budget'][k] > limits[k if k=='max_job_attempts' else 'max_'+k]:
+            if (limits[k if k=='max_job_attempts' else 'max_'+k] is not None
+                    and d['budget'][k] > limits[k if k=='max_job_attempts' else 'max_'+k]):
                 raise ExecutionError('budget_limit',409,k)
         mode = a.get('run_mode','auto')
         if mode not in {'auto','approve'}:
@@ -476,11 +510,12 @@ class WorkflowService:
                     'review':review, 'expanded_max':schema.bounds(d),
                     'skills':{k:{'version':v['version'],'sha256':v['sha256']} for k,v in resolved['skills'].items()},
                     'faces':{k:v['digest'] if isinstance(v,dict) else v for k,v in resolved['faces'].items()},
-                    'assistant_summary_calls':1 if a.get('origin_conversation_id') else 0, 'limits':limits}
-        if resolved.get('assistant_binding'): coverage['assistant_binding']=resolved['assistant_binding']
+                    'assistant_summary_calls':int(bool(a.get('origin_conversation_id') and not origin_wakes)), 'limits':limits}
+        if resolved.get('assistant_binding') and not origin_wakes: coverage['assistant_binding']=resolved['assistant_binding']
         return coverage, resolved, reasons
 
     async def _propose(self, c, auth, a):
+        mode = wakes.notification_mode(a.get('notification_mode', 'default'))
         if ('definition' in a)==('definition_ref' in a):
             raise ExecutionError('definition_choice_required')
         ref = a.get('definition_ref')
@@ -503,8 +538,10 @@ class WorkflowService:
         except ExecutionError as exc:
             raise ExecutionError(exc.code,422,'expires_at: expected a valid UTC ISO-8601 timestamp ending in Z or +00:00') from None
         limits = await self.limits(auth)
-        if not self.clock() < expires <= self.clock()+timedelta(seconds=limits['max_grant_seconds']):
-            raise ExecutionError('invalid_grant_expiry',422,'expires_at: expected a future UTC timestamp within '+str(limits['max_grant_seconds'])+' seconds of server time')
+        if (expires <= self.clock() or (limits['max_grant_seconds'] is not None
+                and (expires-self.clock()).total_seconds() > limits['max_grant_seconds'])):
+            raise ExecutionError('invalid_grant_expiry',422,'expires_at: expected a future UTC timestamp'+(
+                '' if limits['max_grant_seconds'] is None else ' within '+str(limits['max_grant_seconds'])+' seconds of server time'))
         if a.get('project_id'):
             try:
                 a['project_id'] = str(uuid.UUID(a['project_id']))
@@ -518,10 +555,13 @@ class WorkflowService:
             workspace['create']=workspace['create'].strip()
             if a.get('project_id'): raise ExecutionError('workspace_choice_required')
         project = str(uuid.uuid4()) if workspace else None
-        coverage, resolved, reasons = await self.coverage(c,auth,a,d,project)
+        enrollment = await self.wake_enrollment(c, auth, a)
+        if mode != 'default' and not enrollment:
+            raise ExecutionError('workflow_notifications_unavailable',409)
+        coverage, resolved, reasons = await self.coverage(c,auth,a,d,project,origin_wakes=bool(enrollment))
         p = {'id':str(uuid.uuid4()),'revision':1,'state':'proposed',
              'created_at':self.now(), 'origin_conversation_id':a.get('origin_conversation_id'),
-             'expires_at':(self.clock()+timedelta(minutes=15)).isoformat(),'planned_run_id':str(uuid.uuid4()),
+             'expires_at':(self.clock()+timedelta(seconds=limit_value('workflow.proposal_ttl'))).isoformat(),'planned_run_id':str(uuid.uuid4()),
              'definition_ref':ref,'definition_digest':digest(d),'coverage':coverage,'runnable':not reasons,
              'reasons':reasons,'run_id':None}
         # Freeze all authority/evidence/face/skill inputs, not only the visible card.
@@ -529,6 +569,8 @@ class WorkflowService:
                   'planned_run_id':p['planned_run_id'], 'proposal_expires_at':p['expires_at'],
                   'definition_ref':ref, 'origin':a.get('origin_conversation_id')}
         p['digest'] = digest(frozen)
+        if enrollment:
+            p['notification_mode'] = mode
         record = {'proposal':p,'args':a,'frozen':frozen,'planned_project':project}
         await self.store.wf_proposal(c,auth,record,new=True)
         return {'proposal':p}
@@ -640,6 +682,8 @@ class WorkflowService:
         await self.store.wf_proposal(c,auth,record)
         if not run:
             p['state'] = 'expired'
+            if hasattr(self.store, 'wf_entry_proposal'):
+                await self.store.wf_entry_proposal(c, auth, p['id'], fresh['id'])
         p.setdefault('proposed_again_ids',[]).append(fresh['id'])
         await self.store.wf_proposal(c,auth,old)
         return {'proposal':fresh}
@@ -666,7 +710,12 @@ class WorkflowService:
             pinned = await self.definition(c,auth,ref['id'],ref['revision'])
             if pinned['deleted'] or pinned['digest'] != p['definition_digest']:
                 raise ExecutionError('proposal_stale',409)
-        coverage, resolved, reasons = await self.coverage(c,original,r['args'],p['coverage']['definition'],r['planned_project'])
+        enrollment = await self.wake_enrollment(c, original, r['args'])
+        origin_wakes = bool(r['args'].get('origin_conversation_id') and p['coverage'].get('assistant_summary_calls') == 0)
+        if origin_wakes and not enrollment:
+            raise ExecutionError('proposal_stale',409)
+        coverage, resolved, reasons = await self.coverage(c,original,r['args'],p['coverage']['definition'],r['planned_project'],
+                                                          origin_wakes=origin_wakes)
         if coverage != p['coverage'] or resolved != r['frozen']['resolved']:
             raise ExecutionError('proposal_stale',409)
         if not coverage['review']['policy_met'] and not choice:
@@ -696,7 +745,11 @@ class WorkflowService:
                   'coverage':grant_coverage,'allow_same_model_review':choice,
                   'resolved':resolved,'proposal_args':r['args'],'planned_project':r['planned_project'],
                   'workspace_created':bool(r['args'].get('workspace')),
+                  'child_trees_version':1,
                   'same_model_review_downgrade':not coverage['review']['policy_met']}
+        if enrollment:
+            record['wake_enrollment'] = enrollment
+            w.update(notification_mode=r['args'].get('notification_mode','default'), notification_revision=1)
         await self.store.wf_start(c,auth,record,r)
         p.update(state='granted',run_id=w['id']); r['same_model_choice']=choice; r['grant_id']=w['grant']['id']
         await self.store.wf_proposal(c,auth,r)
@@ -722,7 +775,64 @@ class WorkflowService:
         return w
 
     async def _run(self, c, auth, a):
-        return {'run':self.run_page((await self.run_record(c,auth,a['run_id']))['run'],a.get('stage_cursor'))}
+        record=await self.run_record(c,auth,a['run_id'])
+        view=a.get('view','full')
+        if view=='stage':
+            only(a,{'contract_version','run_id','view','stage_key','cursor'})
+            stage=next((s for s in record['run']['stages'] if s['key']==a.get('stage_key')),None)
+            if stage is None:
+                raise ExecutionError('stage_not_found',404)
+            return detail_page({k:stage.get(k) for k in ('output','receipts','checks','output_artifact_id',
+                'receipt_artifact_id','check_artifact_id','conversation_id')},a.get('cursor'),view=view,
+                run_id=a['run_id'],stage_key=stage['key'])
+        if view=='report':
+            only(a,{'contract_version','run_id','view','cursor'})
+            report={'report':record['run'].get('report')}
+            if a.get('cursor') is None and size(report)<=PAGE_CHARS:
+                return bounded(report)
+            return detail_page(report,a.get('cursor'),view=view,run_id=a['run_id'])
+        if view=='summary':
+            if {'stage_key','cursor'} & a.keys():
+                raise ExecutionError('invalid_args')
+            if hasattr(self.store,'wf_job_usage'):
+                record['run']['budget'].update(await self.store.wf_job_usage(c,auth,a['run_id']))
+            historical=[s for s in record['run']['stages'] if s['state'] not in {'pending','queued'}
+                        and not (s.get('started_at') or s.get('finished_at'))]
+            if historical and hasattr(self.store,'wf_stage_times'):
+                times=await self.store.wf_stage_times(c,auth,a['run_id'],[s['key'] for s in historical])
+                for s in historical:
+                    s.update(times.get(s['key'],{}))
+            include_children='child_limit' in a or 'child_cursor' in a
+            children=await self.store.wf_children(c,auth,a['run_id'],a.get('child_cursor'),
+                a.get('child_limit',10) if include_children else 1)
+            if include_children:
+                self.child_progress(record,children['items'])
+            else:
+                children={**children,'items':[],'next_cursor':None}
+            return run_summary(record,a,children,await self.store.wf_run_spend(c,auth,record))
+        if view!='full' or {'wait_cursor','stage_key','cursor'} & a.keys():
+            raise ExecutionError('invalid_args')
+        w=self.run_page(record['run'],a.get('stage_cursor'))
+        if hasattr(self.store,'wf_job_usage'):
+            w['budget'].update(await self.store.wf_job_usage(c,auth,a['run_id']))
+        w['children']=await self.store.wf_children(c,auth,a['run_id'],a.get('child_cursor'),a.get('child_limit'))
+        self.child_progress(record,w['children']['items'])
+        w['spend']=await self.store.wf_run_spend(c,auth,record)
+        w['retained_check_trees']={k:deepcopy(v) for k,v in record.get('check_workspaces',{}).items() if v.get('retained')}
+        return {'run':w}
+
+    @staticmethod
+    def child_progress(record,children):
+        stages=record['run']['stages'];history=record['run'].get('history') or {}
+        for child in children:
+            stage=next((s for s in stages if s.get('child_id')==child['id']),{})
+            unit=stage.get('foreach_parent','')+'/'+str(stage.get('unit_id',''))
+            progress=deepcopy(history.get('units',{}).get(unit,{}).get('progress',{}))
+            child['progress']={k:bool(progress.get(k)) for k in ('built','reviewed','joined','checks_passed','applied')}
+            child['progress']['built']=bool(child.get('result_digest'))
+            child['left_out']=deepcopy(stage.get('left_out',{}))
+            if child.get('face')=='reviewer':
+                child['progress']['reviewed']=stage.get('output',{}).get('verdict',{}).get('verdict')=='pass'
 
     async def _runs(self, c, auth, a):
         limit = integer(a.get('limit',20),1,50)
@@ -744,7 +854,20 @@ class WorkflowService:
                 'next_cursor':found[limit-1]['id'] if len(found)>limit else None}
 
     async def _events(self, c, auth, a):
-        await self.run_record(c,auth,a['run_id'])
+        record=await self.run_record(c,auth,a['run_id'])
+        if a.get('view')=='summary':
+            after=a.get('after_seq')
+            limit=integer(a.get('limit',12),1,16)
+            if after is None:
+                # Sequences are contiguous and the run lock fences the read.
+                # Start just before the last N journal entries.
+                start=max(0,record['run']['event_seq']-limit)
+            else:
+                start=after
+            rows=await self.store.wf_events(c,auth,a['run_id'],start,limit+1)
+            return event_page(rows,limit,after)
+        if 'view' in a:
+            raise ExecutionError('invalid_args')
         after = number(a['after_seq'],0); limit=integer(a.get('limit',100),1,100)
         rows = await self.store.wf_events(c,auth,a['run_id'],after,limit+1)
         return {'events':rows[:limit], 'next_seq':rows[min(limit,len(rows))-1]['seq'] if rows else after, 'has_more':len(rows)>limit}
@@ -755,9 +878,19 @@ class WorkflowService:
         await self.store.wf_event(c,auth,{'run_id':w['id'],'seq':w['event_seq'],'revision':w['revision'],'at':self.now(),
             'kind':kind,'stage_key':stage_key,'conversation_id':stage.get('conversation_id'),'request_id':stage.get('request_id'),'payload':payload})
         await self.store.wf_run(c,auth,record)
+        if record.get('wake_enrollment') and kind == 'wait' and payload['wait']['state'] == 'open':
+            await wakes.opened_wait(c,auth,record,payload['wait'])
+
+    async def finish_report(self, c, auth, record, *, publish=True):
+        run = record['run']
+        state_revision = run['revision']
+        await self.make_report(c,auth,record,publish=publish)
+        if record.get('wake_enrollment') and run['notification_mode'] != 'quiet':
+            await wakes.settled_run(c,auth,record,state_revision)
 
     async def transition(self, c, auth, a, op):
         r=await self.run_record(c,auth,a['run_id']); w=r['run']
+        prior_status = w['status']
         if op in {'stop','message'} and self.assistant_origin is not None and w['origin_conversation_id']!=self.assistant_origin:
             raise ExecutionError('not_found',404)
         if op!='stop' and w['status'] in TERMINAL: raise ExecutionError('run_terminal',409)
@@ -808,7 +941,8 @@ class WorkflowService:
                 await self.event(c,auth,r,'wait',{'wait':deepcopy(wait)},wait['stage_key'])
             w['needs_you']=[]
             await self.store.wf_stop(c,auth,r)
-            await self.make_report(c,auth,r)
+            if not r.get('wake_enrollment'):
+                await self.make_report(c,auth,r)
         elif op=='gate':
             if a.get('decision') not in {'approve','reject'}: raise ExecutionError('invalid_decision')
             wait=next((x for x in w['needs_you'] if x['wait_id']==a['wait_id'] and x['kind']=='gate' and x['state']=='open'),None)
@@ -836,15 +970,33 @@ class WorkflowService:
                 w['needs_you']=[]
                 for stage in w['stages']:
                     if stage['state']=='pending': stage.update(state='skipped',reason='owner_rejected')
-                await self.store.wf_stop(c,auth,r); await self.make_report(c,auth,r)
+                await self.store.wf_stop(c,auth,r)
+                if not r.get('wake_enrollment'):
+                    await self.make_report(c,auth,r)
             elif w['status']=='needs_you' and not w['needs_you']: w['status']='queued'
         await self.event(c,auth,r,'run_state',{'status':w['status'],'reason':w['reason']})
+        if r.get('wake_enrollment') and w['status'] != prior_status and (w['status'] in TERMINAL or w['status'] == 'paused'):
+            await self.finish_report(c,auth,r)
+            await self.store.wf_run(c,auth,r)
         return {'run':self.run_page(w)}
 
     async def _pause(self,c,auth,a): return await self.transition(c,auth,a,'pause')
     async def _resume(self,c,auth,a): return await self.transition(c,auth,a,'resume')
     async def _stop(self,c,auth,a): return await self.transition(c,auth,a,'stop')
     async def _gate(self,c,auth,a): return await self.transition(c,auth,a,'gate')
+
+    async def _notifications(self,c,auth,args,record):
+        mode = wakes.notification_mode(args.get('mode'))
+        run = record['run']
+        if not record.get('wake_enrollment'):
+            raise ExecutionError('workflow_notifications_unavailable',409)
+        if run['status'] in TERMINAL:
+            raise ExecutionError('run_terminal',409)
+        if mode != run['notification_mode']:
+            run['notification_mode'] = mode
+            run['notification_revision'] += 1
+            await self.store.wf_run(c,auth,record)
+        return {'run_id':run['id'], 'notification_mode':mode, 'notification_revision':run['notification_revision']}
 
     async def _message(self,c,auth,a):
         r=await self.run_record(c,auth,a['run_id']); w=r['run']
@@ -877,10 +1029,13 @@ class WorkflowService:
         if not executed: caveats.append('No work was executed.')
         if not self.runner_available: caveats.append(UNAVAILABLE)
         summary_state=r.get('assistant_summary','pending' if w['origin_conversation_id'] else 'none')
-        if w['origin_conversation_id'] and not r['coverage'].get('assistant_binding'):
+        if r.get('wake_enrollment'):
+            summary_state='none'
+        elif w['origin_conversation_id'] and not r['coverage'].get('assistant_binding'):
             summary_state='skipped'
             caveats.append('Assistant summary skipped because no frozen Assistant binding was available.')
-        if w['origin_conversation_id'] and w['budget']['consumed_calls']>=w['budget']['limit']['calls'] and summary_state!='delivered':
+        if (not r.get('wake_enrollment') and w['origin_conversation_id'] and summary_state!='delivered'
+                and w['budget']['consumed_calls']>=w['budget']['limit']['calls']):
             summary_state='skipped'
             caveats.append('Assistant summary skipped because the call budget was spent.')
         if r.get('assistant_summary_note'): caveats.append(r['assistant_summary_note'])
@@ -890,7 +1045,17 @@ class WorkflowService:
         files=[{'stage_key':s['key'],**f} for s in w['stages'] for f in s.get('changed_files',[])]
         fields={'key','kind','state','reason','reason_code','actual_models','binding','changed_files','checks','receipts','calls','snapshot','output','output_artifact_id','snapshot_note','interrupted_attempt','review_omitted','format_repairs','answer_artifacts'}
         stages=[{k:deepcopy(v) for k,v in s.items() if k in fields} for s in w['stages']]
+        children=[]; cursor=None
+        while True:
+            page=await self.store.wf_children(c,auth,w['id'],cursor)
+            children.extend(page['items']); cursor=page['next_cursor']
+            if cursor is None: break
+        self.child_progress(r,children)
         body={'outcome':w['status'],'reason':w['reason'],'reason_code':w.get('reason_code'),
+              'children':children,
+              'history':deepcopy(w.get('history')),
+              'retained_check_trees':{k:deepcopy(v) for k,v in r.get('check_workspaces',{}).items() if v.get('retained')},
+              'spend':await self.store.wf_run_spend(c,auth,r),
               'summary':'Workflow '+w['status']+'. '+str(len(executed))+' stages performed work. '+
                         (str(len(checks))+' deterministic check receipts were recorded.' if checks else 'No deterministic check ran.')+
                         ' Calls used: '+str(w['budget']['consumed_calls'])+'.'+(' No work was executed.' if not executed else ''),
@@ -899,6 +1064,17 @@ class WorkflowService:
               'checks':checks,'caveats':caveats,'accounting':'per_model_request','calls_used':w['budget']['consumed_calls'],
               'budget':deepcopy(w['budget']),'review_downgraded':r['same_model_review_downgrade'],
               'assistant_summary':summary_state,'assistant_delivery':'delivered' if w['origin_conversation_id'] else 'none'}
+        from core.builder.versions import label, listed
+        if files and w['status'] in {'blocked','failed','unknown'}:
+            names = listed(dict.fromkeys(label(f['path']) for f in files))
+            body['summary'] = ('The workflow did not finish. These files stay changed: ' + names +
+                               '. Say "undo" in a chat in this project to go back.')
+        left_out = dict.fromkeys(path for ref in [r.get('workspace_initial'), *(s.get('snapshot') for s in w['stages'])]
+                                 for path in (ref or {}).get('left_out',{}).get('too_large',{}).get('paths',[]))
+        if w.get('reason_code') == 'snapshot_too_large' and w.get('reason'):
+            body['summary'] = w['reason'] + (' ' + body['summary'] if files else '')
+        if left_out:
+            body['summary'] += ' Large files left out: ' + listed(left_out) + '.'
         report_digest=digest(body); artifact='report-'+report_digest
         w['report']={'digest':report_digest,'artifact_id':artifact,**body}
         await self.store.wf_artifact(c,auth,w['id'],artifact,canonical(body).encode())

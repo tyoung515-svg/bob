@@ -16,6 +16,7 @@ class JobContext:
     run_id: str | None = None
     run_generation: int | None = None
     policy: object | None = None
+    workflow_child_id: str | None = None
 
 
 current_job = ContextVar('worker_operation_context', default=None)

@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import re
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -17,13 +20,23 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import Field
 
 from core.lane_config import get_lane
-from core.backends.openai_codex_models import visible_model_slugs
+from core.backends.openai_codex_models import visible_model_catalog
 from core.backends.openai_codex_auth import LaneCodexAuth, CodexProviderError, jwt_claims
 
 BASE_URL = "https://chatgpt.com/backend-api/codex"
 # Client functions must not collide with server-executed Responses tools.
 RESERVED_NAMES = frozenset({"web_search", "web_search_preview", "file_search", "search_files", "computer", "computer_use_preview", "code_interpreter", "image_generation", "tool_search"})
 _MODEL_CACHE: dict[tuple[str, str], str] = {}
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class ReasoningEffort:
+    requested: str
+    rejected: bool = False
+
+    def metadata(self) -> dict:
+        return {'requested': self.requested, 'applied': not self.rejected}
 
 
 def request_headers(credentials) -> dict[str, str]:
@@ -88,14 +101,17 @@ def responses_input(messages: list[dict], aliases: dict[str, str]) -> tuple[str,
 def provider_failure(payload=None, *, event_type=None, status=None, headers=None, fallback=None):
     from core.backends.provider_failure import from_payload
     failure = from_payload(payload, event_type=event_type, status=status, headers=headers, fallback=fallback)
+    if event_type in {'transport.failed', 'catalog.transport_failed'} or status in {504}:
+        from dataclasses import replace
+        failure = replace(failure, transport_retry=failure.code in {'model_unreachable', 'model_timeout'})
     failure.log()
     return CodexProviderError(failure.sentence, status, code=failure.code,
                               retry_after=failure.retry_after, failure=failure)
 
 
-def catalog_slugs(catalog):
+def account_model_catalog(catalog):
     try:
-        return visible_model_slugs(catalog)
+        return visible_model_catalog(catalog)
     except CodexProviderError as exc:
         failure = provider_failure(event_type='catalog.invalid')
         # The catalog validator has fixed, content-free diagnostics; preserve
@@ -198,7 +214,8 @@ class OpenAICodexClient:
     def __repr__(self):
         return "OpenAICodexClient(<lane credentials redacted>)"
 
-    async def _request(self, client, method, path, credentials, budget, *, payload=None, aliases=None):
+    async def _request(self, client, method, path, credentials, budget, *, payload=None, aliases=None,
+                       retry_effort=False):
         for _ in range(2):
             headers = request_headers(credentials)
             if method == "GET":
@@ -216,6 +233,12 @@ class OpenAICodexClient:
                         body = response.json()
                     except ValueError:
                         body = None
+                    if status == 400 and retry_effort:
+                        detail = body.get('error', body) if isinstance(body, dict) else None
+                        param = detail.get('param') if isinstance(detail, dict) else None
+                        field = param if isinstance(param, str) and param else response.text
+                        if re.search(r'\b(?:reasoning(?:[._ ]effort)?|effort)\b(?![._])', field, re.I):
+                            return None, credentials
                     error = provider_failure(body, event_type='http.error', status=status,
                                              headers=response.headers)
                     if status == 401:
@@ -234,6 +257,9 @@ class OpenAICodexClient:
         raise CodexProviderError("ChatGPT session rejected; sign in again", 401)
 
     async def visible_models(self):
+        return [row['slug'] for row in await self.model_catalog()]
+
+    async def model_catalog(self):
         """Read-only account catalog: no generation, refresh, auth or lane writes."""
         self.lane.require("openai_codex")
         try:
@@ -242,25 +268,30 @@ class OpenAICodexClient:
                 credentials = self.auth.load()
                 catalog, _ = await self._request(client, "GET", "/models?client_version=1.0.0",
                                                   credentials, [False])
-                return catalog_slugs(catalog)
-        except (httpx.HTTPError, TimeoutError):
-            raise provider_failure(event_type="catalog.transport_failed", fallback="model_provider_error") from None
+                return account_model_catalog(catalog)
+        except (httpx.HTTPError, TimeoutError) as exc:
+            from core.backends.provider_failure import describe_failure
+            problem = describe_failure(exc)
+            raise provider_failure(event_type="catalog.transport_failed", fallback=problem.code if problem else "model_stopped") from None
 
     async def _model(self, client, credentials, budget):
         row = self.lane.backends.get("openai_codex")
         if row is None or not row.available:
-            raise CodexProviderError("ChatGPT sign-in is not configured in this lane")
+            raise CodexProviderError("ChatGPT sign-in is not configured in this lane", 401)
         if row.model:
             return row.model, credentials
         key = (str(self.lane.root), credentials.account)
         if key not in _MODEL_CACHE:
             catalog, credentials = await self._request(client, "GET", "/models?client_version=1.0.0", credentials, budget)
-            _MODEL_CACHE[key] = catalog_slugs(catalog)[0]
+            _MODEL_CACHE[key] = account_model_catalog(catalog)[0]['slug']
         return _MODEL_CACHE[key], credentials
 
-    async def complete(self, messages: list[dict], *, tools=None, model=None, retry_unauthorized=True) -> dict:
+    async def complete(self, messages: list[dict], *, tools=None, model=None, retry_unauthorized=True,
+                       effort: ReasoningEffort | str | None = None) -> dict:
         from core.execution.call_guard import assert_transport_permitted, required
         assert_transport_permitted()
+        if isinstance(effort, str):
+            effort = ReasoningEffort(effort) if effort else None
         if required.get():
             retry_unauthorized = False
         # Admit the exact lane binding before any refresh or provider request.
@@ -280,13 +311,28 @@ class OpenAICodexClient:
                            "store": False, "stream": True, "include": ["reasoning.encrypted_content"]}
                 if definitions:
                     payload.update(tools=definitions, tool_choice="auto", parallel_tool_calls=True)
-                result, _ = await self._request(client, "POST", "/responses", credentials, budget,
-                                                payload=payload, aliases=aliases)
+                if effort is not None and not effort.rejected:
+                    payload['reasoning'] = {'effort': effort.requested}
+                # Reserved workflow calls may only perform one POST per permit.
+                retry_effort = 'reasoning' in payload and not required.get()
+                result, credentials = await self._request(client, "POST", "/responses", credentials, budget,
+                                                           payload=payload, aliases=aliases, retry_effort=retry_effort)
+                if result is None:
+                    effort.rejected = True
+                    del payload['reasoning']
+                    result, _ = await self._request(client, "POST", "/responses", credentials, budget,
+                                                    payload=payload, aliases=aliases)
+                if effort is not None:
+                    result['reasoning_effort'] = effort.metadata()
+                    logger.info('openai_codex_reasoning_effort model=%s requested=%s applied=%s',
+                                selected, effort.requested, not effort.rejected)
                 # Preserve only the provider-observed name for BU5 validation.
                 result["requested_model"] = model or selected
                 return result
-        except (httpx.HTTPError, TimeoutError):
-            raise provider_failure(event_type="transport.failed", fallback="model_provider_error") from None
+        except (httpx.HTTPError, TimeoutError) as exc:
+            from core.backends.provider_failure import describe_failure
+            problem = describe_failure(exc)
+            raise provider_failure(event_type="transport.failed", fallback=problem.code if problem else "model_stopped") from None
 
     async def chat(self, messages: list[dict], model=None, **kwargs) -> dict:
         result = await self.complete(messages, model=model, tools=kwargs.get("tools"))
@@ -297,12 +343,13 @@ class OpenAICodexClient:
 
     async def stream_chat(self, messages: list[dict], model=None, **kwargs):
         # The wire is SSE; publish only the verified final answer (no reasoning).
-        result = await self.complete(messages, model=model, retry_unauthorized=False)
+        result = await self.complete(messages, model=model, retry_unauthorized=False, effort=kwargs.get('effort'))
         writer = kwargs.get('writer')
         if writer:
             writer({'type': 'model_observation', 'backend': 'openai_codex',
                 'model': result['requested_model'], 'provider_reported_model': result['model'],
-                'billing': 'subscription'})
+                'billing': 'subscription', **({'reasoning_effort': result['reasoning_effort']}
+                                             if 'reasoning_effort' in result else {})})
             writer({'type': 'model_usage', 'backend': 'openai_codex', 'model': result['model'],
                 'billing': 'subscription', 'available': bool(result['usage']),
                 **{key: result['usage'].get(key, 0) for key in ('input_tokens', 'output_tokens')},
@@ -346,11 +393,13 @@ class ChatOpenAICodex(BaseChatModel):
                 row.update(tool_calls=message.tool_calls, codex_reasoning=message.additional_kwargs.get("codex_reasoning"))
             converted.append(row)
         result = await self.client.complete(converted, tools=kwargs.get("tools"), model=self.model_override,
-                                            retry_unauthorized=False)
+                                            retry_unauthorized=False, effort=kwargs.get('effort'))
         answer = AIMessage(content=result["content"], tool_calls=result["tool_calls"],
                            additional_kwargs={"codex_reasoning": result["reasoning"]},
                            response_metadata={"model_name": result["model"],
-                                              "requested_model": result['requested_model']},
+                                              "requested_model": result['requested_model'],
+                                              **({'reasoning_effort': result['reasoning_effort']}
+                                                 if 'reasoning_effort' in result else {})},
                            usage_metadata={"input_tokens": result['usage'].get('input_tokens', 0),
                                            "output_tokens": result['usage'].get('output_tokens', 0),
                                            "total_tokens": result['usage'].get('total_tokens',

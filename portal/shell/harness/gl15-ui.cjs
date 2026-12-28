@@ -56,7 +56,7 @@ const flush=async(fn=()=>{})=>act(async()=>{await fn();await new Promise(r=>orig
 const button=(label,scope=document)=>[...scope.querySelectorAll('button')].find(b=>b.textContent===label);
 const run=()=>document.querySelector('.managed-run');
 const sends=()=>calls.filter(c=>c.cmd==='portal_send');
-const current=()=>document.querySelector('.session-divider').textContent;
+const current=()=>document.querySelector('.thread-title .session-title').textContent;
 async function click(n){assert.ok(n,'click target');await flush(()=>n.click());}
 async function emit(event,data){await flush(()=>{for(const fn of listeners)fn({payload:JSON.stringify({event,data})});});}
 async function poll(){const item=[...timers].find(([id])=>id.ms===2000);assert.ok(item);timers.delete(item[0]);await flush(item[1]);}
@@ -81,7 +81,7 @@ async function open(id){
   if(expand.getAttribute('aria-expanded')==='false')await click(expand);
   await click(document.getElementById(expand.getAttribute('aria-controls')).querySelectorAll('button')[siblings.findIndex(s=>s.id===id)]);
 }
-async function send(text){await type(text);await click(button('Send to Bob'));}
+async function send(text){await type(text);await click(button('Send'));}
 const transcript=()=>document.querySelector('.transcript').textContent;
 const needsButton=()=>[...document.querySelectorAll('button')].find(b=>b.title.startsWith('Needs you'));
 async function pair(experience){reset(experience);sendFault=false;sessions.push({id:'b',face_id:'fixer',title:'Fixer review'});history.b=[];await mount();}
@@ -98,7 +98,7 @@ async function pair(experience){reset(experience);sendFault=false;sessions.push(
     await emit('chunk',{request_id:'r2',conversation_id:'b',content:'two'});
     assert.match(transcript(),/BRAVO two/);assert.doesNotMatch(transcript(),/ALPHA/);
     await open('a');assert.match(transcript(),/ALPHA one/);assert.doesNotMatch(transcript(),/BRAVO/);
-    assert.equal(document.getElementById('composer').value,'A saved draft');assert.ok(button('Send to Bob').disabled);
+    assert.equal(document.getElementById('composer').value,'A saved draft');assert.ok(button('Send').disabled);
     await open('b');assert.equal(document.getElementById('composer').value,'B saved draft');assert.match(transcript(),/BRAVO two/);
     await emit('tool_activity',{request_id:'r1',conversation_id:'a',phase:'start',tool:'fs_write',args:'a-only'});
     await emit('tool_activity',{request_id:'r2',conversation_id:'b',phase:'start',tool:'fs_read',args:'b-only'});
@@ -130,11 +130,11 @@ async function pair(experience){reset(experience);sendFault=false;sessions.push(
     assert.match(document.querySelector('.window-notice').textContent,/conversation is unknown/);
     await emit('error',{code:'legacy_error',message:'ambiguous fault'});
     assert.match(document.querySelectorAll('.window-notice')[1].textContent,/ambiguous fault.*conversation is unknown/);
-    assert.match(transcript(),/BRAVO two/);assert.ok(button('Send to Bob').disabled,'ambiguous error ends neither stream');
-    await open('a');await click(button('Stop turn'));
+    assert.match(transcript(),/BRAVO two/);assert.ok(button('Send').disabled,'ambiguous error ends neither stream');
+    await open('a');await click(button('Stop'));
     assert.equal(calls.filter(c=>c.cmd==='portal_stop').at(-1).args.conversation_id,'a');
     await emit('stopped',{request_id:'r1',conversation_id:'a',code:'stop_requested'});
-    assert.match(transcript(),/ALPHA one/);assert.match(transcript(),/stopped by you/);
+    assert.match(transcript(),/ALPHA one/);assert.match(transcript(),/You stopped this./);
     await open('b');await emit('chunk',{request_id:'r2',conversation_id:'b',content:' still running'});assert.match(transcript(),/BRAVO two still running/);
     await emit('approval_request',{approval_id:'legacy-one',action:'single legacy'});
     assert.match(document.querySelector('.composer').textContent,/single legacy/,'untagged approval maps to only live B');
@@ -163,24 +163,26 @@ async function pair(experience){reset(experience);sendFault=false;sessions.push(
     await emit('chunk',{request_id:'r1',content:'A partial'});await emit('chunk',{request_id:'r2',content:'B partial'});
     await emit('transport_fault',{code:'transport_unavailable',detail:'fixture link closed'});
     assert.match(transcript(),/B partial/);assert.ok(!document.querySelector('.streaming'));
-    await open('a');assert.match(transcript(),/A partial/);assert.match(transcript(),/stream ended unexpectedly/);assert.ok(!document.querySelector('.streaming'));
+    await open('a');assert.match(transcript(),/A partial/);assert.doesNotMatch(transcript(),/stream ended unexpectedly/);
+    assert.equal(document.querySelectorAll('.connection-banner').length,1);
+    assert.match(document.querySelector('.connection-banner details').textContent,/fixture link closed/);assert.ok(!document.querySelector('.streaming'));
     assert.equal(sends().length,2);await unmount();
 
     // A fault reported by Stop closes both streams and keeps each partial once.
     await pair(experience);await send('A prompt');await open('b');await send('B prompt');
     await emit('chunk',{request_id:'r1',content:'Stop fault A partial'});await emit('chunk',{request_id:'r2',content:'Stop fault B partial'});
-    await open('a');stopFault=true;await click(button('Stop turn'));
+    await open('a');stopFault=true;await click(button('Stop'));
     assert.match(transcript(),/Stop fault A partial/);await open('b');assert.match(transcript(),/Stop fault B partial/);assert.ok(!document.querySelector('.streaming'));await unmount();
 
     // A send RPC fault also terminates an already-running conversation.
     await pair(experience);await send('A prompt');await emit('chunk',{request_id:'r1',content:'Send fault A partial'});await open('b');sendFault=true;await send('Unknown B prompt');
-    assert.ok(button('Send to Bob').disabled);await open('a');assert.match(transcript(),/Send fault A partial/);assert.ok(!document.querySelector('.streaming'));await unmount();
+    assert.ok(button('Send').disabled);await open('a');assert.match(transcript(),/Send fault A partial/);assert.ok(!document.querySelector('.streaming'));await unmount();
 
     // Both RPC and async stream limit refusals retain the submitted draft locally.
     await pair(experience);await send('A prompt');await open('b');sendFault='limit';await send('Keep this draft');
     assert.equal(document.getElementById('composer').value,'Keep this draft');
     assert.match(document.querySelector('.composer').textContent,/Four agents are already working\. Wait for one to finish or stop one\./);
-    assert.ok(!button('Send to Bob').disabled);await open('a');assert.ok(document.querySelector('.streaming'));
+    assert.ok(!button('Send').disabled);await open('a');assert.ok(document.querySelector('.streaming'));
     await open('b');await send('Keep this async draft');
     await emit('error',{request_id:'r2',conversation_id:'b',code:'concurrency_limit',message:'Too many concurrent streams'});
     assert.equal(document.getElementById('composer').value,'Keep this async draft');
@@ -209,11 +211,11 @@ async function pair(experience){reset(experience);sendFault=false;sessions.push(
     await open('a');assert.match(transcript(),/Early A chunk/);await unmount();
     await pair(experience);sendFault='delayed';await send('Unknown A');await open('b');await send('B prompt');
     await emit('transport_fault',{code:'transport_unavailable',detail:'ack lost'});await flush(()=>releaseSend());
-    await open('a');assert.ok(!document.querySelector('.streaming'));assert.ok(button('Send to Bob').disabled,'unknown A remains gated');await unmount();
+    await open('a');assert.ok(!document.querySelector('.streaming'));assert.ok(button('Send').disabled,'unknown A remains gated');await unmount();
 
     // Assistant stays usable during managed work. Report queues behind its live turn.
     reset(experience);await mount();const worker=await start();await type('Can you explain the plan?');
-    assert.ok(!button('Send to Bob').disabled,'Assistant can send while Builder works');await click(button('Send to Bob'));
+    assert.ok(!button('Send').disabled,'Assistant can send while Builder works');await click(button('Send'));
     assert.equal(sends().length,2);assert.equal(sends()[1].args.conversation_id,'a');
     await emit('chunk',{request_id:'r2',conversation_id:'a',content:'Assistant answer during Builder'});
     await emit('question',{request_id:'r1',conversation_id:worker,question_id:'a-managed',question:'Builder question?',choices:['Continue']});
@@ -222,7 +224,8 @@ async function pair(experience){reset(experience);sendFault=false;sessions.push(
     records.managed=approval('managed',worker);await emit('builder_wait',{request_id:'r1',conversation_id:worker,waiting:true});
     await flush(()=>window.dispatchEvent(new Event('bob-builder-changed')));
     assert.ok(run().querySelector('[aria-label="Builder approval"]'));
-    await click(button('Open Builder',run()));await flush();
+    await click(run().closest('.msg').querySelector('.work-status-strip a'));
+    await click(button('Open conversation',document.querySelector('.needs-page')));await flush();
     assert.ok(document.querySelector('[aria-label="Builder approval"]'),'same approval is visible in Builder session');
     await click(button('Deny'));await open('a');
     assert.equal(records.managed.state,'denied');assert.equal(button('Deny',run()),undefined,'decision settles both views');

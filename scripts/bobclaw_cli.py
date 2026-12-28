@@ -75,6 +75,7 @@ async def _stream(ws, conv_id: str, text: str, face: str, *, research: bool = Fa
         # core research_request). Absent ⇒ the frame is byte-identical to before.
         frame["research"] = True
     await ws.send_json(frame)
+    received_text = False
     async for msg in ws:
         if msg.type != aiohttp.WSMsgType.TEXT:
             if msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
@@ -84,7 +85,14 @@ async def _stream(ws, conv_id: str, text: str, face: str, *, research: bool = Fa
         evt = json.loads(msg.data)
         t = evt.get("type")
         if t == "chunk":
+            received_text |= bool((evt.get("content") or "").strip())
             print(evt.get("content", ""), end="", flush=True)
+        elif t in ("message_complete", "error") and (problem := evt.get("failure")):
+            if problem["partial"] or not received_text:
+                print("\n" + problem["text"])
+            else:
+                print()
+            break
         elif t == "message_complete":
             print(
                 f"\n[done out={evt.get('tokens_out')} tok, {evt.get('elapsed_ms')} ms]"

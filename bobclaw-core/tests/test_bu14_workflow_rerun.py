@@ -75,7 +75,8 @@ async def test_ended_run_renews_with_lineage_and_separate_start(harness,outcome)
     assert fresh['planned_run_id'] != row['id']
     assert fresh['state']=='proposed' and fresh['run_id'] is None
     assert fresh['previous_proposal_id']==old['proposal']['id']
-    assert utc(fresh['expires_at'])==h.service.clock()+timedelta(minutes=15)
+    from core.execution.limits import value
+    assert utc(fresh['expires_at'])==h.service.clock()+timedelta(seconds=value('workflow.proposal_ttl'))
     assert utc(fresh['created_at'])==h.service.clock()
     assert fresh['coverage']['inputs']==old['args']['inputs']
     assert fresh['coverage']['bindings']==old['proposal']['coverage']['bindings']
@@ -150,7 +151,7 @@ async def test_repeated_and_concurrent_clicks_share_only_an_open_proposal(harnes
     assert source(h,row)['proposal']['proposed_again_ids']==[fresh['id']]
     assert h.store.starts==1 and not h.calls
     now = h.service.clock()
-    h.service.clock = lambda:now+timedelta(minutes=16)
+    h.service.clock = lambda:utc(fresh['expires_at'])+timedelta(seconds=1)
     second = await again(h,row)
     assert second['id']!=fresh['id']
     await start(h.service,h.click,second,key='bu14-second-start')

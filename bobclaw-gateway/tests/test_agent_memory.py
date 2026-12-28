@@ -6,9 +6,9 @@ from aiohttp.test_utils import TestClient,TestServer
 @pytest.mark.asyncio
 async def test_central_roundtrip_and_scope(tmp_path):
  from routers import agent_memory as m
- for owner in ('dad','luna','shared'):
+ for owner in ('dad','robin','shared'):
   (tmp_path/owner).mkdir();(tmp_path/owner/'MEMORY.md').write_text('# Memory\n- '+owner+' original fact\n')
- claims={'sub':'admin','token_type':'agent','scope':{'may_touch':[str(tmp_path/'dad'/'**'),str(tmp_path/'shared'/'**')],'may_not_touch':[str(tmp_path/'luna'/'**')]}}
+ claims={'sub':'admin','token_type':'agent','scope':{'may_touch':[str(tmp_path/'dad'/'**'),str(tmp_path/'shared'/'**')],'may_not_touch':[str(tmp_path/'robin'/'**')]}}
  @web.middleware
  async def identity(request,handler):request['user']=claims;return await handler(request)
  app=web.Application(middlewares=[identity]);m.setup(app,root=tmp_path);app.router.add_routes(m.router)
@@ -18,7 +18,7 @@ async def test_central_roundtrip_and_scope(tmp_path):
   r=await c.post('/agent-memory/save',json={'content':'cross-client marker zebra','category':'fact'});assert r.status==201
   saved=await r.json();sid=saved['source_id']
   r=await c.post('/agent-memory/read',json={'source_id':sid});assert 'cross-client marker zebra' in (await r.json())['content']
-  claims['scope']['may_touch']=[str(tmp_path/'luna'/'**')];claims['scope']['may_not_touch']=[]
+  claims['scope']['may_touch']=[str(tmp_path/'robin'/'**')];claims['scope']['may_not_touch']=[]
   r=await c.post('/agent-memory/read',json={'source_id':sid});assert r.status==404
   r=await c.post('/agent-memory/search',json={'query':'zebra'});assert (await r.json())['items']==[]
 

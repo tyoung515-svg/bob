@@ -49,7 +49,8 @@ def test_check_cap_returns_warn_between_warn_and_cap():
     assert mode == "warn"
 
 
-def test_check_cap_returns_block_at_or_above_cap():
+def test_check_cap_returns_block_at_or_above_cap(monkeypatch):
+    monkeypatch.setattr(cost.config,'KIMI_PLATFORM_DAILY_USD_LIMIT',20.0)
     cost._DAILY_USD.clear()
     cost._DAILY_USD[cost._today()] = 20.00
     ok, total, mode = cost.check_cap()

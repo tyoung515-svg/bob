@@ -60,6 +60,7 @@ import re
 import shutil
 from typing import Any, AsyncIterator, Optional
 
+from core.backends import provider_failure as failures
 from core.config import config
 
 logger = logging.getLogger(__name__)
@@ -76,7 +77,7 @@ def _strip_think(text: str) -> str:
     return _THINK_STRAY.sub("", _THINK_BLOCK.sub("", text)).strip()
 
 
-class PiError(RuntimeError):
+class PiError(failures.AdapterError):
     """A pi spawn failed, errored, or returned a non-zero exit code."""
 
 
@@ -156,9 +157,11 @@ def _parse_pi_events(stdout_text: str) -> dict:
                     break
             if ev.get("willRetry"):
                 out["failed"] = True
+                out.setdefault("failure", failures.cli_failure(ev))
         elif etype == "error":
             out["error"] = out["error"] or (ev.get("message") or ev.get("error") or "pi error")
             out["failed"] = True
+            out["failure"] = failures.cli_failure(ev)
     if not out["reply"] and agent_end_reply:
         out["reply"] = agent_end_reply
     return out
@@ -294,9 +297,9 @@ class PiCodeClient:
 
         err = events.get("error") or stderr.decode("utf-8", errors="replace").strip()
         if rc != 0 or (events.get("failed") and not reply):
-            if _looks_throttled(err, reply):
-                raise PiThrottled(f"pi throttled (exit {rc}): {err or '<no reply>'}")
-            raise PiError(f"pi error (exit {rc}): {err or '<empty>'}")
+            # Legacy routing still uses its throttle signal. Public copy uses only structured fields.
+            cls = PiThrottled if _looks_throttled(err, reply) else PiError
+            raise cls(f"Pi CLI failed (exit {rc})", failure=events.get("failure"))
         if not reply:
             raise PiError(
                 f"pi succeeded but produced no reply: {err or '<empty stderr>'}"
@@ -403,5 +406,5 @@ class PiCodeClient:
                 await asyncio.wait_for(proc.wait(), timeout=5)
             except (asyncio.TimeoutError, ProcessLookupError):
                 pass
-            raise PiError(f"pi timed out after {self.timeout}s")
+            raise PiError(f"pi timed out after {self.timeout}s", failure=failures.ProviderFailure("model_timeout"))
         return stdout, stderr, proc.returncode

@@ -88,6 +88,30 @@ def test_signed_in_confirmation_uses_separate_owner_transport_without_factors(br
             instance.op_owner_confirm({**args, **extra})
 
 
+def test_confirm_accepts_the_session_length_the_gateway_issues(broker, monkeypatch):
+    """The gateway issued 12-hour owner sessions (WF1) while the
+    broker still refused anything past 301 s, so every owner confirmation succeeded
+    on the server and was then thrown away as invalid_owner_session."""
+    import sys
+    from pathlib import Path
+    core = str(Path(__file__).resolve().parents[2] / "bobclaw-core")
+    if core not in sys.path:
+        sys.path.insert(0, core)
+    from core.execution.limits import SPECS
+    module, instance, _ = broker
+    _, _, _, session = owner_transport(module, instance, monkeypatch)
+    issued = SPECS["owner.session_seconds"]["default"]
+    assert issued > 300, "this test guards the long-session contract"
+    session["expires_at"] = module.time.time() + issued
+    assert instance.op_owner_confirm({"challenge_id": "challenge", "confirmation_mode": "signed_in_user"}) == {"owner_session": session}
+    assert instance.op_owner_status({})["owner_session"]["active"] is True
+    # Still a sanity bound: a session far beyond any setting is refused.
+    session["expires_at"] = module.time.time() + 30 * 24 * 3600
+    with pytest.raises(module.BrokerError) as error:
+        instance.op_owner_confirm({"challenge_id": "challenge", "confirmation_mode": "signed_in_user"})
+    assert error.value.code == "invalid_owner_session"
+
+
 def test_sensitive_confirm_failure_is_never_replayed_or_echoed(broker, monkeypatch):
     module, instance, _ = broker
     calls, _, _, _ = owner_transport(module, instance, monkeypatch)

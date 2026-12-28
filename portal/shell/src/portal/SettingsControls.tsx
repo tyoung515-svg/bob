@@ -1,8 +1,9 @@
+import { Protected } from './look/Protected';
 import type { NativeInvoke } from '../workbench/workbench-client';
 import { useEffect, useRef, useState } from 'react';
 import type { PortalClient } from './portal-client';
 import type { ApprovalPolicy, Catalog, PolicyProjection, SecretReceipt } from './portal-protocol';
-import { isRateLimited, toPortalError, txt } from './portal-protocol';
+import { isRateLimited, portalMessage, toPortalError, recordText } from './portal-protocol';
 import { canonical, executionRefused, mutationDone, mutationKey, operationReason, pendingMutation, validInteger } from './durable-runs';
 import { useOwnerAction } from './OwnerControls';
 import { expectProviderRestart } from './provider-restart';
@@ -68,7 +69,7 @@ function ProviderKey({ client, catalog, provider, label = provider, saved = fals
   async function applied(confirmation: string) {
     setMessage(MODEL_APPLYING); setRetryMessage('');
     try { await client.modelsChanged(); setMessage(confirmation); }
-    catch (error) { setMessage(toPortalError(error).detail); setRetryMessage(confirmation); }
+    catch (error) { setMessage(portalMessage(error)); setRetryMessage(confirmation); }
   }
   const clear = () => { if (field.current) field.current.value = ''; };
   useEffect(() => () => clear(), []);
@@ -101,7 +102,7 @@ function ProviderKey({ client, catalog, provider, label = provider, saved = fals
         try { localStorage.setItem(storageId, error.request_key); } catch { /* memory still retains the safe lookup */ }
       }
       const refused = ['unsupported_provider', 'invalid_key', 'invalid_args', 'bad_request', 'not_dispatched', 'owner_cancelled', 'owner_session_invalid', 'owner_session_expired', 'owner_confirmation_required', 'operation_unavailable', 'client_upgrade_required'].includes(error.code);
-      if (isRateLimited(error) || refused) { forget(); setMessage(isRateLimited(error) ? error.detail : `Storage refused (${error.code}).`); }
+      if (isRateLimited(error) || refused) { forget(); setMessage(portalMessage({ code: error.code }, 'Bob declined to save the key.')); }
       else setMessage('Bob did not confirm the save. Check whether it was stored');
     } finally { key = ''; clear(); setBusy(false); }
   }
@@ -112,11 +113,11 @@ function ProviderKey({ client, catalog, provider, label = provider, saved = fals
       if (reply.phase === 'ready' && reply.result) await stored(reply.result);
       else if (reply.phase === 'failed') { forget(); setMessage(`Storage failed · receipt ${reply.operation_id}.`); }
       else setMessage(`Storage ${reply.phase} · receipt ${reply.operation_id}. Outcome not yet confirmed.`);
-    } catch (e) { setMessage(`Safe receipt unavailable (${toPortalError(e).code}). Credentials were not retried.`); }
+    } catch (e) { setMessage('Could not check whether the key was saved. It was not sent again.'); }
     finally { clear(); setBusy(false); }
   }
   const statusReason = operationReason(catalog, 'settings.status', 1);
-  return <div className="key-row">{action.dialog}<strong>{label}</strong>{(saved || savedHere) && <span> · Saved</span>}
+  return <Protected label={label}><div className="key-row">{action.dialog}<strong>{label}</strong>{(saved || savedHere) && <span> · Saved</span>}
     {!receiptOnly && <form className="key-entry" onSubmit={e => { e.preventDefault(); if (!busy && !disabled && !lookup) void submit(); else clear(); }}>
       <input ref={field} aria-label={`New key for ${provider}`} type="password" autoComplete="off" spellCheck={false} disabled={busy || disabled || !!lookup} />
       <button className="primary" disabled={busy || disabled || !!lookup}>{busy ? 'Storing…' : 'Store key'}</button>
@@ -126,7 +127,7 @@ function ProviderKey({ client, catalog, provider, label = provider, saved = fals
     {receiptDetails && <details><summary>Details</summary><small>Server fingerprint {receiptDetails.fingerprint} · receipt {receiptDetails.operation_id}</small></details>}
     {lookup && <><p>Pending safe receipt: {lookup}</p><button type="button" disabled={busy || !!statusReason} onClick={() => void status()}>Check storage receipt</button>
       {statusReason && <p>{statusReason}</p>}</>}
-  </div>;
+  </div></Protected>;
 }
 
 const emptyPolicy = (): ApprovalPolicy => ({ posture: 'scoped', scope: { auto_actions: [], escalate_actions: [], may_touch: [], may_not_touch: [] } });
@@ -144,7 +145,7 @@ function OwnerApprovalPolicyEditor({ client, catalog, scope }: { client: PortalC
   async function read() {
     setBusy(true); setMessage('');
     try { setCurrent(await action.run('policy.get', {}, () => client.policyGet())); }
-    catch (e) { setMessage(`Policy read failed (${toPortalError(e).code}).`); }
+    catch (e) { setMessage('Could not read the approval policy.'); }
     finally { setBusy(false); }
   }
   async function save() {
@@ -169,19 +170,19 @@ function OwnerApprovalPolicyEditor({ client, catalog, scope }: { client: PortalC
       } else if (e instanceof SyntaxError) setMessage('Enter valid policy JSON.');
       else {
         if (executionRefused(error.code) || ['invalid_policy', 'invalid_policy_action', 'invalid_policy_path', 'resource_not_found', 'owner_cancelled'].includes(error.code)) mutationDone(scope, 'policy.set');
-        setMessage(isRateLimited(error) ? error.detail : `Policy change ${executionRefused(error.code) ? 'refused' : 'unconfirmed'} (${error.code}). Reconcile the same draft before making another change.`);
+        setMessage(isRateLimited(error) ? error.detail : `Policy change ${executionRefused(error.code) ? 'refused' : 'unconfirmed'}.${error.code === 'invalid_receipt' ? ' Could not verify the receipt.' : ''} Reconcile the same draft before making another change.`);
       }
     } finally { setBusy(false); }
   }
-  return <section className="set-card">{action.dialog}<h3>Approval policy</h3>
+  return <Protected label="Approval policy"><section className="set-card">{action.dialog}<h3>Approval policy</h3>
     <p>Policy adds a ceiling to existing permissions. It cannot expand signed scope, grant owner controls, enroll providers or bypass isolation and always-human actions.</p>
     <p>Narrowing can pause conflicting runs and cancel workers. Already dispatched effects remain charged or unknown. Widening never resumes work. Scoped and confirm postures refuse opaque shell, Python and CLI worker execution.</p>
     <button type="button" disabled={busy || !!readReason} onClick={() => void read()}>Read approval policy</button>{readReason && <p>{readReason}</p>}
-    {current && <><p>Revision {current.revision} · {current.policy?.posture ?? 'No additional policy installed'}</p><h4>Effective policy</h4><pre>{JSON.stringify(current.policy, null, 2)}</pre>
-      <h4>Immutable restrictions</h4><pre>{txt(current.immutable_restrictions)}</pre></>}
+    {current && <><p>Revision {current.revision} · {current.policy?.posture ?? 'No additional policy installed'}</p><h4>Effective policy</h4><pre>{recordText(current.policy)}</pre>
+      <h4>Immutable restrictions</h4><pre>{recordText(current.immutable_restrictions)}</pre></>}
     <p>This draft replaces the complete policy. Edit posture: inherit (empty scope), confirm (human review), or scoped. Actions use installed action IDs. Path rules use <code>{'{"attachment_id":"registered-id","path":"src/**"}'}</code>. Review and enter all intended rules; effective absolute paths above are never copied into this draft.</p>
     <label>Policy draft<textarea aria-label="Policy draft" rows={16} value={draft} disabled={busy} onChange={e => setDraft(e.target.value)} /></label>
     <button type="button" disabled={busy || !!writeReason || (!current && !pendingMutation(scope, 'policy.set'))} onClick={() => void save()}>{pendingMutation(scope, 'policy.set') ? 'Reconcile policy change' : 'Save approval policy'}</button>{writeReason && <p>{writeReason}</p>}
     {message && <p role="status">{message}</p>}
-  </section>;
+  </section></Protected>;
 }

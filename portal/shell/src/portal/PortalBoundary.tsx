@@ -1,5 +1,6 @@
 import React from 'react';
-import { txt } from './portal-protocol';
+import { looks } from './look/store';
+import { portalMessage } from './portal-protocol';
 
 type Props = { children: React.ReactNode; recovery: React.ReactNode };
 type State = { error: string | null };
@@ -13,11 +14,15 @@ export class PortalBoundary extends React.Component<Props, State> {
   state: State = { error: null };
 
   static getDerivedStateFromError(error: unknown): State {
-    return { error: txt(error instanceof Error ? error.message : error, 'unknown render fault') };
+    return { error: portalMessage(error, 'The page could not be displayed.') };
   }
 
   componentDidCatch(error: unknown) {
     console.error('portal render fault', error);
+    if (!looks.get().safe) {
+      looks.recover();
+      this.setState({ error:null });
+    }
   }
 
   render() {

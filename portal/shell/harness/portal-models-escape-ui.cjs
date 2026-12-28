@@ -16,11 +16,11 @@ const { PortalShell } = require('../src/portal/PortalShell.tsx');
 const { PortalBoundary } = require('../src/portal/PortalBoundary.tsx');
 const { RecoveryActions } = require('../src/portal/RecoveryActions.tsx');
 const { createPortalClient } = require('../src/portal/portal-client.ts');
-const CONNECTION = { connection_configured: false, mode: { value: 'this_pc', source: 'settings' }, lane: { value: 'luna', source: 'settings' }, user: {value:'operator'}, host:{value:'example-server'},broker:{value:'/opt/bob/portal/portal-broker.py'} };
+const CONNECTION = { connection_configured: false, mode: { value: 'this_pc', source: 'settings' }, lane: { value: 'robin', source: 'settings' }, user: {value:'operator'}, host:{value:'example-server'},broker:{value:'/opt/bob/portal/portal-broker.py'} };
 const PROFILES = { active: 'bob_server', profiles: ['bob_server','bob_team','local_bob_model','standalone_http'].map((id) => ({id,label:id,available:true})), settings: {}, transport: { targets: [] } };
 let calls, status, loginResolve, loginReject, keyResolve, keyReject, keyDelay, activeProfiles, profileError, selections;
 function reset() {
-  calls = []; status = {lane:'luna',providers:{openai_signin:false,openai_key:false,anthropic_key:false,deepseek_key:false,google_key:false},default_backend:null,ready:false};
+  calls = []; status = {lane:'robin',providers:{openai_signin:false,openai_key:false,anthropic_key:false,deepseek_key:false,google_key:false},default_backend:null,ready:false};
   keyDelay=false; activeProfiles={...PROFILES}; profileError=false; selections=[];
 }
 async function invoke(cmd,args) {
@@ -79,13 +79,13 @@ function settingsProps(profiles) {return {invoke,client:createPortalClient(invok
   root=await mount(SettingsView,settingsProps({...PROFILES,developer_mode:true}));await click('Connection');assert.equal(document.querySelectorAll('#set-profile option').length,4);await flush(()=>root.unmount());
   reset();activeProfiles={...PROFILES,active:'local_bob_model'};root=await mount(PortalShell,{invoke});
   assert.deepEqual(selections,['bob_server']);assert.match(document.body.textContent,/retired runtime profile was reset/);assert.ok(!calls.some(c=>c.cmd==='app_boot'||c.cmd==='workbench_snapshot'));await flush(()=>root.unmount());
-  reset();profileError=true;root=await mount(PortalShell,{invoke});assert.match(document.body.textContent,/Profile settings unavailable/);assert.ok(button('Back to BoB'));await click('Open Settings');assert.ok(button('Models'));await click('Models');assert.ok(button('Use an API key'));await flush(()=>root.unmount());
-  reset();profileError=true;root=await mount(PortalShell,{invoke});await click('Back to BoB');assert.deepEqual(selections,['bob_server']);assert.ok(button('Set up Bob on this PC'));await flush(()=>root.unmount());
-  reset();activeProfiles={...PROFILES,active:'local_bob_model',developer_mode:true};root=await mount(PortalShell,{invoke});assert.match(document.body.textContent,/missing bob-wsl-host/);assert.ok(button('Back to BoB'));await click('Back to BoB');assert.ok(button('Set up Bob on this PC'));assert.deepEqual(selections,['bob_server']);await flush(()=>root.unmount());
+  reset();profileError=true;root=await mount(PortalShell,{invoke});assert.match(document.body.textContent,/Profile settings unavailable/);assert.ok(button('Back to Bob'));await click('Open Settings');assert.ok(button('Models'));await click('Models');assert.ok(button('Use an API key'));await flush(()=>root.unmount());
+  reset();profileError=true;root=await mount(PortalShell,{invoke});await click('Back to Bob');assert.deepEqual(selections,['bob_server']);assert.ok(button('Set up Bob on this PC'));await flush(()=>root.unmount());
+  reset();activeProfiles={...PROFILES,active:'local_bob_model',developer_mode:true};root=await mount(PortalShell,{invoke});assert.match(document.body.textContent,/missing bob-wsl-host/);assert.ok(button('Back to Bob'));await click('Back to Bob');assert.ok(button('Set up Bob on this PC'));assert.deepEqual(selections,['bob_server']);await flush(()=>root.unmount());
   reset();let opened=false,recovered=false;const oldError=console.error;console.error=()=>{};
   function Crash(){throw new Error('fake full-screen render fault');}
   root=createRoot(document.getElementById('root'));
   await flush(()=>root.render(React.createElement(PortalBoundary,{recovery:React.createElement(RecoveryActions,{invoke,onRecovered:()=>{recovered=true;},onSettings:()=>{opened=true;}})},React.createElement(Crash))));
-  console.error=oldError;assert.match(document.body.textContent,/fake full-screen render fault/);await click('Open Settings');assert.equal(opened,true);await click('Back to BoB');assert.equal(recovered,true);assert.deepEqual(selections,['bob_server']);await flush(()=>root.unmount());
+  console.error=oldError;assert.match(document.body.textContent,/fake full-screen render fault/);await click('Open Settings');assert.equal(opened,true);await click('Back to Bob');assert.equal(recovered,true);assert.deepEqual(selections,['bob_server']);await flush(()=>root.unmount());
   console.log('portal-models-escape-ui: legacy routing/picker, developer escape, boot/Workbench/render recovery, Settings Models, device code/copy/open/progress/error/done/cancel/unmount, write-only key pending/save/error, skip PASS');
 })().catch(error=>{console.error(error);process.exit(1);});

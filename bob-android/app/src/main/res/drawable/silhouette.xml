@@ -1,0 +1,12 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Swept hair, round glasses and pointed beard, with transparent lenses. -->
+    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+        android:pathData="M26,56 Q29,43 35,41 Q36,32 47,30 Q54,25 64,31 Q74,35 80,30 Q76,36 68,35 Q73,42 85,42 L77,44 Q83,50 88,49 Q81,56 69,54 L74,60 L65,59 L70,71 L64,69 L67,76 Q55,77 45,71 L47,76 Q34,68 34,56 L29,61 L31,53 Z
+        M40,48 Q41,36 50,36 L53,43 L56,43 L53,35 Q61,35 62,44 L57,45 Q51,41 47,46 Z
+        M43,50 A5,5 0,1 0,53 50 A5,5 0,1 0,43 50 Z
+        M56,50 A4.6,4.6 0,1 0,65.2 50 A4.6,4.6 0,1 0,56 50 Z
+        M52,54 Q54,50 57,54 L60,56 L50,56 Z
+        M46,64 Q52,53 62,61 L64,65 Q58,62 55,62 Q50,62 46,66 Z
+        M51,67 Q56,69 61,66 Q56,73 51,67 Z"/>
+</vector>

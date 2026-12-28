@@ -30,6 +30,8 @@ def recovery_h(credentials,monkeypatch):
     monkeypatch.setitem(sys.modules,'recovery',r)
     spec.loader.exec_module(r)
     publications=[]
+    from unittest.mock import Mock
+    monkeypatch.setattr(r, 'subprocess', Mock())
     monkeypatch.setitem(sys.modules,'lane',SimpleNamespace(rotate_token=lambda lane:publications.append(lane)))
     old=base64.b32encode(b'x'*32).decode().rstrip('=')
     replacement=base64.b32encode(b'y'*32).decode().rstrip('=')
@@ -282,6 +284,9 @@ def test_commit_restarts_only_mapped_gateway_and_publishes_after_loaded_readines
     assert journal['gateway_ready_epoch']==2 and journal['portal_published'] is True
     h.m.recover_all(h.cfg)
     assert len(calls)==len(h.publications)==1
+    h.r.subprocess.run.assert_called_once()
+    assert h.r.subprocess.run.call_args.args[0] == [
+        '/usr/bin/systemctl', '--no-block', 'start', 'bob-token-renew.service']
 
 
 def test_readonly_cannot_finish_ready_before_portal_publication(recovery_h,monkeypatch):

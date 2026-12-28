@@ -88,7 +88,7 @@ async function claudeChecks(){
   reset();await mount();await click('Sign in with OpenAI (ChatGPT)');const detail='A ChatGPT sign-in is already in progress for this lane.';await emit({event:'error',code:'signin_in_progress',detail});await flush(()=>login.reject('later'));assert.match(body(),/A ChatGPT sign-in is already in progress for this lane/);await unmount();
   root=createRoot(document.getElementById('root'));await flush(()=>root.render(React.createElement(ModelPicker,{id:'model',catalog,pin:null,defaultName:null,disabled:false,onChange:()=>{throw Error('disabled model selected');}})));const option=[...document.querySelectorAll('option')].find(o=>o.textContent.includes('Claude'));assert.ok(option.disabled);assert.ok(option.textContent.includes(catalog.models[0].reason));assert.equal(document.querySelector('[role="alert"]'),null);await unmount();
 }
-function fixture(name){return JSON.parse(fs.readFileSync(path.resolve(__dirname,'../../../../runs/golive/workflow-fixtures',name+'.result.json'),'utf8'));}
+function fixture(name){return JSON.parse(fs.readFileSync(path.resolve(__dirname,'fixtures/workflow',name+'.result.json'),'utf8'));}
 async function runChecks(){
   const proposal=fixture('propose').proposal, ended=fixture('run-stopped').run;
   let refusal='',callsAgain=[],starts=0;
@@ -101,7 +101,7 @@ async function runChecks(){
     async function render(){root=createRoot(document.getElementById('root'));await flush(()=>root.render(React.createElement(WorkflowContext.Provider,{value:context},location==='earlier'?React.createElement(NeedsYouPage,{items:[],failures:[],checkedAt:Date.now(),checking:false,onRefresh:()=>{},store}):React.createElement(WorkflowRunView,{id:run.id}))));}
     for(const state of ['failed','stopped','cancelled','completed']){store.putRun({...run,status:state});await render();assert.ok(button('Run it again'));await unmount();}store.putRun(run);
     for(const code of ['proposal_not_expired','workspace_exists']){refusal=code;await render();await click('Run it again');assert.match(body(),code==='proposal_not_expired'?/only allows expired proposals/:/must reuse the workspace/);assert.equal(starts,0);await unmount();}
-    refusal='';await render();await flush(()=>{const b=button('Run it again');b.click();b.click();});assert.equal(callsAgain.at(-1),'consumed');assert.ok(button('Start'));assert.match(body(),/existing workspace: garden/);assert.equal(starts,0);assert.equal(store.proposals.get('fresh').proposal.coverage.inputs.task,proposal.coverage.inputs.task);await unmount();
+    refusal='';await render();await flush(()=>{const b=button('Run it again');b.click();b.click();});assert.equal(callsAgain.at(-1),'consumed');assert.ok(button('Approve'));assert.match(body(),/existing workspace: garden/);assert.equal(starts,0);assert.equal(store.proposals.get('fresh').proposal.coverage.inputs.task,proposal.coverage.inputs.task);await unmount();
     store.proposals.clear();await render();await click('Run it again');assert.match(body(),/not supplied the original proposal/);await unmount();store.dispose();
   }
 }
@@ -113,8 +113,8 @@ async function reviewNoticeChecks(){
   const store=new WorkflowStore(client,'au8-retained');store.catalog={...fixture('catalog'),available:true,reasons:[]};
   const source={conversationId:'chat',name:'Assistant',revision:p.revision,digest:p.digest};store.proposals.set(p.id,{proposal:p,source});
   root=createRoot(document.getElementById('root'));await flush(()=>root.render(React.createElement(WorkflowContext.Provider,{value:{store,catalog:null,onOpen:()=>{},onFresh:()=>{},pc:()=>null}},React.createElement(WorkflowProposalCard,{id:p.id,source}))));
-  assert.ok(body().includes(retained+'.'));assert.ok(!button('Start anyway with same-model review').disabled);
-  await flush(()=>{p.reasons.push('execution_storage_unavailable');store.changed();});assert.ok(button('Start anyway with same-model review').disabled);
+  assert.ok(body().includes(retained+'.'));assert.ok(!button('Approve').disabled);
+  await flush(()=>{p.reasons.push('execution_storage_unavailable');store.changed();});assert.ok(button('Approve').disabled);
   await unmount();store.dispose();
 }
 module.exports=(async()=>{await claudeChecks();await runChecks();await reviewNoticeChecks();console.log('AU8 UI: PASS (both setup surfaces, link/copy/open, code refusal and clearing, checking/done/errors/cancel/unmount, in-progress/status deduplication, model choice/logout, disabled catalog, ended-run retry/refusals/workspace/Start boundary)');})().catch(error=>{console.error(error);process.exitCode=1;}).finally(async()=>{await unmount();dom.window.close();});

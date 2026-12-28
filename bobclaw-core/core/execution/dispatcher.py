@@ -47,6 +47,7 @@ class Dispatcher:
             return False
 
     async def __call__(self, binding, prompt):
+        from core.backends.provider_failure import ReplyError, http_failure
         from .call_guard import consume_permit
         consume_permit()
         from core.config import config
@@ -74,8 +75,10 @@ class Dispatcher:
             # Claude's non-streaming client makes exactly one HTTP POST.
             try:
                 result = await ClaudeClient().chat(messages[1:], model=model)
-            except (ValueError, aiohttp.ContentTypeError):
-                raise ExecutionError("invalid_provider_response", 502) from None
+            except (ValueError, aiohttp.ContentTypeError, ReplyError) as cause:
+                error = ExecutionError("invalid_provider_response", 502)
+                error.reply_failure = getattr(cause, "failure", None)
+                raise error from None
             if any(c.get("type") == "tool_use" for c in result.get("content", [])):
                 raise ExecutionError("unexpected_tool_call", 502)
             return {"text": "".join(c.get("text", "") for c in result.get("content", []) if c.get("type") == "text"),
@@ -97,8 +100,11 @@ class Dispatcher:
             async with session.post(url, headers={"Authorization": "Bearer " + key},
                                     json=payload, allow_redirects=False) as response:
                 if response.status != 200:
-                    raise ExecutionError("provider_error", 502, {"status": response.status,
+                    exc = ExecutionError("provider_error", 502, {"status": response.status,
                                                                "retry_after": response.headers.get("Retry-After", "")[:128]})
+                    # Presentation only. Recovery still classifies the original status.
+                    exc.reply_failure = await http_failure(response)
+                    raise exc
                 # Bound provider data before decoding/persisting it.
                 raw = bytearray()
                 async for chunk in response.content.iter_chunked(65536):

@@ -133,7 +133,7 @@ const budgetEditor = scope => React.createElement(ProjectBudget, { client, catal
   const lost = calls.filter(c => c.cmd === 'portal_run_resume_v2').at(-1).args; await unmount();
   state = { run: { revision: 9 } }; await open('resume-reconnect'); await click('Reconcile resume');
   assert.deepEqual(calls.filter(c => c.cmd === 'portal_run_resume_v2').at(-1).args, lost); await unmount();
-  state = { resumeError: 'not_found' }; await open('denied'); await input('Resume call allowance', '100'); await click('Resume run'); assert.match(text(), /not_found/); await unmount();
+  state = { resumeError: 'not_found' }; await open('denied'); await input('Resume call allowance', '100'); await click('Resume run'); assert.match(text(), /Bob could not find that item/); await unmount();
   state = { resumeError: 'client_upgrade_required' }; await open('resume-unadvertised'); await input('Resume call allowance', '100'); await click('Resume run');
   assert.ok(button('Resume run').disabled); assert.ok(!button('Poll run').disabled); assert.ok(!button('Start run').disabled); await unmount();
   state = {}; await open('extend-time'); await input('Resume call allowance', '100'); await check('Change resume time limit'); await input('Resume seconds', '7200'); await click('Resume run');
@@ -157,7 +157,14 @@ const budgetEditor = scope => React.createElement(ProjectBudget, { client, catal
   await mount(budgetEditor('project-reconnect')); await click('Reconcile project budget');
   assert.deepEqual(calls.filter(c => c.cmd === 'portal_budget_set_v2').at(-1).args, lostBudget); await unmount();
   await mount(React.createElement(ProjectsBoard, { client, catalog, identity: owner, scope: 'board', store: { load: async () => ({ order: [], columns: {} }), save: async () => {} }, conversations: [], openConversationId: null, onPickUp: () => {}, onAskPm: () => {}, onOpenSession: () => {}, onAssigned: () => {} }));
-  await flush(() => document.querySelector('.card-main').click()); assert.ok(document.querySelector('[aria-label="Project call budget"]')); await unmount();
+  await flush(() => document.querySelector('.card-main').click());
+  const projectBudget = document.querySelector('[aria-label="Project call budget"]');
+  assert.ok(projectBudget);
+  const experts = projectBudget.closest('details');
+  assert.equal(experts.querySelector('summary').textContent,'For experts');
+  assert.equal(experts.open,false);
+  assert.doesNotMatch(experts.textContent,/project-1/);
+  await unmount();
 
   const oldCatalog = { capabilities: { execution_v2: { contract_versions: [2], execution_enabled: true, topologies: [FOUR_STEP] } } };
   state = {}; await open('old-owner-ops', { catalog: oldCatalog, seed: { ...proposal, team: 'quick-team', at: 1 } });

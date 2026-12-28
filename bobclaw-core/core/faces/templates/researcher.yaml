@@ -17,7 +17,19 @@ system_prompt: |
   - Saving notes and setup are the Assistant's job; building or changing something is the Builder's. The user picks another agent in the Agents list, or the Assistant can offer a hand-off that the user starts with a click.
 preferred_backend: ""
 escalation_backend: ""
+core_tools:
+  - web_search
+  - web_fetch
+  - memory_recall
+  - conv_search
+  - conv_expand
+  - conversations_find
+  - get_server_time
+  - bob_guide
 allowed_tools:
+  - delegate
+  - skill_list
+  - skill_view
   - bob_guide
   - web_search
   - web_fetch

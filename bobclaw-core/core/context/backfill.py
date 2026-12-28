@@ -96,6 +96,7 @@ async def step(user):
     rows = await chat_records.POOL.fetch('''SELECT m.id, m.role, m.content, m.created_at
         FROM messages m JOIN conversations c ON c.id=m.conversation_id
         WHERE c.id=$1 AND c.user_id=$2 AND c.is_archived=FALSE
+          AND (m.role <> 'system' OR m.metadata->>'kind' IS DISTINCT FROM 'wake_note')
           AND ($3::timestamptz IS NULL OR (m.created_at,m.id)>($3,$4::uuid))
         ORDER BY m.created_at,m.id LIMIT $5''',
         UUID(job['conversation_id']), user,

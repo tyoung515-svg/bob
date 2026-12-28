@@ -1,7 +1,8 @@
+import { Protected } from './look/Protected';
 import { useState } from 'react';
 import type { PortalClient, RunResumeV2 } from './portal-client';
 import type { Catalog, Run, RunBudget, RunDetail, WireInteger } from './portal-protocol';
-import { toPortalError } from './portal-protocol';
+import { portalMessage, toPortalError } from './portal-protocol';
 import { checkedBudget, compatibilityError, executionReason, executionRefused, featureReason, mutationDone, mutationKey, pendingMutation, resumable, validInteger, integerInput, greater, operationReason } from './durable-runs';
 
 import { approvalDone, rememberApproval, issueApproval, useOwnerAction } from './OwnerControls';
@@ -64,12 +65,12 @@ export function RunResume({ client, catalog, run, scope, owner, onResult, onRefr
       mutationDone(scope, operation); approvalDone(scope, operation); setPending(null); onResult(result);
     } catch (e) {
       const typed = toPortalError(e);
-      setError(typed.code === 'revision_conflict' ? 'This run changed, refresh.' : `${typed.code}: ${typed.detail}`);
+      setError(typed.code === 'revision_conflict' ? 'This run changed, refresh.' : portalMessage(typed));
       if (compatibilityError(typed.code, typed.detail)) setBlocked('Update Bob on the server to resume runs.');
       if (executionRefused(typed.code)) { mutationDone(scope, operation); setPending(null); }
     } finally { setBusy(false); }
   }
-  return <section aria-label="Resume run"><h4>Resume from accepted work</h4>
+  return <Protected label="Review run allowance"><section aria-label="Resume run"><h4>Resume from accepted work</h4>
     {ownerAction.dialog}
     <fieldset disabled={busy || !!pending || !!reason}>
       <label>Call allowance <input aria-label="Resume call allowance" type="text" inputMode="numeric" value={Number.isNaN(calls) ? '' : calls} onChange={e => setCalls(integerInput(e.target.value))} /></label>
@@ -82,5 +83,5 @@ export function RunResume({ client, catalog, run, scope, owner, onResult, onRefr
     {error && <p role="alert">{error}</p>}
     <button disabled={busy || !!reason || (!pending && !!invalid)} onClick={() => void resume()}>{pending ? 'Reconcile resume' : 'Resume run'}</button>
     <button disabled={busy} onClick={onRefresh}>Refresh run</button>
-  </section>;
+  </section></Protected>;
 }

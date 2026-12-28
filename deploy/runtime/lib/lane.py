@@ -52,7 +52,7 @@ def lane_values(name: str, core: int, gateway: int, bridge: int,
     validate_name(name)
     root = FAMILY / name / 'bob-memory'
     return {
-        'BOB_FAMILY_ROOT': str(FAMILY), 'BOB_DEFAULT_OWNER': name,
+        'BOB_FAMILY_ROOT': str(FAMILY), 'BOB_DEFAULT_OWNER': name, 'BOB_PHONE_RELAYS': '',
         'BOB_LANE_ROOT': str(root),
         'BOBCLAW_CORE_HOST': '127.0.0.1', 'BOBCLAW_CORE_PORT': str(core),
         'BOBCLAW_GATEWAY_HOST': '127.0.0.1', 'BOBCLAW_GATEWAY_PORT': str(gateway),
@@ -304,7 +304,7 @@ def add(name: str, password: str) -> None:
     uri = 'otpauth://totp/' + quote(f'Bob:{name}', safe='') + '?' + urlencode({
         'secret': current['TOTP_SECRET'], 'issuer': 'Bob', 'algorithm': 'SHA1', 'digits': 6, 'period': 30})
     print(uri, flush=True)
-    systemctl('enable', '--now', *units(name))
+    systemctl('enable', '--now', *units(name), f'bob-phone@{name}.service')
     print(f'Configured {name}: core={current["BOBCLAW_CORE_PORT"]} gateway={current["BOBCLAW_GATEWAY_PORT"]} bridge={current["BOB_BRIDGE_PORT"]}')
 
 
@@ -322,6 +322,9 @@ def complete_fresh(name, root):
             os.fchown(fd, ids['worker_uid'], ids['service_gid'])
             os.fchmod(fd, 0o2770)
     renew_if_due(name)
+    from channel import provision_phone
+    provision_phone(name, root, ids)
+    systemctl('daemon-reload')
 
 
 def token_due(token: str, secret: str, name: str, now: float) -> bool:
@@ -412,12 +415,28 @@ def main() -> int:
             writer_guard(args.name)
             renewed = renew_if_due(args.name)
             print(f'{args.name}: ' + ('renewed' if renewed else 'not due'))
+            # The app's own bearer is renewed above whatever happens here.
+            from channel import renew as renew_channel
+            for kind in ('telegram','discord','app'):
+                try:
+                    if kind=='telegram': renew_channel(args.name)
+                    else: renew_channel(args.name, kind=kind)
+                except Exception as exc:
+                    print(f'{args.name}: the {kind} phone channel bearer was not renewed ({type(exc).__name__})', file=sys.stderr)
         else:
             from common import writer_guard
             writer_guard(args.name)
             root = FAMILY / args.name / 'bob-memory'
             if not (root / 'lane.env').is_file():
                 raise ValueError('unknown lane')
+            from channel import read_control, clear as clear_channel
+            for kind in ('telegram','discord','app'):
+                control = read_control(args.name) if kind=='telegram' else read_control(args.name, kind)
+                if control is not None:
+                    # Revoke each phone link before the lane's services go.
+                    from worker import load_identity
+                    if kind=='telegram': clear_channel(args.name, load_identity(args.name))
+                    else: clear_channel(args.name, load_identity(args.name), kind=kind)
             systemctl('disable', '--now', *reversed(units(args.name)))
             from common import execution_mode
             if execution_mode() == 'worker':

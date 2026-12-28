@@ -112,13 +112,14 @@ async def test_execute_kimi_platform_success_accumulates_across_calls():
 # ─── PRIOR-2: daily-cap abort via the REAL check_cap cap-math ────────────────────
 
 @pytest.mark.asyncio
-async def test_execute_kimi_platform_blocks_via_real_check_cap():
+async def test_execute_kimi_platform_blocks_via_real_check_cap(monkeypatch):
     """With today's in-memory spend pushed above the configured limit, the REAL
     check_cap returns block and execute_node ABORTS the backend, returning the
     cap-string WITHOUT ever calling KimiPlatformClient.chat. Drives the real
     cap-math → block → abort → cap-string chain (no check_cap mock)."""
     from core.nodes.execute import execute_node
 
+    monkeypatch.setattr(config,'KIMI_PLATFORM_DAILY_USD_LIMIT',20.0)
     limit = config.KIMI_PLATFORM_DAILY_USD_LIMIT
     over = limit + 5.00
     cost._DAILY_USD[cost._today()] = over  # real check_cap will report "block"

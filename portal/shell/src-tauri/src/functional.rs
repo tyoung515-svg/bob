@@ -31,7 +31,7 @@ impl Default for AppState {
                     })
                     .join("bob-functional-v2")
             });
-        if app_developer_mode() {
+        if crate::portal::developer_mode() {
             return Self {
                 session: Mutex::new(Err(
                     "Developer fixture mode: functional store not opened".into()

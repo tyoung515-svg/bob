@@ -76,6 +76,15 @@ def test_corrupt_lane_database_is_still_a_coded_fault(tmp_path, memory):
     assert caught.value.status == 503
 
 
+def test_single_page_folders_do_not_consume_cursor_slots():
+    store = Snapshots()
+    first = store.page("pc", [1, 2], limit=1)
+    for device in ("phone", "pc"):
+        for i in range(20):
+            assert store.page(device, [i])["next_cursor"] is None
+    assert store.page("pc", cursor=first["next_cursor"])["items"] == [2]
+
+
 def test_snapshot_expiry():
     now = [1]
     store = Snapshots(ttl=3, clock=lambda: now[0])

@@ -305,6 +305,8 @@ def _route_after_dispatch(state: dict) -> Union[list[Send], str]:
         if state.get("selected_face_id") and not state.get("agent_service_single_turn"):
             for arg in args:
                 arg["interactive_face"] = True
+                arg["user_id"] = state.get("user_id")
+                arg["owner_zone"] = state.get("owner_zone")
         # ── Research lane (hermes wiring): on a RESEARCH turn (research_tier set by
         # research_plan; never set on plain chat fan-outs) with RESEARCH_LKS_INSTANCES
         # configured, each Send becomes a research_subagent worker over the LKS-first

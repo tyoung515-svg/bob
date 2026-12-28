@@ -81,7 +81,7 @@ SERVICE_ARTIFACT_GLOBS: tuple[str, ...] = ("*.db", "audit_report*", "*_REPORT.md
 # into docs/archive/ and strategy docs into docs/strategy/, leaving the committed KEEP set at
 # root: CLAUDE.md + AGENTS.md (tracked retirement stub) + bobclaw-unified-architecture-spec.md
 # + REPO_HYGIENE.md + SERVED_AGENT_STRATEGY.md + 9x FABLE_AUDIT_* (audited/frozen, must stay
-# at root) = exactly 14 tracked root *.md, identical on Travis's tree AND a fresh clone. The
+# at root) = exactly 14 tracked root *.md, identical in a working tree AND a fresh clone. The
 # 9 frozen FABLE_AUDIT docs set a HARD FLOOR of 14, so this ceiling EXACTLY matches the
 # committed KEEP set (14) — not the ~12 the H2 hand-off estimated before counting the FABLE
 # set. Lowered from 30 by H3 in the same commit as the archive move.

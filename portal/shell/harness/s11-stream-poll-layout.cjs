@@ -37,9 +37,10 @@ let checks=0;
   assert.ok(error.detail.includes('app/calc.py') && !error.detail.includes('[object Object]')); checks++;
   const css=fs.readFileSync(path.join(__dirname,'../src/portal/portal.css'),'utf8');
   const app=fs.readFileSync(path.join(__dirname,'../src/portal/PortalApp.tsx'),'utf8');
-  assert.match(css,/\.owner-session \{ display: flex;/);
-  assert.ok(!/\.owner-session[^}]*position:\s*fixed/.test(css));
-  assert.match(app,/<div className="portal-stage">\s*<OwnerSessionIndicator/);checks++;
+  assert.match(css,/\.portal-stage-bar \{[^}]*justify-content: flex-end;/);
+  assert.doesNotMatch(css,/\.work-lights\s*\{[^}]*position:\s*fixed/);
+  assert.doesNotMatch(css,/\.owner-session/);
+  assert.match(app,/<div className="portal-stage">\s*<header className="portal-stage-bar">\s*<WorkLights/);checks++;
 
   // Counter uses the real store and simulated server records. 40 pending + 80
   // historical cards, duplicated surfaces, 60 seconds and session switching.
@@ -84,9 +85,9 @@ let checks=0;
     React.createElement(BuilderModeBar,{client:uiClient,catalog:null,conversationId:'c',scope:'s11'}),
     React.createElement(BuilderApprovalCard,{client:uiClient,catalog:null,conversationId:'c',approvalId:'ui',scope:'s11'})));await flush();});
   assert.ok(!document.querySelector('select').disabled);
-  const allow=()=>[...document.querySelectorAll('button')].find(b=>b.textContent==='Allow once');
+  const allow=()=>[...document.querySelectorAll('button')].find(b=>b.textContent==='Approve');
   assert.ok(!allow().disabled);uiFail=true;
-  await act(async()=>{[...document.querySelectorAll('button')].find(b=>b.textContent==='Read server state').click();await new Promise(resolve=>setTimeout(resolve,600));});
+  await act(async()=>{[...document.querySelectorAll('button')].find(b=>b.textContent==='Refresh').click();await new Promise(resolve=>setTimeout(resolve,600));});
   assert.ok(!allow().disabled && !document.querySelector('select').disabled);
   assert.ok(document.body.textContent.includes("wasn't applied"));checks++;
   console.log(`S11 stream/poll/layout: ${checks} checks passed (split fences, 166-line result, typed errors, 120 cards, dedup, 429, retention, terminal/hidden/switching, controls)`);

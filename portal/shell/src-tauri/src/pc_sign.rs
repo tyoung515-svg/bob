@@ -162,18 +162,10 @@ pub fn enroll(signer: &Signer) -> Result<(), String> {
 }
 
 #[cfg(all(test, windows))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    #[test]
-    fn native_cng_receipts_verify_and_tampering_fails() {
+    pub(crate) fn verifies(signer: &Signer, payload: &Value, signature: &str) -> bool {
         use windows_sys::Win32::Security::Cryptography::*;
-        let signer = Signer::new().unwrap();
-        let tick = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let payload = serde_json::json!({"kind":"pc.claim","host_id":digest(&signer.public_blob),"iat":tick,"exp":tick+60,"nonce":"a".repeat(32),"task_id":"b".repeat(32),"request_id":"c".repeat(32),"args_sha256":"d".repeat(64)});
-        let signature = signer.sign(&payload).unwrap();
         let bytes = (0..signature.len())
             .step_by(2)
             .map(|i| u8::from_str_radix(&signature[i..i + 2], 16).unwrap())
@@ -182,35 +174,32 @@ mod tests {
         let info = BCRYPT_PKCS1_PADDING_INFO {
             pszAlgId: BCRYPT_SHA256_ALGORITHM,
         };
-        assert!(
-            unsafe {
-                BCryptVerifySignature(
-                    signer.key as _,
-                    &info as *const _ as _,
-                    hash.as_ptr(),
-                    32,
-                    bytes.as_ptr(),
-                    bytes.len() as u32,
-                    BCRYPT_PAD_PKCS1,
-                )
-            } >= 0
-        );
+        let status = unsafe {
+            BCryptVerifySignature(
+                signer.key as _,
+                &info as *const _ as _,
+                hash.as_ptr(),
+                32,
+                bytes.as_ptr(),
+                bytes.len() as u32,
+                BCRYPT_PAD_PKCS1,
+            )
+        };
+        status >= 0
+    }
+    #[test]
+    fn native_cng_receipts_verify_and_tampering_fails() {
+        let signer = Signer::new().unwrap();
+        let tick = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let payload = serde_json::json!({"kind":"pc.claim","host_id":digest(&signer.public_blob),"iat":tick,"exp":tick+60,"nonce":"a".repeat(32),"task_id":"b".repeat(32),"request_id":"c".repeat(32),"args_sha256":"d".repeat(64)});
+        let signature = signer.sign(&payload).unwrap();
+        assert!(verifies(&signer, &payload, &signature));
         let mut tampered = payload.clone();
         tampered["task_id"] = serde_json::json!("e".repeat(32));
-        let bad = Sha256::digest(serde_json::to_vec(&tampered).unwrap());
-        assert!(
-            unsafe {
-                BCryptVerifySignature(
-                    signer.key as _,
-                    &info as *const _ as _,
-                    bad.as_ptr(),
-                    32,
-                    bytes.as_ptr(),
-                    bytes.len() as u32,
-                    BCRYPT_PAD_PKCS1,
-                )
-            } < 0
-        );
+        assert!(!verifies(&signer, &tampered, &signature));
         if let Ok(path) = std::env::var("BOB_PC_SIGNATURE_FIXTURE") {
             std::fs::write(path,serde_json::to_vec_pretty(&serde_json::json!({"public_blob":hex(&signer.public_blob),"payload":payload,"signature":signature})).unwrap()).unwrap();
         }

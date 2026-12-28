@@ -557,8 +557,6 @@ async def _configured_route(state: dict) -> dict:
                 require_council(spec)
                 return {"backend": profile["synth_backend"], "council_spec": spec,
                         "escalation_backend": None, "tools_allowed": []}
-        if lane.default_error():
-            raise LaneConfigurationError(lane.default_error())
         registry = get_default_registry()
         from core.chat_policy import explicit_work_turn
         hierarchical = bool(state.get("hierarchical") or (profile or {}).get("hierarchical"))
@@ -574,25 +572,35 @@ async def _configured_route(state: dict) -> dict:
             elif _PLAN_INTENT.search(state.get("task", "")):
                 face_id = "reviewer" if _CODE_SHAPED.search(state.get("task", "")) else "researcher"
         face = registry.get_face(face_id)
-        chosen = normalize_backend(state.get("backend_override") or await teams.resolve(
-            face.role, face=face, team=state.get("team")))
-        model = state.get("model_override")
-        # Older callers use model_override as a backend selector.
-        from core.config import KNOWN_BACKENDS
-        if not state.get("backend_override") and model in KNOWN_BACKENDS:
-            chosen, model = model, None
-        require_backend(chosen, model)
-        escalation = teams.escalation_for(face.role, face=face, team=state.get("team")) or None
-        if escalation:
-            require_backend(escalation)
+        from core.agent_models import selection, require_selection
+        backend_pin, model_pin = state.get('backend_override'), state.get('model_override')
+        # Preserve older model-only backend selectors before resolving preferences.
+        if not backend_pin and model_pin in KNOWN_BACKENDS:
+            backend_pin, model_pin = normalize_backend(model_pin), None
+        team = state.get("team")
+        if (not (ordinary_chat and state.get('phone_chat'))
+                and not backend_pin and not model_pin and teams.maps_role(face.role, team)):
+            # A named team map is the conversation's own routing choice for this role.
+            # It keeps its backend and its escalation chain, ahead of the agent's assignment.
+            chosen, model = normalize_backend(await teams.resolve(face.role, face=face, team=team)), None
+            require_backend(chosen)
+            escalation = teams.escalation_for(face.role, face=face, team=team) or None
+            if escalation:
+                require_backend(escalation)
+        else:
+            value, source = selection(face_id, backend=backend_pin, model=model_pin)
+            chosen, model = value['backend'], value['model']
+            require_selection(face_id, {'backend': chosen, 'model': model}, refresh=source == 'agent')
+            escalation = None
         if chosen == "local":
             best = _router.get_best_backend()
             if not best:
-                raise LaneConfigurationError("needs provider local: no permitted chat models")
+                raise LaneConfigurationError("needs provider local: no permitted chat models", failure_code="model_offline")
             chosen = best.name
         return {"backend": chosen, "face_id": face_id, "escalation_backend": escalation,
                 "cc_posture": dict(face.cc_posture), "codex_posture": dict(face.codex_posture),
                 "tools_allowed": [], "council_spec": None, "model_override": model,
                 "chat_single_pass": ordinary_chat, "hierarchical": hierarchical}
     except (LaneConfigurationError, KeyError, ValueError) as exc:
-        return {"error": str(exc), "backend": None, "escalation_backend": None}
+        return {"error": str(exc), "backend": None, "escalation_backend": None,
+                "error_type": getattr(exc, "failure_code", None) or "internal_error"}

@@ -84,11 +84,11 @@ async function submit(password=NEW,confirmation=password){
     reset({mode});await mount(form());await submit();assert.match(text(),/Password not changed/);assert.equal(mutations().length,1);assert.ok(!button('Change password').disabled);await unmount();
   }
   for(const mode of ['invalid_password','owner_session_expired','owner_session_invalid','authentication_throttled']){
-    reset({mode});await mount(form());await submit();assert.match(text(),new RegExp('Password not changed: '+mode));assert.equal(mutations().length,1);assert.equal(hits.filter(h=>h.cmd==='portal_owner_confirm_v2').length,0);if(mode==='authentication_throttled')assert.ok(button('Change password').disabled);await unmount();
+    reset({mode});await mount(form());await submit();assert.match(text(),new RegExp('Password not changed. '+(mode==='invalid_password'?'Choose a different password':mode==='authentication_throttled'?'Too many attempts':'Please sign in again')));assert.equal(mutations().length,1);assert.equal(hits.filter(h=>h.cmd==='portal_owner_confirm_v2').length,0);if(mode==='authentication_throttled')assert.ok(button('Change password').disabled);await unmount();
   }
   // No local policy: a short/same password reaches the server and its safe rule
   // refusal is shown, rather than duplicating server validation.
-  reset({mode:'invalid_password',newPassword:'short'});await mount(form());await submit('short');assert.match(text(),/invalid_password/);await unmount();
+  reset({mode:'invalid_password',newPassword:'short'});await mount(form());await submit('short');assert.match(text(),/Choose a different password/);await unmount();
   reset();await mount(form());await submit(NEW,'mismatch');assert.equal(mutations().length,0);assert.match(text(),/matching new passwords/);await unmount();
   for(const mode of ['lost','timeout','malformed']){
     reset({mode});await mount(form());await submit();assert.match(text(),/Password changed and gateway restarted/);assert.equal(mutations().length,1);assert.equal(hits.filter(h=>h.cmd==='portal_settings_status_v1').length,1);await unmount();
@@ -108,7 +108,7 @@ async function submit(password=NEW,confirmation=password){
     else if(missing==='old')cat.capabilities.operations['auth.change_password'].contract_versions=[1];
     else Object.assign(cat.capabilities.operations['auth.change_password'],{available:false,reason:'fixture_generation_required'});
     await mount(form(cat));assert.ok(button('Change password').disabled);
-    assert.match(text(),missing==='blocked'?/fixture_generation_required/:/Update Bob/);
+    assert.match(text(),missing==='blocked'?/This option is unavailable/:/Update Bob/);
     for(const op of ops.filter(op=>op!=='auth.change_password'))assert.equal(operationReason(cat,op,op==='settings.status'?1:2),'');
     assert.equal(mutations().length,0);await unmount();
   }
@@ -131,8 +131,8 @@ async function submit(password=NEW,confirmation=password){
     await mount(settings(cat));await click('Account & sign-in');
     assert.equal(field('Current password'),null,missing+' capability hides the in-app form');
     assert.equal(document.querySelector('.pw-form'),null);
-    const guide=document.querySelector('.set-advanced');
-    assert.ok(guide?.open,missing+' capability shows the expanded terminal guide');
+    const guide=document.querySelector('.set-steps')?.closest('details');
+    assert.ok(guide && !guide.parentElement.closest('details').open,missing+' capability keeps the guide under For experts');
     const reason=document.querySelector('[aria-label="Change Bob password in a terminal"] [role="status"]');
     assert.equal(reason?.textContent,operationReason(cat,'auth.change_password'),'shows the server reason or missing-capability explanation');
     assert.equal(guide.querySelectorAll('.set-steps > li').length,3,'all original terminal steps');

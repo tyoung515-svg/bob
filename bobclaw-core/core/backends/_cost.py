@@ -79,7 +79,7 @@ def check_cap() -> tuple[bool, float, str]:
     limit = config.KIMI_PLATFORM_DAILY_USD_LIMIT
     warn = config.KIMI_PLATFORM_DAILY_USD_WARN
 
-    if total >= limit:
+    if limit is not None and total >= limit:
         return False, total, "block"
     if total >= warn:
         return True, total, "warn"
@@ -96,7 +96,8 @@ def remaining_budget(backend: str) -> float:
         _prune()
         today = _today()
         total = _DAILY_USD.get(today, 0.0)
-        return max(0.0, config.KIMI_PLATFORM_DAILY_USD_LIMIT - total)
+        limit = config.KIMI_PLATFORM_DAILY_USD_LIMIT
+        return float("inf") if limit is None else max(0.0, limit - total)
     return float("inf")
 
 

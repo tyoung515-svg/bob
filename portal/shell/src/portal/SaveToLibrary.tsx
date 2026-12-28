@@ -5,7 +5,7 @@ import type { LibraryStore } from './library';
 import { BuilderPreview } from './BuilderPreview';
 import { useBuilderRead } from './builder-read-store';
 import { builderApprovalIds, builderOutcome } from './BuilderApprovalCard';
-import { builderTime, toPortalError } from './portal-protocol';
+import { portalMessage } from './portal-protocol';
 
 /** A user click is required. Agent text can propose this action but cannot save. */
 export function SaveToLibrary({ client, store, projectId }: { client: PortalClient; store: LibraryStore; projectId: string }) {
@@ -22,6 +22,11 @@ export function SaveToLibrary({ client, store, projectId }: { client: PortalClie
     try {
       const result = await client.builderProjectResult(projectId);
       if (result.project_id !== projectId || !/\.html$/i.test(result.path)) throw new Error('This project has no successful HTML result yet.');
+      if(store.saveResult) {
+        await store.saveResult(projectId);
+        setNote('Saved to Library.');
+        return;
+      }
       const apps = await store.apps();
       const project = (await client.projects()).items.find(p => p.id === projectId);
       const prior = apps.find(a => a.project_id === projectId);
@@ -30,27 +35,37 @@ export function SaveToLibrary({ client, store, projectId }: { client: PortalClie
       await store.saveApps(prior ? apps.map(a => a.id === prior.id ? app : a) : [app, ...apps]);
       setSaved(true); window.dispatchEvent(new Event('bob-library-changed'));
       setNote('Saved to Library. Open result shows the static in-app preview. Use Open on this PC to run the page’s inline scripts in a confined browser sandbox. No files were copied.');
-    } catch (e) { setNote(`Not saved: ${toPortalError(e).detail}`); }
+    } catch (e) { setNote(`Not saved: ${portalMessage(e)}`); }
     finally { setBusy(false); }
   }
-  return <span><button disabled={busy || saved} onClick={() => void save()}>{saved ? 'Saved to Library' : 'Save to Library'}</button>{note && <p role="status">{note}</p>}</span>;
+  return <span><button disabled={busy || saved || store.canSaveResult?.()===false} onClick={() => void save()}>{saved ? 'Saved to Library' : 'Save to Library'}</button>{note && <p role="status">{note}</p>}</span>;
 }
 
-export function BuilderFinishStrip({ client, store, projectId, conversationId, content, scope, refreshKey }: {
-  client: PortalClient; store: LibraryStore; projectId: string; conversationId: string; content: string; scope: string; refreshKey?: string;
+export function BuilderFinishStrip({ client, store, projectId, conversationId, content, scope, refreshKey, stopped }: {
+  client: PortalClient; store: LibraryStore; projectId: string; conversationId: string; content: string; stopped?: boolean; scope: string; refreshKey?: string;
 }) {
   const read = useBuilderRead(client, conversationId, scope, refreshKey);
   const ids = builderApprovalIds(content, conversationId);
-  const outcomes = ids.map(id => { const row = read.records.get(id); return row ? builderOutcome(row, row.state === 'pending' && builderTime(row.expires_at) <= Date.now()) : null; });
-  const last = outcomes[outcomes.length - 1];
-  const pending = outcomes.some(outcome => outcome === 'Waiting for you');
-  const failed = last?.includes('ask it to continue');
-  const done = !pending && (!outcomes.length || last === 'Done');
-  const earlierFailures = outcomes.slice(0, -1).filter(outcome => outcome?.includes('ask it to continue')).length;
-  const label = pending ? 'The Builder is waiting for you' : done ? 'Job done'
-    : failed ? 'A check or action did not pass' : 'Some steps are not confirmed — nothing will be replayed';
-  return <section className="builder-finish" aria-label="Builder task result"><strong role="status">{label}</strong>
-    {done && earlierFailures > 0 && <p className="hint">{earlierFailures} earlier {earlierFailures === 1 ? 'check' : 'checks'} did not pass; the Builder carried on. See the steps above.</p>}
+  const rows = ids.map(id=>read.records.get(id));
+  const changed = rows.some(row=>row && builderOutcome(row)==='Done' &&
+    (row.kind==='write' || row.kind==='edit' || row.summary==='checkpoint_restore'));
+  if (read.running) return null;
+  if (stopped || rows.some(row=>row?.state==='stopped' || row?.execution_state==='stopped')) {
+    // The stop receipt stays with its card, even on a previous reply.
+    if (rows.some(row=>row?.state==='stopped' || row?.execution_state==='stopped')) return null;
+    if (rows.some(row=>!row || row.state==='pending' || row.execution_state==='unknown' || row.execution_state==='running' || row.execution_state==='failed' || row.result?.status==='unknown'))
+      return <p role="status">Stopped. Check the steps to see what changed.</p>;
+    const finished = rows.filter(row=>row && builderOutcome(row)==='Done' && ['write','edit','command'].includes(row.kind));
+    if (!finished.length) return <p role="status">Stopped. Nothing more was changed.</p>;
+    return <p role="status">Stopped after {finished.length===1?'one step was':finished.length+' steps were'} already done.</p>;
+  }
+  if (!changed || rows.some(row=>!row || builderOutcome(row)!=='Done')) return null;
+  if (read.mode?.project_id!==projectId || !/\.html$/i.test(read.mode.result_path ?? '')) {
+    // Single receipts already show the filename. Grouped receipts are folded.
+    const names = [...new Set(rows.filter(row=>row?.summary!=='checkpoint_restore').map(row=>row?.detail.path).filter(Boolean))];
+    return rows.length>1 && names.length ? <p role="status">{names.join(', ')}</p> : null;
+  }
+  return <section className="builder-finish" aria-label="Builder task result"><strong role="status">Job done</strong>
     <LibraryResult client={client} projectId={projectId} />
     <SaveToLibrary client={client} store={store} projectId={projectId} />
   </section>;
@@ -61,7 +76,7 @@ export function LibraryResult({ client, projectId }: { client: PortalClient; pro
   async function open() {
     setError('');setResult(null);
     try { const result = await client.builderProjectResult(projectId); if (result.project_id !== projectId || !/\.html$/i.test(result.path)) throw new Error('Invalid project result');setResult(result); }
-    catch (e) { setError(String(e)); }
+    catch (e) { setError(portalMessage(e)); }
   }
   return <><button className="primary play" onClick={() => void open()}>Open result</button>
     {result && <BuilderPreview key={`${projectId}:${result.conversation_id}:${result.path}`} client={client} conversationId={result.conversation_id} initialPath={result.path} autoLoad readOnlyPath />}

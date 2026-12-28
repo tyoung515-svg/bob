@@ -1,6 +1,53 @@
-# Live limits and stopping
-Values below are read from the same face/configuration/policy sources the runtime uses. A face override takes precedence over the configured tool-loop limit. At that limit an interactive chat turn with a bound question channel asks the owner whether to Keep going or Stop here. Only a committed answer to this platform question grants another block of the same size. At most three extensions are allowed, so the Assistant starts with 50 rounds and can reach 200 total; Builder starts with 100 and can reach 400. Other agents keep their own block sizes and can reach four times that limit. After the three extensions, Stop here, a question timeout or cancellation, the runtime stops without an extra model call, keeps visible progress and says it has not finished. Reply "continue" to carry on in a new reply. Workflow stage turns, outside-agent MCP calls and turns without a bound question writer keep their existing stop. Budget and rate limits still apply. The completion frame and final stored message metadata record step_extensions (0 through 3); platform step questions carry origin: step_limit in their frame and stored question/answer metadata. The turn is marked stopped_reason: tool_round_limit; raw tool results are not included in the stop notice. Backend context enforcement may trim context before transport.
-The portal also has an active-work stream cap, separate from model/tool rounds. Human-question and Builder approval waits pause that work clock but have their own bounds. stream_deadline is a stopped turn, not proof of a broken runtime. Broker defaults below are shipped source defaults; the core cannot observe a particular client broker CLI override.
-On a desktop lane, the backend's fanout width of 20 caps workers per wave in the older graph dispatch path; ordinary desktop chat and workflow stages do not use that path, so it gives the desktop owner no usable concurrency allowance. The workflow catalog's effective_worker_slots of 1 describes the installed worker capacity for workspace jobs, not all model calls. Its workflow_parallelism of 2 limits concurrent items in a workflow's foreach stage; two model turns can overlap while workspace jobs still share one worker slot. The separate run_controller_limit of 2 bounds active workflow controllers in the lane.
-An expired never-approved PC request means nothing ran; check Needs you before retrying. pc_turn_window_ended means the authenticated PC turn window ended; a new user message can continue work. Neither is proof a runtime is stuck; Windows Repair is for an app-reported stuck runtime. Approval expiry ends the turn cleanly. Unknown outcomes require reconciliation, never a fresh mutation replay.
-Builder commands are bounded and output may truncate; report exits, timeouts, denial and cleanup failures. Text/team/job limits depend on the specific saved run and admission receipts. Discover budgets/blocked seats in work_catalog or external list_agent_services rather than inferring them from an old team name. Paused, failed, cancelled and unknown states are not success. Read the current run's budget and wall deadline.
+# Limits and what runs at once
+
+The numbers at the end of this topic are read from Bob's limits list when you
+read this, so they are the values in force now. The full list, with where each
+value comes from and what enforces it, is in the workflow catalog (view
+"limits"). A value this part of Bob cannot read is left out, not guessed. A
+limit with no ceiling says nothing about what a model provider allows.
+
+The worker runs one command at a time today. A workflow's units are worked by
+one builder at a time until parallel builders ship. More controllers or more
+model turns at once do not add worker slots.
+
+Each workflow child reserves a question slot before starting. When those slots
+are full, new children queue until an existing question is resolved. Children
+share the run's finite budget; their allocations do not add spending allowance.
+
+Every run has its own finite budget and expiry, shown on its Start card. A cap
+the owner set stays in force. A new default applies to work admitted from then
+on; a run that has started keeps the values it started with. These values can
+be read here but not yet changed from the app or by an agent. A longer wait in
+the app does not give a run more authority.
+
+The limits catalog shows the gateway's owner session lifetime under
+`owner.session_seconds`. The installed `BOB_OWNER_SESSION_SECONDS` setting
+applies to newly issued sessions. Lock and Log out end a session immediately.
+
+Approvals, questions and PC requests wait live for `approval.live_wait`, so a
+quick answer feels instant. If nobody answers in that time the request parks:
+your turn ends with a short "Waiting for you" line, it stops holding a worker
+slot, and the request waits in Needs you (and on the phone, when one is
+linked) for `approval.park_seconds`. When the owner answers later, Bob wakes
+this conversation with the answer or the result, and you continue from there.
+Do not ask the same thing again while it is parked. A parked item that is not
+answered in time is denied with a notice; "never" keeps it waiting. Where
+parking is unavailable, the old live wait `approval.unparked_wait` applies.
+`builder.approval_wait` and `question.wait` are old names for the live wait.
+
+During a reply, Bob counts the tool results still visible to the model.
+When a large result would exceed the turn budget, Bob shows the beginning
+and end with a handle for the rest when available. Local models get a
+shorter preview. Small results still appear in full.
+
+When Bob replaces old results with short notes, the space they free is
+available again. Claude and Codex keep earlier results. After results fill
+half the model window, Bob shortens new previews. File reads keep their
+own page size until results fill three quarters of the window.
+Use `result_read` with a saved handle in the same conversation to page
+or search. Command receipts show readable output lines. For a single long
+line, offset and limit count characters. Follow the next offset on each page. Handles last
+up to `chat.result_handles.keep_seconds`.
+
+The next reply gets a short list of calls from recent replies
+(`chat.history.ledger_turns`). The newest call and failed calls take priority.

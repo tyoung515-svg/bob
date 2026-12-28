@@ -1,13 +1,14 @@
 # Runtime third-party inventory
 
-Source of facts: `Containerfile`, `cli-pins.json`, the two requirements files installed by the Containerfile, and package metadata read from an image built from this tree. This is an inventory of the build instructions, not a resolved image SBOM. Direct downloads, bundled components and direct install requirements each have a row. Resolved indirect dependencies are not enumerated here; an image built for 0.99.1 held about 100 Python distributions, 130 npm packages and 650 OS packages.
+Source of facts: `Containerfile`, `cli-pins.json`, the four requirements files installed by the Containerfile, and package metadata read from an image built from this tree. This is an inventory of the build instructions, not a resolved image SBOM. Direct downloads, bundled components and direct install requirements each have a row. Resolved indirect dependencies are not enumerated here; an image built for 0.99.1 held about 100 Python distributions, 130 npm packages and 650 OS packages.
 
 Where each licence cell comes from:
 
 - **Python and npm packages:** what the installed package declares in its own metadata, read from a built image. Each package's licence file is installed with it inside the image.
 - **uv, Qdrant, llama.cpp and Codex CLI**, which the build downloads as binaries: the licence file published with the pinned version. Copies are in `licenses/` beside this file and are installed with it under `/opt/bob/deploy/runtime/licenses/`.
 - **Claude Code:** the statement in `cli-pins.json`.
-- **Everything else** says **Not declared in build inputs** rather than infer a licence from a project name. Inside the image, each OS package has its own `/usr/share/doc/<package>/copyright`, and the managed Python runtime has its `LICENSE.txt`. The Chromium headless shell is downloaded by Playwright without a licence file; see the Chromium project for its terms.
+- **Chromium headless shell:** Playwright downloads it without a licence file. `licenses/chromium-LICENSE.txt` is the `LICENSE` file of the Chromium source at tag 141.0.7390.16, the version Playwright revision 1191 installs. That file covers Chromium's own code only. The binary also contains third-party components under their own licences. Chromium lists them on its credits page, which the headless shell does not carry and which is not copied here.
+- **Everything else** says **Not declared in build inputs** rather than infer a licence from a project name. Inside the image, each OS package has its own `/usr/share/doc/<package>/copyright`, and the managed Python runtime has its `LICENSE.txt`.
 
 This is not a complete licence inventory. That needs the resolved image, which differs from build to build because most versions are ranges.
 
@@ -15,6 +16,10 @@ This is not a complete licence inventory. That needs the resolved image, which d
 
 | Name | Version selected by build | Origin | Licence / terms | Verification specified by build |
 | --- | --- | --- | --- | --- |
+| python-telegram-bot | 22.8 | Python package index, Telegram channel runtime | LGPL-3.0-only; bundled `licenses/python-telegram-bot-LGPL-3.0.txt` and incorporated GPL text `licenses/python-telegram-bot-GPL-3.0.txt` | Exact direct version in `bobclaw-telegram/requirements-runtime.txt`; licence texts copied from installed 22.8 distribution |
+| discord.py | 2.7.1 | Python package index, Discord phone runtime | MIT | Exact direct version in `bobclaw-telegram/requirements-runtime.txt` |
+| iroh | 2.0.0 | Python package index, phone-link runtime (includes the compiled iroh library) | MIT OR Apache-2.0 (the package metadata names no licence; both licence files are installed with it) | Exact direct version in `bobclaw-phone/requirements-runtime.txt` |
+| audioop-lts | 0.2.2 | Python package index, Discord runtime dependency | PSF-2.0 | Exact direct version in `bobclaw-telegram/requirements-runtime.txt` |
 | Ubuntu base image | 24.04 (tag; no digest) | ubuntu:24.04 container registry image | Not declared in build inputs | Registry pull; no content digest pinned |
 | uv | 0.13.6 | github.com/astral-sh/uv releases | MIT OR Apache-2.0 (`licenses/uv-LICENSE-MIT.txt`, `licenses/uv-LICENSE-APACHE.txt`) | fetch-checked SHA256 |
 | Qdrant | 1.18.0 | github.com/qdrant/qdrant releases | Apache-2.0 (`licenses/qdrant-LICENSE.txt`) | fetch-checked SHA256 |
@@ -28,7 +33,7 @@ This is not a complete licence inventory. That needs the resolved image, which d
 | @playwright/mcp | 0.0.40 | npm (registry not specified) | Apache-2.0 | Exact direct version; no committed lockfile or explicit digest in build |
 | playwright | 1.56.0-alpha-1758750661000 | npm (registry not specified) | Apache-2.0 | Exact direct version; no committed lockfile or explicit digest in build |
 | playwright-core | 1.56.0-alpha-1758750661000 | npm (registry not specified) | Apache-2.0 | Exact direct version; no committed lockfile or explicit digest in build |
-| Chromium headless shell | Playwright revision 1191 | playwright install --with-deps --only-shell chromium (download URL not specified) | Not declared in build inputs | Expected executable path test; no SHA256 pinned here |
+| Chromium headless shell | Playwright revision 1191 (Chromium 141.0.7390.16) | playwright install --with-deps --only-shell chromium (download URL not specified) | BSD-3-Clause for Chromium's own code (`licenses/chromium-LICENSE.txt`); bundled third-party components not listed here | Expected executable path test; no SHA256 pinned here |
 | ca-certificates | Unpinned Ubuntu 24.04 package | apt repositories configured by Ubuntu base image | Not declared in build inputs | apt-get; no package version or content hash specified by build |
 | curl | Unpinned Ubuntu 24.04 package | apt repositories configured by Ubuntu base image | Not declared in build inputs | apt-get; no package version or content hash specified by build |
 | systemd | Unpinned Ubuntu 24.04 package | apt repositories configured by Ubuntu base image | Not declared in build inputs | apt-get; no package version or content hash specified by build |
@@ -61,10 +66,14 @@ This is not a complete licence inventory. That needs the resolved image, which d
 | langchain-openai | >=0.2 | uv pip install from core/gateway requirements (index not specified) | MIT License | Resolver/install; no lockfile or --require-hashes in build |
 | httpx | >=0.28,<1 | uv pip install from core/gateway requirements (index not specified) | BSD License | Resolver/install; no lockfile or --require-hashes in build |
 | langchain-mcp-adapters | >=0.3 | uv pip install from core/gateway requirements (index not specified) | MIT | Resolver/install; no lockfile or --require-hashes in build |
-| mcp | >=1.0 | uv pip install from core/gateway requirements (index not specified) | MIT License | Resolver/install; no lockfile or --require-hashes in build |
+| mcp | >=1.30.0 | uv pip install from core/gateway requirements (index not specified) | MIT License | Resolver/install; no lockfile or --require-hashes in build |
 | PyJWT | >=2.0; >=2.8 | uv pip install from core/gateway requirements (index not specified) | MIT | Resolver/install; no lockfile or --require-hashes in build |
 | pydantic | >=2.0 | uv pip install from core/gateway requirements (index not specified) | MIT | Resolver/install; no lockfile or --require-hashes in build |
 | pyyaml | >=6.0 | uv pip install from core/gateway requirements (index not specified) | MIT License | Resolver/install; no lockfile or --require-hashes in build |
+| sympy | >=1.13,<2 | uv pip install from core/gateway requirements (index not specified) | BSD (declared in 1.14.0 metadata; mpmath dependency BSD) | Resolver/install; no lockfile or --require-hashes in build |
+| pint | >=0.24,<1 | uv pip install from core/gateway requirements (index not specified) | BSD-3-Clause (declared in 0.26.2 metadata; flexcache BSD, flexparser BSD-3-Clause) | Resolver/install; no lockfile or --require-hashes in build |
+| python-dateutil | >=2.8 | uv pip install from core/gateway requirements (index not specified) | BSD-3-Clause (declared in installed metadata) | Resolver/install; no lockfile or --require-hashes in build |
+| tzdata | unpinned | uv pip install from core/gateway requirements (index not specified) | Apache-2.0 | Resolver/install; no lockfile or --require-hashes in build |
 | croniter | >=2,<7 | uv pip install from core/gateway requirements (index not specified) | MIT | Resolver/install; no lockfile or --require-hashes in build |
 | anthropic | >=0.39 | uv pip install from core/gateway requirements (index not specified) | Apache Software License | Resolver/install; no lockfile or --require-hashes in build |
 | redis | >=5.0 | uv pip install from core/gateway requirements (index not specified) | MIT | Resolver/install; no lockfile or --require-hashes in build |

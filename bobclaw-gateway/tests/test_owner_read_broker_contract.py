@@ -17,7 +17,7 @@ pytest.importorskip('fcntl', reason='Both real brokers require POSIX file lockin
 BACKEND = Path(__file__).resolve().parents[2]
 FIXTURES = json.loads((Path(__file__).with_name('owner_read_broker_fixtures.json')).read_text())
 BROKERS = [BACKEND / 'portal-broker/portal-broker.py',
-           Path(os.environ.get('BOB_APP_BROKER', str(BACKEND.parent / 'app/portal/portal-broker.py')))]
+           Path(os.environ.get('BOB_APP_BROKER', str(BACKEND / 'portal/portal-broker.py')))]
 
 
 @pytest.fixture(autouse=True)
@@ -41,6 +41,18 @@ def module(request, tmp_path, monkeypatch):
         yield mod
     finally:
         sys.modules.pop(name, None)
+
+
+# The broker adds these itself: they are chat API routes, outside the gateway's
+# operations registry, so they are there whatever the registry says.
+CHAT_API = {'conversations.preferences.get', 'conversations.preferences.update',
+            'commands.list', 'commands.run', 'chat.queued',
+            *('look.' + op for op in ('get', 'update', 'undo', 'history', 'restore', 'reset', 'save', 'catalog'))}
+
+
+def registry(hello):
+    assert CHAT_API <= set(hello['operations'])
+    return {name: row for name, row in hello['operations'].items() if name not in CHAT_API}
 
 
 @pytest.mark.parametrize('fixture', FIXTURES, ids=lambda f: f['name'])
@@ -71,7 +83,7 @@ def test_discovery_and_typed_expiry(module):
             return {'operations': operations}
         raise module.BrokerError('gateway_http_410', 'snapshot_expired')
     broker = module.Broker(SimpleNamespace(rest=rest), {'sub': 'orchid-7'}, SimpleNamespace())
-    assert broker.op_hello({})['operations'] == operations
+    assert registry(broker.op_hello({})) == operations
     with pytest.raises(module.BrokerError) as raised:
         broker.handle({'id': 1, 'op': 'memory.list', 'args': {'cursor': 'opaque'}})
     assert raised.value.code == 'snapshot_expired'
@@ -81,7 +93,7 @@ def test_older_server_unavailable(module):
     def rest(*args, **kwargs):
         raise module.BrokerError('gateway_http_404', '404: Not Found')
     broker = module.Broker(SimpleNamespace(rest=rest), {'sub': 'orchid-7'}, SimpleNamespace())
-    assert broker.op_hello({})['operations'] == {}
+    assert registry(broker.op_hello({})) == {}
     with pytest.raises(module.BrokerError) as raised:
         broker.handle({'id': 1, 'op': 'files.roots', 'args': {}})
     assert raised.value.code == 'unavailable'

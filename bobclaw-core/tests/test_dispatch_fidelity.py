@@ -69,7 +69,8 @@ async def test_empty_stream_is_explicit_failure(monkeypatch):
         if False:
             yield ''
     monkeypatch.setattr(execute, '_stream_to_backend', empty)
-    with pytest.raises(ValueError, match='empty_response'):
+    from core.backends.provider_failure import ReplyError
+    with pytest.raises(ReplyError, match='model stopped'):
         await execute._stream_and_collect([{'role': 'user', 'content': 'probe'}],
                                           'glm_5_3', 'glm-5.3-flash', None)
 

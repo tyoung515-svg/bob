@@ -1,6 +1,6 @@
 """Identical v2 fixtures for the source broker and its actual shipping snapshot.
 
-The sibling app copy is intentionally NOT edited by this backend brief.
+The desktop app's copy must pass them too.
 """
 import importlib.util
 import os
@@ -22,17 +22,17 @@ def broker(request, tmp_path, monkeypatch):
     monkeypatch.setenv("BOB_PORTAL_STATE_DIR", str(tmp_path))
     path = ROOT / "portal-broker/portal-broker.py"
     if request.param == "app-copy":
-        # The sibling app repository's own broker copy must satisfy the same fixtures.
-        app_source = Path(os.environ.get("BOB_APP_BROKER", str(ROOT.parent / "app/portal/portal-broker.py")))
+        # The desktop app's own broker copy must satisfy the same fixtures.
+        app_source = Path(os.environ.get("BOB_APP_BROKER", str(ROOT / "portal/portal-broker.py")))
         if not app_source.exists():
-            pytest.skip("Sibling app copy absent; source/packaged broker tests still required")
+            pytest.skip("App copy absent; source/packaged broker tests still required")
         if "def op_owner_confirm" not in app_source.read_text(encoding="utf-8"):
-            pytest.skip("Sibling app copy predates the owner-session contract")
+            pytest.skip("App copy predates the owner-session contract")
         if "def op_policy_get" not in app_source.read_text(encoding="utf-8"):
-            pytest.skip("Sibling app copy predates the settings/policy contract")
+            pytest.skip("App copy predates the settings/policy contract")
         if any("def op_" + op not in app_source.read_text(encoding="utf-8")
                for op in ("flags_list", "flags_get", "flags_resolve")):
-            pytest.skip("Sibling app copy predates the flags contract")
+            pytest.skip("App copy predates the flags contract")
         path = app_source
     if request.param == "packaged":
         snapshot = tmp_path / "snapshot"

@@ -3,6 +3,74 @@
 All notable changes to BoB are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/) once it reaches 1.0.
 
+## [0.99.2]
+
+A source release. The ready-made Windows installer on the Releases page is still 0.99.1, and
+there is no ready-made phone app yet. The Windows version of 0.99.2 has not been tested.
+
+**New**
+
+- **Phone and tablet app** (`bob-android/`) for Android 12 or later: Today, Board, Chats, Needs
+  you and Explore, reminders, sharing text to Bob, and saved copies for reading without a
+  connection. It has sample data for looking around without a BoB. Build it from source; see
+  `bob-android/README.md`.
+- **Phone link** (`bobclaw-phone/`). In the packaged runtime every lane gets a small service
+  that lets paired phones in over an encrypted peer-to-peer connection. You do not have to
+  open a port on the router or make an account. Unlike the rest of BoB, the service listens
+  on all network interfaces (UDP); `SECURITY.md` says how to switch it off. You connect a
+  phone by scanning a code and comparing four digits, choose whether it may approve or only
+  chat, and can remove it at any time.
+- **One calendar, task list, project board and Library for all devices.** They are kept on
+  the server and shared by the desktop app, the phone and the agents, with a history and
+  Undo. Work data that an earlier version kept in the desktop app can be moved in.
+- **Reminders** on calendar entries, on connected phones and on the PC while the app is open.
+- **A look you can change**: theme, colours, fonts, sizes, layout, names, your own pages,
+  tiles and buttons, and custom CSS for experts. Change it by hand or ask an agent. Every
+  change can be undone, and decision cards are drawn where custom styles cannot reach.
+- **Replies belong to the server.** They carry on when you close an app, as long as BoB itself
+  keeps running, and show up live on every device. You can write the next message while BoB
+  works, and stop a reply from any device.
+- **Needs you, rewritten.** Each request says in plain words what will happen, with the
+  details one step away. A request that nobody answers is parked: the agent stops waiting
+  and carries on when you have decided.
+- **Waking.** The Assistant can set a timer and come back to a conversation later, and a
+  finished workflow run wakes the conversation that started it.
+- **A model for each agent**, and an **Effort** choice for models that support it. Slash
+  commands such as `/model` and `/effort` work in the desktop app and on the phone.
+- **Telegram and Discord** links in the packaged runtime, each with your own bot. A link can
+  be for reading only or may also take your decisions. Text only, in private messages.
+- **Local page** in the desktop app: finds llama.cpp, Ollama, LM Studio and similar engines
+  and the models on your disks, starts and stops them, measures their speed, and on Windows
+  can offer them to BoB.
+- **Agents can do more**: up to four helpers at once, written skills that they can save and use again,
+  exact tools for sums, units and dates, and long chats that keep working when they
+  outgrow the model's window.
+- **PC access** has search, edits shown as a before-and-after card, and reading of long
+  files in pages. Windows only.
+- **A linked BoB server** (`bob-link`): lets the agents of one lane use chosen tools of
+  another BoB.
+
+**Changed**
+
+- `portal/shell` and `bob-android` replace `bobclaw-app`, which stays in the tree for reference
+  only.
+- The desktop app keeps **Running** and **Local** under **More** in the recommended look.
+- An owner session, which allows approvals and settings, now lasts 12 hours instead of five
+  minutes. `BOB_OWNER_SESSION_SECONDS` sets another time. Lock and Log out end it at once.
+- The default limits for replies and tool use are higher, and each one is listed with
+  its current value.
+- The database has 15 new migrations. See `UPGRADE.md`.
+
+**Known limits**
+
+- Workflows are still a preview: a run may stop before it finishes, and its builders work one
+  at a time.
+- Agent work in the calendar waits for **Run now**. It does not start by itself.
+- The phone app needs the packaged runtime. The plain install from source has no phone link.
+- The phone app cannot send photos, voice or files, has no Memory page, and does not update itself.
+- A reminder ringing on a physical phone has not been confirmed by a person yet.
+- There is no iPhone app.
+
 ## [0.99.1]
 
 The Windows app preview. Curated public cut from the development line.

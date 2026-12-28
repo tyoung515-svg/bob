@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import pwd
 import subprocess
+import sys
 
 
 def c5_builder():
@@ -157,9 +158,47 @@ def claude_turns(only_lane=None):
     return units
 
 
+def phone_links():
+    import lane
+    import worker
+    from channel import provision_phone, unit
+    from common import SYSTEMD, systemctl
+    from runtime_upgrade import Upgrade, canonical, write
+
+    active = [(name, env.parent) for name, env in lane.lanes() if not (env.parent / '.disabled').exists()]
+    if not active:
+        return []
+    # Older engines start hook units but don't journal phone enablement.
+    # Both engines undo absent control files on rollback. Record new links
+    # and drop-ins before mutation, keeping the first backup across retries.
+    upgrade = Upgrade()
+    pending = upgrade.store / 'pending'
+    if pending.exists():
+        journal = upgrade.journal(pending.read_text().strip()) / 'control-files.json'
+        controls = json.loads(journal.read_text())
+        for name, _ in active:
+            service = unit(name, 'app')
+            for relative in (f'multi-user.target.wants/{service}', f'{service}.d/identity.conf'):
+                path = SYSTEMD / relative
+                if not path.exists() and not path.is_symlink():
+                    controls.setdefault(relative, None)
+        write(journal, canonical(controls))
+
+    units = []
+    for name, root in active:
+        try:
+            units.append(provision_phone(name, root, worker.load_identity(name)))
+        except Exception as exc:  # One person's damaged link must not stop everybody's upgrade.
+            print(f'phone link for {name} left as it is: {type(exc).__name__}', file=sys.stderr)
+    systemctl('daemon-reload')
+    if units:
+        systemctl('enable', *units)
+    return units
+
+
 HOOKS = (('c5-builder', c5_builder), ('c5-egress', c5_egress), ('c5-embedder-env', c5_embedder),
          ('lane-memory', lane_memory), ('settings-enrollment', settings_enrollment),
-         ('cc1-claude-setup', claude_setup), ('cc2-claude-turns', claude_turns))
+         ('cc1-claude-setup', claude_setup), ('cc2-claude-turns', claude_turns), ('phone-links', phone_links))
 
 
 def run():

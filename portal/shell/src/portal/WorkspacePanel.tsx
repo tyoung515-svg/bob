@@ -1,7 +1,10 @@
+import { Protected } from './look/Protected';
+import { ApprovalCard, CHANGED, DecisionRow } from './ApprovalCard';
+import { ListState } from './ListState';
 import { ReadFaultText } from './provider-restart';
 import { WorkspaceBrowser } from './WorkspaceBrowser';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { toPortalError } from './portal-protocol';
+import { portalMessage, toPortalError } from './portal-protocol';
 import type { PortalError } from './portal-protocol';
 import { BUDGETS, DEFAULT_BUDGET, requestKey } from './workspace-client';
 import type { WorkspaceClient } from './workspace-client';
@@ -68,8 +71,8 @@ function short(digest: string | null | undefined): string {
 function Fault({ fault, onRetry }: { fault: PortalError; onRetry?: () => void }) {
   return (
     <div role="alert" className="portal-fault">
-      <ReadFaultText error={fault} fallback={<><p><code>{fault.code}</code> {fault.detail}</p>
-        {fault.hint && <p className="hint">{fault.hint}</p>}</>} />
+      <ReadFaultText error={fault} fallback={<><p>{portalMessage(fault)}</p>
+        {fault.hint && <p className="hint">{portalMessage(fault.hint, '')}</p>}</>} />
       {onRetry && (
         <button type="button" onClick={onRetry}>
           Retry
@@ -141,6 +144,7 @@ export function WorkspacePanel({
   const [attachments, setAttachments] = useState<AttachmentList | null>(null);
   const [jobs, setJobs] = useState<JobSummary[]>([]);
   const [attachmentFault, setAttachmentFault] = useState<PortalError | null>(null);
+  const [readingJobs,setReadingJobs] = useState(true);
   const [listFault, setListFault] = useState<PortalError | null>(null);
   const [target, setTarget] = useState('');
   const [role, setRole] = useState('');
@@ -179,8 +183,9 @@ export function WorkspacePanel({
       (async () => {
         if (reason('jobs.list')) return;
         try {
+          setReadingJobs(true);
           const listed = await api.list(); setJobs(listed.items); setListCursor(listed.next_cursor); setListFault(null);
-        } catch (error) { setListFault(asFault(error)); }
+        } catch (error) { setListFault(asFault(error)); } finally { setReadingJobs(false); }
       })(),
     ]);
   }, [api, reason]);
@@ -395,6 +400,11 @@ export function WorkspacePanel({
     record({ phase: 'sending', fault: null, result: null });
     let sent = false;
     try {
+      const fresh=await api.proposal(id);
+      if(canonical(fresh)!==canonical(proposal)) {
+        if(openRef.current===id) setProposal(fresh);
+        throw {code:'proposal_changed',detail:CHANGED,hint:''};
+      }
       const saved = decisionRequests.current.get(slot) ?? { expected_revision: proposal.revision, key };
       decisionRequests.current.set(slot, saved);
       const result = await ownerAction.run('jobs.decide', { job_id: id }, () => { sent = true; return api.decide({ contract_version: 2, job_id: id, decision, proposal_digest: digest, request_key: saved.key, expected_revision: saved.expected_revision }); });
@@ -503,7 +513,7 @@ export function WorkspacePanel({
             <label htmlFor="workspace-team">Saved team</label>
             <select id="workspace-team" value={teamId} disabled={starting} onChange={e => setTeamId(e.target.value)}>
               <option value="">Choose a runnable team</option>
-              {teams.map(t => <option key={t.id} value={t.id} disabled={!t.runnable || checked && t.topology !== 'agent-loop/v1'}>{t.id}{!t.runnable ? ' · ' + t.blocked_reasons.join(', ') : ''}</option>)}
+              {teams.map(t => <option key={t.id} value={t.id} disabled={!t.runnable || checked && t.topology !== 'agent-loop/v1'}>{t.id}{!t.runnable ? ' · ' + t.blocked_reasons.map(reason => portalMessage(reason)).join(' ') : ''}</option>)}
             </select>
             {operationReason(catalog, 'teams.list') && <p role="status">{operationReason(catalog, 'teams.list')}</p>}
             {teamFault && <Fault fault={teamFault} />}
@@ -565,8 +575,8 @@ export function WorkspacePanel({
                 {unconfirmed.map((entry) => (
                   <li key={entry.request.key}>
                     <p>
-                      {isJobsRefusal(entry.fault) ? 'Refused' : 'Outcome unknown'}: <code>{entry.fault.code}</code>{' '}
-                      {entry.fault.detail}
+                      {isJobsRefusal(entry.fault) ? 'Refused' : 'Outcome unknown'}:{' '}
+                      {portalMessage(entry.fault)}
                     </p>
                     <p className="subtle">
                       {describe(entry.request)} · key <code>{entry.request.key.slice(0, 11)}</code>
@@ -600,7 +610,7 @@ export function WorkspacePanel({
             Jobs <small>{jobs.length}</small>
           </h2>
           {attachmentFault && <Fault fault={attachmentFault} onRetry={() => void refreshList()} />}
-          {listFault && <Fault fault={listFault} onRetry={() => void refreshList()} />}
+          {!!jobs.length && listFault && <Fault fault={listFault} onRetry={() => void refreshList()} />}
           <ul className="workspace-jobs" aria-label="Jobs">
             {jobs.map((job) => (
               <li key={job.id}>
@@ -616,7 +626,7 @@ export function WorkspacePanel({
               </li>
             ))}
           </ul>
-          {!jobs.length && !listFault && !reason('jobs.list') && <p className="subtle">No jobs recorded for this identity yet.</p>}
+          {!jobs.length && !reason('jobs.list') && <ListState loading={readingJobs} failed={listFault} retry={refreshList}>Start a job to follow its progress here.</ListState>}
         </div>
 
         <div className="workspace-main">
@@ -659,7 +669,7 @@ export function WorkspacePanel({
               {(workerRefusal || audit.error && /preimage|stale/.test(audit.error)) && <p role="alert">Stale preimage refused: source bytes changed; the edit batch was refused without fuzzy application.</p>}
               {audit.error && (
                 <p className="caveat">
-                  Error: <code>{audit.error}</code>
+                  {portalMessage(audit.error)}
                 </p>
               )}
 
@@ -678,23 +688,23 @@ export function WorkspacePanel({
                       );
                     }
                     const fault = action.fault ?? { code: 'unknown', detail: '', hint: '' };
-                    if (action.phase === 'not_sent') return <p>{label} request was not sent: <code>{fault.code}</code> {fault.detail}</p>;
+                    if (action.phase === 'not_sent') return <p>{label} request was not sent: {portalMessage(fault)}</p>;
                     if (action.phase === 'refused') {
                       return (
                         <p>
-                          {label} request refused by the server: <code>{fault.code}</code> {fault.detail} This request applied
+                          {label} request refused by the server: {portalMessage(fault)} This request applied
                           nothing; what is shown below is the server&apos;s current state, re-read afterwards.
                         </p>
                       );
                     }
                     return confirmed && decided ? (
                       <p>
-                        {label} request reply was lost (<code>{fault.code}</code>); the server read-back confirms it:{' '}
+                        {label} request reply was lost, and the server read-back confirms it:{' '}
                         <strong>{decided.state}</strong>.
                       </p>
                     ) : (
                       <p>
-                        {label} request outcome unknown: <code>{fault.code}</code> {fault.detail}{' '}
+                        {label} request outcome unknown: {portalMessage(fault)}{' '}
                         The request was already sent, so this app cannot tell whether the decision was recorded — it may have been.{' '}
                         {decided
                           ? `The server shows a different decision (${decided.decision}, digest ${short(decided.proposal_digest)}, key ${short(decided.key ?? null)}) than this request (key ${short(action.key)}).`
@@ -723,11 +733,13 @@ export function WorkspacePanel({
               )}
 
               {proposal && (
-                <section aria-label="Proposed change">
+                <Protected key={proposal.digest} label="Review proposed change" when={!!owner && !decided}><section aria-label="Proposed change">
+                  <ApprovalCard about={proposal.about ?? audit.proposal?.about ?? audit.about} raw={proposal.diff}>
                   <h3>
                     Proposed change <small>digest {short(proposal.digest)}</small>
                   </h3>
                   <p>Base digest <code>{proposal.base_digest}</code> · Output digest <code>{proposal.output_digest}</code></p>
+                  </ApprovalCard>
                   <p role="status">Apply unavailable: {proposal.apply_reason}</p>
                   <table className="workspace-files">
                     <thead>
@@ -784,24 +796,13 @@ export function WorkspacePanel({
                     </div>
                   ) : owner ? (
                     <div className="workspace-actions" aria-label="Decide">
-                      <button
-                        type="button"
-                        className="primary"
-                        disabled={!!deciding || !!reason('jobs.decide') || proposal.stale_paths.length > 0 || truncated}
-                        onClick={() => void decide(audit.id, 'approve', proposal.digest)}
-                      >
-                        {deciding === 'approve' ? 'Recording…' : 'Approve'}
-                      </button>
-                      <button type="button" disabled={!!deciding || !!reason('jobs.decide')} onClick={() => void decide(audit.id, 'deny', proposal.digest)}>
-                        {deciding === 'deny' ? 'Denying…' : 'Deny'}
-                      </button>
-                      <p className="subtle">
-                        Decide records approve or deny for exactly digest {short(proposal.digest)} after owner confirmation.
-                        One decision per proposal. Apply is unavailable.
-                      </p>
+                      <p>Approving records your decision. The files stay as they are.</p>
+                      <DecisionRow about={proposal.about ?? audit.proposal?.about ?? audit.about} title="Review the proposed files"
+                        disabled={!!deciding || !!reason('jobs.decide')} blocked={proposal.stale_paths.length>0 || truncated}
+                        decide={yes=>decide(audit.id,yes?'approve':'deny',proposal.digest)}/>
                     </div>
                   ) : <p className="subtle">Only a confirmed owner can decide this proposal.</p>}
-                </section>
+                </section></Protected>
               )}
 
               <section aria-label="Receipts">
@@ -830,7 +831,7 @@ export function WorkspacePanel({
                     {audit.receipts.tools.map((tool, index) => (
                       <li key={index}>
                         <code>{tool.name}</code> {tool.ok ? 'ok' : 'failed'}
-                        {tool.error ? ` — ${tool.error}` : ''}
+                        {tool.error ? ` — ${portalMessage(tool.error)}` : ''}
                       </li>
                     ))}
                   </ol>

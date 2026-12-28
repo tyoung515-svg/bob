@@ -15,13 +15,14 @@ import logging
 import os
 from typing import Any, AsyncIterator, Optional
 
+from core.backends import provider_failure as failures
 from core.config import config
 from core.spawn_context import SpawnContext, resolve_spawn_context
 
 logger = logging.getLogger(__name__)
 
 
-class CodexError(RuntimeError):
+class CodexError(failures.AdapterError):
     """A codex exec spawn failed, errored, or returned a non-zero exit code."""
 
 
@@ -62,7 +63,7 @@ def _parse_events(stdout_text: str) -> dict:
     """Parse the ``--json`` NDJSON stream → {thread_id, reply, error, failed}.
 
     ``reply`` is the last ``agent_message`` text (a fallback for the ``-o`` file).
-    ``error`` is the first error / turn.failed message. ``failed`` is True if a
+    ``error`` is a safe code only. ``failed`` is True if a
     terminal failure event was seen.
     """
     out: dict = {"thread_id": None, "reply": "", "error": "", "failed": False}
@@ -74,6 +75,8 @@ def _parse_events(stdout_text: str) -> dict:
             ev = json.loads(line)
         except json.JSONDecodeError:
             continue
+        if not isinstance(ev, dict):
+            continue
         etype = ev.get("type")
         if etype == "thread.started" and ev.get("thread_id"):
             out["thread_id"] = ev["thread_id"]
@@ -81,15 +84,19 @@ def _parse_events(stdout_text: str) -> dict:
             item = ev.get("item") or {}
             if item.get("type") == "agent_message" and item.get("text"):
                 out["reply"] = item["text"]  # keep the last
-            elif item.get("type") == "error" and item.get("message") and not out["error"]:
-                out["error"] = item["message"]
-        elif etype == "error" and ev.get("message"):
-            out["error"] = out["error"] or ev["message"]
-            out["failed"] = True
-        elif etype == "turn.failed":
-            err = (ev.get("error") or {}).get("message") or "turn failed"
-            out["error"] = out["error"] or err
-            out["failed"] = True
+            elif item.get("type") == "error" and item.get("message"):
+                out.setdefault("throttled", _looks_throttled(item["message"]))
+        elif etype in ("error", "turn.failed"):
+            problem = failures.codex_failure(ev)
+            if failures.codex_reconnecting(ev):
+                out["failure"] = problem
+                continue
+            detail = ev.get("error")
+            message = detail.get("message") if isinstance(detail, dict) else ev.get("message")
+            out.setdefault("throttled", _looks_throttled(message))
+            out.update(failed=True, failure=problem, error=problem.code)
+        elif etype == "turn.completed" and not out["failed"]:
+            out.pop("failure", None)
     return out
 
 
@@ -188,6 +195,10 @@ class CodexCodeClient:
         resume_thread: Optional[str],
         spawn_ctx: Optional[SpawnContext] = None,
     ) -> list[str]:
+        from core.backends.openai_codex_models import effort_levels
+
+        effort = posture.get('effort')
+        override = ['-c', 'model_reasoning_effort=' + json.dumps(effort)] if effort_levels((effort,)) else []
         # Common flags accepted by BOTH `exec` and `exec resume`.
         if execution_mode() == "legacy":
             common = ["--json", "-o", outfile, "--skip-git-repo-check"]
@@ -196,11 +207,11 @@ class CodexCodeClient:
         if resume_thread:
             model = posture.get('model')
             return [self.cli_path, "exec", "resume", str(resume_thread), *common,
-                    *(['-m', str(model)] if model else [])]
+                    *(['-m', str(model)] if model else []), *override]
 
         argv = [self.cli_path, "exec", *common]
 
-        # BoBClaw codex is GPT-ONLY by construction (Travis 2026-07-03): GLM/DeepSeek/
+        # BoBClaw codex is GPT-ONLY by construction: GLM/DeepSeek/
         # MiniMax agentic work moved to the ``pi_code`` backend. So:
         #   • an explicit profile (gpt | gpt-mini) → ``-p <profile>`` (native openai);
         #   • a GPT model id → ``-p gpt -m <model>`` (native; e.g. gpt-5.6-terra worker);
@@ -246,7 +257,7 @@ class CodexCodeClient:
         extra = posture.get("extra_args")
         if extra:
             argv += [str(a) for a in extra]
-        return argv
+        return argv + override
 
     # ── non-stream chat ────────────────────────────────────────────────────────
 
@@ -313,21 +324,19 @@ class CodexCodeClient:
         if thread_id:
             self.last_session_id = thread_id
 
-        err = events.get("error") or stderr.decode("utf-8", errors="replace").strip()
         if rc != 0 or events.get("failed"):
-            if _looks_throttled(err):
-                raise CodexThrottled(f"codex exec throttled (exit {rc}): {err}")
-            raise CodexError(f"codex exec error (exit {rc}): {err or '<empty>'}")
+            # Preserve the legacy routing signal without retaining diagnostics.
+            throttled = events.get("throttled", _looks_throttled(stderr.decode("utf-8", errors="replace")))
+            cls = CodexThrottled if throttled else CodexError
+            raise cls(f"Codex CLI failed (exit {rc})", failure=events.get("failure"))
         if not reply:
-            raise CodexError(
-                f"codex exec succeeded but produced no reply: {err or '<empty stderr>'}"
-            )
+            raise CodexError("codex exec succeeded but produced no reply", failure=events.get("failure"))
 
         return {
             "text": reply,
             "session_id": thread_id,
             "is_error": False,
-            "raw": {"thread_id": thread_id, "returncode": rc, "stderr": err},
+            "raw": {"thread_id": thread_id, "returncode": rc, "stderr": ""},
         }
 
     # ── streaming chat (message-level) ─────────────────────────────────────────
@@ -401,7 +410,7 @@ class CodexCodeClient:
         ``CodexError`` on a missing binary or timeout (the child is killed first).
         """
         if execution_mode() == "legacy":
-            input_bytes = stdin_data.encode("utf-8") if stdin_data is not None else None
+            input_bytes = stdin_data.encode("utf-8", "replace") if stdin_data is not None else None
             env = self._subprocess_env()
             if env_overrides:
                 env.update(env_overrides)
@@ -430,7 +439,7 @@ class CodexCodeClient:
                     await asyncio.wait_for(proc.wait(), timeout=5)
                 except (asyncio.TimeoutError, ProcessLookupError):
                     pass
-                raise CodexError(f"codex exec timed out after {self.timeout}s")
+                raise CodexError(f"codex exec timed out after {self.timeout}s", failure=failures.ProviderFailure("model_timeout"))
             return stdout, stderr, proc.returncode
         else:
             try:

@@ -188,7 +188,8 @@ async def test_empty_catalog_is_failure_no_synthetic_model(auth_lane):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("override", [None, "gpt-6.1-sol"])
-async def test_assistant_executes_memory_tool_and_replays_result(auth_lane, monkeypatch, override):
+@pytest.mark.parametrize('refuses_effort', [False, True])
+async def test_assistant_executes_memory_tool_and_replays_result(auth_lane, monkeypatch, override, refuses_effort):
     from core.faces.registry import get_default_registry
     from core.nodes import execute as ex
     from core.backends._lc_openai import build_chat_openai, TOOL_CAPABLE_BACKENDS
@@ -199,7 +200,7 @@ async def test_assistant_executes_memory_tool_and_replays_result(auth_lane, monk
     monkeypatch.delenv("BOB_ROSTER_FILE", raising=False)
     monkeypatch.setattr(lc, "get_lane", lambda: lane)
     monkeypatch.setattr(ex, "get_lane", lambda: lane)
-    invoked, requests = [], []
+    invoked, requests, events = [], [], []
     @tool
     async def memory_recall(query: str) -> str:
         """Recall lane memory."""
@@ -212,12 +213,16 @@ async def test_assistant_executes_memory_tool_and_replays_result(auth_lane, monk
     assert isinstance(build_chat_openai("openai_codex"), ChatOpenAICodex)
     monkeypatch.setattr(ex, "get_all_tools", AsyncMock(return_value=[memory_recall]))
     monkeypatch.setattr(ex, "_append_agent_turn_event", AsyncMock())
-    monkeypatch.setattr(ex, "_get_stream_writer", lambda: None)
+    monkeypatch.setattr(ex, "_get_stream_writer", lambda: events.append)
     def endpoint(request):
         body = json.loads(request.content)
         requests.append(body)
         assert body["model"] == (override or "lane-selected-model")
-        if len(requests) == 1:
+        if refuses_effort and len(requests) == 1:
+            assert body['reasoning'] == {'effort': 'high'}
+            return httpx.Response(400, json={'error': {'param': 'reasoning.effort'}})
+        assert ('reasoning' in body) is (not refuses_effort)
+        if not invoked:
             assert body["tools"][0]["name"] == "memory_recall"
             return sse([call_item()])
         assert {"type": "function_call_output", "call_id": "call_1", "output": "fake memory evidence"} in body["input"]
@@ -227,10 +232,13 @@ async def test_assistant_executes_memory_tool_and_replays_result(auth_lane, monk
     monkeypatch.setattr(ex, "_build_tool_model", lambda backend, model_override=None:
         ChatOpenAICodex(client=client, model_override=model_override))
     result = await ex.execute_node({"backend": "openai_codex", "face_id": "assistant", "task": "Recall test",
-                                    "messages": [], "model_override": override})
+                                    "messages": [], "model_override": override,
+                                    'model_effort_backend': 'openai_codex', 'model_effort': 'high'})
     assert result.get("error") is None, result
     assert result["messages"][-1]["content"] == "Memory checked."
-    assert invoked == ["test"] and len(requests) == 2
+    assert invoked == ["test"] and len(requests) == (3 if refuses_effort else 2)
+    observations = [event['reasoning_effort'] for event in events if event['type'] == 'model_observation']
+    assert observations == [{'requested': 'high', 'applied': not refuses_effort}] * 2
 
 
 @pytest.mark.asyncio

@@ -163,7 +163,7 @@ def execute(conn, request, config, *, tick=None, cleanup=None, prevalidated=Fals
             cleanup_started = True
     # File stdin avoids a pipe write deadlock before output draining starts.
     with tempfile.TemporaryDirectory(prefix='bob-job-') as temporary, tempfile.TemporaryFile() as source:
-        source.write(request['input'].encode())
+        source.write(request['input'].encode('utf-8', 'replace'))
         source.seek(0)
         supervisor_pid, supervisor_pgid = os.getpid(), os.getpgrp()
         def restrict_child():

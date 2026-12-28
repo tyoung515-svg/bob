@@ -77,7 +77,7 @@ const embedder = (model, extra = {}) => ({ selected_model: model, embedding_dime
   const invoke = async (cmd) => { assert.equal(cmd, 'runtime_embedder_status'); return { ...status }; };
   await mount(React.createElement(MemoryExplorer, props(failing, invoke)));
   assert.doesNotMatch(text(), /Health \d+%/, 'an error is never a 100% score');
-  assert.match(text(), /Health unavailable/); assert.match(text(), /gateway_http_500/);
+  assert.match(text(), /Health unavailable/); assert.match(text(), /memory unavailable/);
   assert.doesNotMatch(text(), /Semantic memory ready/);
   assert.match(text(), /Embedder ready · 0\.6B · qwen3-embedding-0\.6b · 1024-dimension vectors/);
   await unmount();

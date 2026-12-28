@@ -48,6 +48,7 @@ def runtime(tmp_path, monkeypatch):
     monkeypatch.setattr(lane, 'DATA', data)
     monkeypatch.setattr(lane, 'FAMILY', data / 'family')
     monkeypatch.setattr(lane, 'renew_if_due', lambda name: False)
+    monkeypatch.setitem(sys.modules, 'channel', SimpleNamespace(provision_phone=lambda name, *_: f'bob-phone@{name}.service'))
     monkeypatch.setattr(lane, 'port_available', lambda port: True)
     for name, path in (('CONFIG', 'etc/bob/workers'), ('IDENTITIES', 'etc/bob/lane-identities'),
                        ('SERVICE_ENVS', 'etc/bob/service-env'), ('GATEWAY_STATE', 'var/lib/bob-gateway')):

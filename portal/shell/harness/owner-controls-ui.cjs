@@ -58,6 +58,7 @@ const client = createPortalClient(async (cmd,args) => {
     case 'portal_teams_list_v2':return {items:[team],next_cursor:null};
     case 'portal_runs_list_v2':return {items:[],next_cursor:null,source:'server',coverage:'owned runs'};
     case 'portal_runs_start_v2': assert.equal(args.budget.start_calls,1000);assert.equal(args.intent_id,'proposal-1');state.started=args;if(state.loseStart){state.loseStart=false;fail('timeout_no_reply');}return {...detail(),run:{...baseRun,status:'accepted'}};
+    case 'portal_grants_get_v2':return {grant:{id:'grant-1',revision:1,coverage_kind:'project',project_id:'project-1',auto_escalate:false,call_ceiling:null,expires_at:null,revoked:false}};
     case 'portal_grants_list_v2':return {items:[{id:'grant-1',revision:1,coverage_kind:'project',project_id:'project-1',auto_escalate:false,call_ceiling:null,expires_at:null,revoked:false}],next_cursor:null};
     case 'portal_grants_revoke_v2':state.revoked=args;return {grant:{id:args.grant_id,revoked:true},affected_runs:['run-1']};
     default:throw new Error('Unexpected '+cmd);
@@ -80,7 +81,7 @@ async function proof(label='Confirm and continue') {await input('Owner password'
   reset({signedIn:true});await mount(React.createElement(Basic));await click('Owner action');await click('Cancel');
   assert.equal(hits.filter(h=>h.cmd==='portal_owner_confirm_v2').length,0);assert.equal(state.resumed,undefined);await unmount();
   for(const code of ['gateway_http_401','gateway_http_429','timeout_no_reply']) {
-    reset({confirmError:code});await mount(React.createElement(Basic));await click('Owner action');await proof();assert.match(text(),new RegExp(code==='gateway_http_429' ? "wasn't applied" : code));assert.ok(field("Confirm it's you"));noFactors();
+    reset({confirmError:code});await mount(React.createElement(Basic));await click('Owner action');await proof();assert.match(text(),new RegExp(code==='gateway_http_429' ? "wasn't applied" : code==='gateway_http_401' ? "Please sign in again" : "Bob did not reply in time"));assert.ok(field("Confirm it's you"));noFactors();
     assert.equal(hits.filter(h=>h.cmd==='portal_owner_confirm_v2').length,1,'never automatically resend proof');
     if(code==='gateway_http_429'){assert.doesNotMatch(text(),/unknown|gateway_http_429/);assert.ok(button('Confirm and continue').disabled);}
     await click('Cancel');await unmount();
@@ -97,18 +98,18 @@ async function proof(label='Confirm and continue') {await input('Owner password'
   assert.equal(state.started.budget.start_calls,1000);assert.equal(state.started.intent_id,'proposal-1');assert.equal(state.issued.call_ceiling,'9007199254740993');await unmount();
   // A committed issue followed by a failed read must not issue another grant.
   reset({active:true,loseRead:true});await mount(React.createElement(RunResume,{client,catalog,scope:'issue-read',run:baseRun,owner:true,onResult:()=>{},onRefresh:()=>{}}));
-  await input('Resume call allowance','1000');await click('Resume run');await click('Allow and resume');assert.match(text(),/timeout_no_reply/);
+  await input('Resume call allowance','1000');await click('Resume run');await click('Allow and resume');assert.match(text(),/Bob did not reply in time/);
   await click('Resume run');await click('Allow and resume');assert.equal(hits.filter(h=>h.cmd==='portal_grants_issue_v2').length,1);assert.equal(state.resumed.expected_revision,6);await unmount();
   reset({active:true,loseStart:true});const pendingStart=()=>React.createElement(RunsPanel,{client,catalog,scope:'start-reload',runs:[],onRuns:()=>{},identity,seed:{team:team.id,task:'1000-call custom task',budget,project_id:'project-1',at:1}});
   await mount(pendingStart());await click('Start run');await click('Allow and start');const originalStart=state.started;await unmount();
   await mount(pendingStart());await click('Reconcile start');assert.deepEqual(state.started,originalStart);assert.equal(hits.filter(h=>h.cmd==='portal_grants_issue_v2').length,1);assert.ok(!Object.keys(localStorage).some(k=>k.includes('execution-approval:')||k.includes('execution-issued:')));await unmount();
   reset({active:true});await mount(React.createElement(ProjectBudget,{client,catalog,scope:'budget',projectId:'project-1',owner:true}));assert.match(text(),/Used: 9007199254740993/);await input('Project budget mode','limit');await input('Project call limit','9223372036854775807');await click('Set project budget');assert.equal(state.pool.call_limit,'9223372036854775807');assert.match(text(),/limit: 9223372036854775807/);
-  state.budgetInUse=true;await click('Remove limit');assert.match(text(),/budget_in_use/);state.budgetInUse=false;await click('Remove limit');assert.equal(state.pool.call_limit,null);assert.match(text(),/No limit/);await unmount();
+  state.budgetInUse=true;await click('Remove limit');assert.match(text(),/Calls are held by active runs/);state.budgetInUse=false;await click('Remove limit');assert.equal(state.pool.call_limit,null);assert.match(text(),/No limit/);await unmount();
   reset({active:true});await mount(React.createElement(ExecutionApprovals,{client,catalog,scope:'list',owner:true}));await click('Read active approvals');assert.match(text(),/Future matching tasks/);await click('Revoke');assert.match(text(),/Already dispatched calls remain charged/);await click('Revoke approval');assert.equal(state.revoked.expected_revision,1);assert.match(text(),/Affected runs.*run-1/);await unmount();
   for(const op of ops) {const old={capabilities:{...catalog.capabilities,operations:{...catalog.capabilities.operations}}};delete old.capabilities.operations[op];assert.match(operationReason(old,op),new RegExp(op.replace('.','\\.')));for(const other of ops.filter(x=>x!==op))assert.equal(operationReason(old,other),'');}
   reset({active:true});const old={capabilities:{...catalog.capabilities,operations:{...catalog.capabilities.operations,'budgets.remove':{contract_versions:[2],available:false,reason:'fixture_remove_unavailable'}}}};
-  await mount(React.createElement(ProjectBudget,{client,catalog:old,scope:'old',projectId:'project-1',owner:true}));assert.ok(button('Remove limit').disabled);assert.ok(!button('Read project budget').disabled);assert.match(text(),/fixture_remove_unavailable/);await unmount();
-  reset({active:true});await mount(React.createElement(OwnerSessionIndicator,{client,catalog,eligible:true}));assert.match(text(),/Confirmed as owner/);await click('Lock');assert.ok(!state.active);await unmount();
-  reset({active:true});await mount(React.createElement(OwnerSessionIndicator,{client,catalog,eligible:true}));await click('Log out');assert.ok(!state.active);await unmount();
+  await mount(React.createElement(ProjectBudget,{client,catalog:old,scope:'old',projectId:'project-1',owner:true}));assert.ok(button('Remove limit').disabled);assert.ok(!button('Read project budget').disabled);assert.match(text(),/This option is unavailable/);await unmount();
+  reset({active:true});await mount(React.createElement(OwnerSessionIndicator,{client,catalog,eligible:true}));assert.match(text(),/Confirmed as owner/);await click('Confirmed as owner');await click('Lock');assert.ok(!state.active);await unmount();
+  reset({active:true});await mount(React.createElement(OwnerSessionIndicator,{client,catalog,eligible:true}));await click('Confirmed as owner');await click('Log out');assert.ok(!state.active);await unmount();
   console.log('owner controls UI: PASS (proof success/wrong code/throttle/timeout/expiry, no factor snapshots/replay, task/project approvals, 1000-call start/resume, exact integers, budget read/set/remove/in-use, list/revoke, per-op degradation, lock/logout)');
 })().catch(e=>{console.error(e);process.exit(1);});

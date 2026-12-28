@@ -119,7 +119,11 @@ async def logout(request: web.Request) -> web.Response:
 
     token = body.get("refresh_token", "")
     if token:
-        await invalidate_refresh_token(token)
+        from conversation_turns import TURN_RUNTIME
+        user_id = await invalidate_refresh_token(token)
+        runtime = request.app.get(TURN_RUNTIME)
+        if user_id and runtime:
+            runtime.sign_out(user_id)
 
     return web.json_response({"status": "logged out"})
 

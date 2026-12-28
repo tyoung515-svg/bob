@@ -1,8 +1,16 @@
+import { Protected } from './look/Protected';
+import { Avatar } from './AgentList';
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
+import { anyYoloSkipped, resetYoloSkips } from './yolo-skip';
 import { ExecutionApprovals } from './ExecutionApprovals';
-import { operationReason, ownerEligible } from './durable-runs';
+import { humanOwner, operationReason, ownerEligible } from './durable-runs';
 import { ModelSetup } from './ModelSetup';
+import { AgentModels } from './AgentModels';
 import { EmbedderSetup } from './EmbedderSetup';
+import { LinkedBobServer } from './LinkedBobServer';
+import { Phones, offline, olderBob, ownerOnly } from './Phones';
+import { PhoneCard } from './PhoneCard';
+import { PcPhoneApprovals } from './PcAccess';
 import { SelfRepair } from './SelfRepair';
 import { PasswordChange } from './PasswordChange';
 import { FactorRecovery, recoveryOwner } from './FactorRecovery';
@@ -10,21 +18,14 @@ import { ApprovalPolicyEditor, ProviderKeys } from './SettingsControls';
 import { pinLabel } from './portal-state';
 import type { NativeInvoke } from '../workbench/workbench-client';
 import type { PortalClient } from './portal-client';
-import { toPortalError, txt } from './portal-protocol';
+import { portalMessage, replacedProblems, supportsOperation, txt } from './portal-protocol';
 import type { Catalog, Hello, ProfilesPayload } from './portal-protocol';
 
-export type Appearance = {
-  experience: 'simple' | 'pro';
-  scale: number;
-  accent: string;
-  density: 'comfortable' | 'compact';
-};
+import { AppearancePane } from './look/AppearancePane';
+import { useLook } from './look/store';
+export { oldDefaults as DEFAULT_APPEARANCE } from './look/tokens';
 
-export const DEFAULT_APPEARANCE: Appearance = { experience: 'simple', scale: 100, accent: '#c8dccd', density: 'comfortable' };
-
-const ACCENTS = ['#c8dccd', '#8fd3a5', '#7fb3e6', '#c79be6', '#e9cf95', '#e0a07f', '#f0a6c2'];
-
-type Pane = 'security' | 'appearance' | 'account' | 'keys' | 'models' | 'connections' | 'approvals' | 'data';
+type Pane = 'security' | 'appearance' | 'account' | 'keys' | 'models' | 'connections' | 'phones' | 'approvals' | 'data';
 
 const PANES: { id: Pane; label: string }[] = [
   { id: 'appearance', label: 'Appearance' },
@@ -33,6 +34,7 @@ const PANES: { id: Pane; label: string }[] = [
   { id: 'keys', label: 'Keys & sign-ins' },
   { id: 'models', label: 'Models' },
   { id: 'connections', label: 'Connection' },
+  { id: 'phones', label: 'Phones' },
   { id: 'approvals', label: 'Approvals & scope' },
   { id: 'data', label: 'Data on this PC' },
 ];
@@ -135,7 +137,7 @@ export function ServerConnection({ invoke, serverOnly = false, onSaved, onLoaded
     let alive = true;
     void invoke<ConnectionPayload>('portal_connection_get').then(
       (payload) => { if (alive) loaded(payload); },
-      (reason) => { if (alive) setError(toPortalError(reason).detail); },
+      (reason) => { if (alive) setError(portalMessage(reason)); },
     );
     return () => { alive = false; };
   }, [invoke]);
@@ -156,16 +158,16 @@ export function ServerConnection({ invoke, serverOnly = false, onSaved, onLoaded
       onSaved?.(payload);
       setNote('Saved. The next request will reconnect using these settings. Environment values take precedence.');
     } catch (reason) {
-      setError(toPortalError(reason).detail);
+      setError(portalMessage(reason));
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <section className="set-card" aria-label="Server connection">
+    <Protected label="Server connection"><section className="set-card" aria-label="Server connection">
       <h3>Server connection</h3>
-      {values.mode === 'server' && <p>Enter the SSH user, server host and absolute broker path supplied by the person who runs the server. No server is assumed.</p>}
+      {values.mode === 'server' && <p>Ask the person who set up Bob for the username, server address and full path to the connection program.</p>}
       <form className="server-connection" onSubmit={(event) => { event.preventDefault(); void save(); }}>
         <fieldset disabled={busy}>
           <legend>Connect to</legend>
@@ -191,11 +193,18 @@ export function ServerConnection({ invoke, serverOnly = false, onSaved, onLoaded
       </form>
       {note && <p className="notice" role="status">{note}</p>}
       {error && <p className="caveat" role="alert">{error}</p>}
-    </section>
+    </section></Protected>
   );
 }
 
+/** Open at first when it is needed. It keeps its place, so nothing typed inside is lost when that changes. */
+function Folded({simple,open,title,children}:{simple:boolean; open:boolean; title:string; children:React.ReactNode}) {
+  const [start] = useState(open);
+  return simple ? <details className="set-advanced" open={start || undefined}><summary>{title}</summary>{children}</details> : <>{children}</>;
+}
+
 export function SettingsView({
+  desk,
   client,
   invoke,
   hello,
@@ -204,11 +213,9 @@ export function SettingsView({
   onProfiles,
   onReconnect,
   onConnectionSaved,
-  appearance,
-  onAppearance,
   pendingApprovals,
   onConfigured,
-  modelSetupRequest = 0,
+  modelSetupRequest = 0, embedderRequest = 0,
   developerNotes,
 }: {
   client: PortalClient;
@@ -219,12 +226,11 @@ export function SettingsView({
   onProfiles: (payload: ProfilesPayload) => void;
   onReconnect: () => void;
   onConnectionSaved?: (payload: ConnectionPayload) => void;
-  appearance: Appearance;
-  onAppearance: (next: Appearance) => void;
   pendingApprovals: number;
   onConfigured?: () => void | Promise<void>;
-  modelSetupRequest?: number;
+  modelSetupRequest?: number; embedderRequest?: number;
   developerNotes?: ReactNode;
+  desk?:import('./work-desk').WorkDesk|null;
 }) {
   const [pane, setPane] = useState<Pane>('appearance');
   const [auths, setAuths] = useState<LocalAuth[] | null>(null);
@@ -251,13 +257,17 @@ export function SettingsView({
   const transport = liveTransport ?? profiles?.transport;
   const mode = connectionMode(connection) ?? (transport?.mode === 'this_pc' || transport?.mode === 'server' ? transport.mode
     : transport?.kind ? (transport.kind === 'ssh_stdio_jsonl' ? 'server' : 'this_pc') : null);
+  const canManageChannels = (humanOwner(hello?.identity) || (hello?.identity.token_type === 'portal' && hello.identity.owner_controls_eligible === true));
+  const windows = typeof window !== 'undefined' && /Windows/i.test(window.navigator.userAgent);
   const facts = connectionFacts(mode, connection?.lane?.value ?? '', transport);
   const [now, setNow] = useState(Date.now());
-  // The slider previews a number while dragged; the window rescales only on release,
-  // otherwise the rescale moves the slider out from under the pointer.
-  const [scaleDraft, setScaleDraft] = useState<number | null>(null);
+  const { look, online } = useLook();
 
-  useEffect(() => { if (modelSetupRequest) setPane('models'); }, [modelSetupRequest]);
+  useEffect(() => { if (modelSetupRequest || embedderRequest) setPane('models'); }, [modelSetupRequest,embedderRequest]);
+  useEffect(() => {
+    if (pane==='models' && embedderRequest)
+      document.querySelector('.embedder-setup')?.scrollIntoView?.({block:'center'});
+  },[pane,embedderRequest]);
 
   useEffect(() => {
     if (pane !== 'keys' || auths) return;
@@ -273,7 +283,6 @@ export function SettingsView({
 
   const passwordReason = operationReason(catalog, 'auth.change_password');
 
-  const set = (change: Partial<Appearance>) => onAppearance({ ...appearance, ...change });
   const expires = hello ? Date.parse(hello.identity.expires_at) : NaN;
   const minutesLeft = Number.isFinite(expires) ? Math.round((expires - now) / 60000) : null;
 
@@ -283,114 +292,26 @@ export function SettingsView({
       onProfiles(payload);
       setProfileNote(`Runtime profile is now ${payload.active}.`);
     } catch (e) {
-      setProfileNote(toPortalError(e).detail);
+      setProfileNote(portalMessage(e));
     }
   }
 
+  function experts(content:React.ReactNode) {
+    return look.detail==='simple' ? <details className="set-advanced" key={pane}><summary>For experts</summary>{content}</details> : content;
+  }
   function panel() {
     switch (pane) {
-      case 'appearance':
-        return (
-          <>
-            <section className="set-card">
-              <h3>Experience</h3>
-              <p className="subtle">
-                Simple hides technical detail across the app: message sources, routing and audit, identity lines and ids, and notes about how
-                lists are built. Pro shows everything.
-              </p>
-              <div className="seg">
-                {(['simple', 'pro'] as const).map((level) => (
-                  <button key={level} type="button" aria-pressed={appearance.experience === level} onClick={() => set({ experience: level })}>
-                    {level === 'simple' ? 'Simple' : 'Pro'}
-                  </button>
-                ))}
-              </div>
-              <div className="set-preview" aria-label="Preview">
-                <small className="subtle">Preview</small>
-                <article className="msg assistant">
-                  <h2>Bob · 09:41</h2>
-                  <p className="content">Here is the summary you asked for.</p>
-                  <details className="prov">
-                    <summary>source</summary>
-                    <small className="provenance">bob:conversation:3cc685b9:message:9b221ff8</small>
-                  </details>
-                </article>
-                <p className="pro-only subtle">identity admin · gateway http://127.0.0.1:7836</p>
-              </div>
-            </section>
-            <section className="set-card">
-              <h3>
-                Interface size · {scaleDraft ?? appearance.scale}%{scaleDraft !== null && scaleDraft !== appearance.scale ? ' (release to apply)' : ''}
-              </h3>
-              <div className="set-row">
-                <button type="button" onClick={() => set({ scale: Math.max(70, appearance.scale - 10) })} aria-label="Smaller">
-                  −
-                </button>
-                <input
-                  type="range"
-                  min={70}
-                  max={150}
-                  step={5}
-                  value={scaleDraft ?? appearance.scale}
-                  aria-label="Interface size"
-                  onChange={(e) => setScaleDraft(Number(e.target.value))}
-                  onPointerUp={() => {
-                    if (scaleDraft !== null) set({ scale: scaleDraft });
-                    setScaleDraft(null);
-                  }}
-                  onKeyUp={() => {
-                    if (scaleDraft !== null) set({ scale: scaleDraft });
-                    setScaleDraft(null);
-                  }}
-                  onBlur={() => {
-                    if (scaleDraft !== null) set({ scale: scaleDraft });
-                    setScaleDraft(null);
-                  }}
-                />
-                <button type="button" onClick={() => set({ scale: Math.min(150, appearance.scale + 10) })} aria-label="Larger">
-                  +
-                </button>
-                <button type="button" className="link" onClick={() => set({ scale: 100 })}>
-                  Reset to 100%
-                </button>
-              </div>
-            </section>
-            <section className="set-card">
-              <h3>Accent colour</h3>
-              <div className="set-row">
-                {ACCENTS.map((colour) => (
-                  <button
-                    key={colour}
-                    type="button"
-                    className={`swatch${appearance.accent === colour ? ' on' : ''}`}
-                    style={{ background: colour }}
-                    aria-label={`Accent ${colour}`}
-                    onClick={() => set({ accent: colour })}
-                  />
-                ))}
-              </div>
-            </section>
-            <section className="set-card">
-              <h3>Density</h3>
-              <div className="seg">
-                {(['comfortable', 'compact'] as const).map((density) => (
-                  <button key={density} type="button" aria-pressed={appearance.density === density} onClick={() => set({ density })}>
-                    {density === 'comfortable' ? 'Comfortable' : 'Compact'}
-                  </button>
-                ))}
-              </div>
-              <p className="subtle">Compact tightens text and spacing everywhere, this screen included. Theme: dark; a light theme is not built yet.</p>
-            </section>
-          </>
-        );
+      case 'appearance': return <><AppearancePane faces={catalog?.faces} />
+        {desk?.has('calendar.list') && <section className="set-card"><h3>Calendar</h3>
+          <label className="look-check"><input type="checkbox" checked={desk.alerts} onChange={()=>desk.toggleAlerts()}/>Calendar reminders on this PC</label></section>}</>;
       case 'security':
         return recoveryOwner(hello?.identity) ? <FactorRecovery key={JSON.stringify([hello?.identity.gateway, hello?.identity.sub])} client={client} catalog={catalog} onReconnect={onReconnect} /> : null;
       case 'account':
         return (
           <>
             <section className="set-card">
-              <h3>Signed in</h3>
-              <dl className="facts">
+              <h3>{hello ? 'Signed in' : 'Not connected'}</h3>
+              {experts(<dl className="facts">
                 <dt>identity</dt>
                 <dd>{hello ? txt(hello.identity.sub) : 'not connected'}</dd>
                 <dt>gateway</dt>
@@ -405,13 +326,13 @@ export function SettingsView({
                 </dd>
                 <dt>how</dt>
                 <dd>This app reaches Bob over your SSH key; the broker on the server holds Bob&apos;s scoped token. The app never sees or stores it.</dd>
-              </dl>
+              </dl>)}
               <button type="button" onClick={onReconnect}>
                 Reconnect
               </button>
             </section>
             {hello?.identity.token_type === 'portal' && hello.identity.owner_controls_eligible === true && (
-              passwordReason ? <section className="set-card" aria-label="Change Bob password in a terminal">
+              passwordReason ? experts(<section className="set-card" aria-label="Change Bob password in a terminal">
                 <h3>Bob sign-in: password and two-factor</h3>
                 <p role="status">{passwordReason}</p>
               <p className="caveat">
@@ -445,7 +366,7 @@ export function SettingsView({
                   <p className="subtle">This returns the gateway to the shared password it used before.</p>
                 </details>
               </details>
-              </section> : <PasswordChange key={JSON.stringify([hello.identity.gateway, hello.identity.sub])} client={client} catalog={catalog} scope={JSON.stringify([hello.identity.gateway, hello.identity.sub])} />
+              </section>) : <PasswordChange key={JSON.stringify([hello.identity.gateway, hello.identity.sub])} client={client} catalog={catalog} scope={JSON.stringify([hello.identity.gateway, hello.identity.sub])} />
             )}
           </>
         );
@@ -453,10 +374,11 @@ export function SettingsView({
         return (
           <>
             <ModelSetup invoke={invoke} catalog={catalog} onConfigured={onConfigured} signinOnly />
+            {experts(<>
             <ProviderKeys invoke={mode === 'this_pc' ? invoke : undefined} key={JSON.stringify([hello?.identity.gateway, hello?.identity.sub])} client={client} catalog={catalog} owner={ownerEligible(hello?.identity, catalog)} scope={JSON.stringify([hello?.identity.gateway, hello?.identity.sub])} />
             <section className="set-card">
-              <h3>Windows command-line tool sign-ins</h3>
-              <p className="subtle">These show only whether Windows command-line tools have sign-in files on this PC. Bob’s runtime does not use these sign-ins. Checked by file presence only; the files are never opened.</p>
+              <h3>{windows ? 'Windows command-line' : 'Command-line'} tool sign-ins</h3>
+              <p className="subtle">These show only whether command-line tools have sign-in files on this PC. Bob’s runtime does not use these sign-ins. Checked by file presence only; the files are never opened.</p>
               <ul className="auth-list">
                 {(auths ?? []).map((row) => (
                   <li key={row.name}>
@@ -469,21 +391,28 @@ export function SettingsView({
                 {auths === null && <li className="subtle">Checking…</li>}
               </ul>
             </section>
+            </>)}
           </>
         );
       case 'models':
         return (
           <>
-            <ModelSetup invoke={invoke} catalog={catalog} onConfigured={onConfigured} />
-            <EmbedderSetup invoke={invoke} />
+            <Folded simple={look.detail==='simple'} open={!catalog?.models.length || !!modelSetupRequest} title="Add or change a model service">
+              <ModelSetup invoke={invoke} catalog={catalog} onConfigured={onConfigured} />
+            </Folded>
+            <AgentModels client={client} catalog={catalog} hello={hello} key={JSON.stringify([mode, connection?.lane?.value, hello?.identity.gateway, hello?.identity.sub])} />
+            {/* Technical, so folded in the simple view, unless the person asked for exactly this card. */}
+            {embedderRequest > 0 && <EmbedderSetup invoke={invoke} />}
+            {experts(<>
+            {!embedderRequest && <EmbedderSetup invoke={invoke} />}
             <section className="set-card">
-              <h3>Faces</h3>
+              <h3>Available agents</h3>
               <p className="subtle">The live registry — read-only.</p>
               <ul className="auth-list">
                 {(catalog?.faces ?? []).map((face) => (
                   <li key={face.id}>
                     <span className={`chip ${face.allowed === false ? 'off' : 'ok'}`}>{face.allowed === false ? 'not for this token' : 'usable'}</span>
-                    <strong>{face.name}</strong> <small>{face.id}</small>
+                    <Avatar agent={{key:face.id,name:face.name}} size={30}/> <strong>{face.name}</strong> <small>{face.id}</small>
                   </li>
                 ))}
               </ul>
@@ -505,13 +434,31 @@ export function SettingsView({
                 <p className="caveat">Registry warnings: {(catalog?.capabilities.warnings ?? []).join(' · ')}</p>
               )}
             </section>
+            </>)}
           </>
         );
+      case 'phones': {
+        const capability = hello?.operations?.['phones.list'];
+        const offered = capability ? supportsOperation(hello, 'phones.list', 1) : hello?.offers?.includes('phones.list');
+        const scope = JSON.stringify([mode, connection?.lane?.value, hello?.identity.gateway, hello?.identity.sub]);
+        return <Fragment key={scope}>
+          {!hello ? <p>{offline}</p> : offered ? <Phones client={client} /> :
+            <p>{capability?.available === false && hello.identity.token_type !== 'portal' ? ownerOnly : olderBob}</p>}
+          {mode && canManageChannels && <PhoneCard invoke={invoke} server={mode === 'server'} />}
+        </Fragment>;
+      }
       case 'connections':
         return (
           <>
-          <ServerConnection invoke={invoke} onSaved={onConnectionSaved} onLoaded={connectionLoaded} />
-            <SelfRepair invoke={invoke} settings onRepaired={onReconnect} />
+          <Folded simple={look.detail==='simple'} open={!hello} title="Where Bob runs">
+            <ServerConnection invoke={invoke} onSaved={onConnectionSaved} onLoaded={connectionLoaded} />
+          </Folded>
+          {mode && canManageChannels && <section className="row-actions" aria-label="Phone">
+            <button onClick={() => setPane('phones')}>Manage phones, Telegram and Discord</button>
+          </section>}
+          {mode === 'this_pc' && <SelfRepair invoke={invoke} settings onRepaired={onReconnect} />}
+          {experts(<>
+          {canManageChannels && <LinkedBobServer invoke={invoke} key={JSON.stringify([mode, connection?.lane?.value, hello?.identity.gateway, hello?.identity.sub])} />}
           <section className="set-card">
             <h3>Connection</h3>
             <label htmlFor="set-profile">Runtime profile</label>
@@ -532,6 +479,8 @@ export function SettingsView({
               </button>
             </div>
             {profileNote && <p className="notice">{profileNote}</p>}
+            {replacedProblems.length > 0 && <details><summary>Recent problems in full</summary>
+              <pre>{replacedProblems.map(row => new Date(row.at).toLocaleTimeString() + '  ' + row.text).join('\n')}</pre></details>}
             {(facts.length > 0 || profiles) && (
               <dl className="facts" data-testid="connection-facts">
                 {facts.map(([label, value, code]) => (
@@ -559,12 +508,19 @@ export function SettingsView({
               </dl>
             )}
           </section>
+            </>)}
           </>
         );
       case 'approvals':
         return (
+          <>
+          {mode === 'this_pc' && <PcPhoneApprovals invoke={invoke} />}
           <section className="set-card">
-            <h3>Approvals & scope</h3>
+            <h3>{look.detail==='simple' ? 'Approvals' : 'Approvals & scope'}</h3>
+            {look.detail==='simple' && <p>Choose Mode beside the message box in a project chat.
+              Suggest leaves actions for you to review later, while Approve asks before Bob changes or deletes files or runs commands that can make changes.
+              Auto lets Bob edit files and run routine checks on his own, and Yolo also allows other commands and full internet access for up to two hours.</p>}
+            {experts(<>
             <ApprovalPolicyEditor key={JSON.stringify([hello?.identity.gateway, hello?.identity.sub])} client={client} catalog={catalog} owner={ownerEligible(hello?.identity, catalog)} scope={JSON.stringify([hello?.identity.gateway, hello?.identity.sub])} />
             <ExecutionApprovals client={client} catalog={catalog} scope={JSON.stringify([hello?.identity.gateway, hello?.identity.sub])} owner={ownerEligible(hello?.identity, catalog)} />
             <p>
@@ -578,13 +534,17 @@ export function SettingsView({
               <dd>{(hello?.identity.may_not_touch ?? []).join(', ') || 'not reported'}</dd>
             </dl>
             <p className="subtle">These paths describe this identity's original scope. Approval policy can only restrict that authority further.</p>
+            <YoloWarnings />
+            </>)}
           </section>
+          </>
         );
       case 'data':
         return (
           <section className="set-card">
             <h3>Data kept on this PC</h3>
-            <p className="subtle">Things the server has no home for yet. They move to the server at the reconcile.</p>
+            <p className="subtle">This PC keeps a copy of your settings and some of your work.</p>
+            {experts(<>
             <dl className="facts">
               <dt>folder</dt>
               <dd>
@@ -599,9 +559,10 @@ export function SettingsView({
               <dt>sketches</dt>
               <dd>sketches.json — workflow sketches</dd>
               <dt>appearance</dt>
-              <dd>this window&apos;s own storage</dd>
+              <dd>{online ? 'Saved with your account and cached on this device' : 'Saved on this device'}</dd>
             </dl>
             <p className="subtle">No keys, tokens or passwords are stored in any of these.</p>
+            </>)}
           </section>
         );
     }
@@ -613,11 +574,29 @@ export function SettingsView({
         <h2>Settings</h2>
         {PANES.filter(row => row.id !== 'security' || recoveryOwner(hello?.identity)).map((row) => (
           <button key={row.id} type="button" aria-pressed={pane === row.id} onClick={() => setPane(row.id)}>
-            {row.label}
+            {row.id==='approvals' && look.detail==='simple' ? 'Approvals' : row.label}
           </button>
         ))}
       </nav>
-      <div className="settings-pane">{panel()}{appearance.experience !== 'simple' && developerNotes}</div>
+      <div className="settings-pane">
+        {pane === 'keys' && <p>Sign in to the services Bob uses to answer you.</p>}
+        {pane === 'connections' && <p>Manage how your devices connect to Bob.</p>}
+        {pane === 'approvals' && look.detail !== 'simple' && <p>Choose what Bob can do without asking you first.</p>}
+        {pane === 'models' && <p>Choose which model answers for each agent.</p>}
+        {pane === 'security' && <p>Protect your account and set up a way back in.</p>}
+        {pane === 'account' && <p>Manage how you sign in to Bob.</p>}
+        {panel()}{look.detail !== 'simple' && developerNotes}</div>
     </section>
   );
+}
+
+// The yolo dialogs' "Don't show this again" is undone here.
+function YoloWarnings() {
+  const [skipped, setSkipped] = useState(anyYoloSkipped());
+  useEffect(() => {
+    const changed = () => setSkipped(anyYoloSkipped());
+    window.addEventListener('bob-yolo-skip-changed', changed);
+    return () => window.removeEventListener('bob-yolo-skip-changed', changed);
+  }, []);
+  return <p>Yolo warnings: {skipped ? 'hidden' : 'shown'}.{skipped && <> <button type="button" onClick={resetYoloSkips}>Show yolo warnings again</button></>}</p>;
 }

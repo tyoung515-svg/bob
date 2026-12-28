@@ -171,6 +171,19 @@ async def test_source_components_are_fixed_and_report_version(rig,tmp_path,monke
         await service.command(agent,'bob_source_list',{'component':'bobclaw-core'},visible_faces=['assistant'])
 
 
+async def test_source_search_path_flows_through_authorized_inspection(rig,tmp_path,monkeypatch):
+    if os.name=='posix' and os.getuid()!=0:
+        pytest.skip('installed source ownership fixture requires root')
+    (tmp_path/'top.py').write_text('needle')
+    (tmp_path/'nested').mkdir()
+    (tmp_path/'nested'/'leaf.py').write_text('needle')
+    monkeypatch.setattr(reads,'SOURCE_ROOTS',{'bobclaw-core':tmp_path})
+    out = await command(rig,'bob_source_search',component='bobclaw-core',pattern='needle',path='nested')
+    assert out['search_incomplete'] is None and [match['path'] for match in out['matches']] == ['nested/leaf.py']
+    with pytest.raises(ResourceError):
+        await command(rig,'bob_source_search',component='bobclaw-core',pattern='needle',path='../outside')
+
+
 @pytest.mark.parametrize('state',['repository','unborn','detached','folder'])
 async def test_git_summary_uses_fixed_offline_worker_commands(rig,monkeypatch,state):
     _,auth,id,root,pool=rig
@@ -247,8 +260,13 @@ async def test_settings_are_selected_fields_not_config_dump(rig,monkeypatch):
     out=await service.command(auth,'bob_installation',{},visible_faces=['assistant'])
     assert [f['id'] for f in out['agents']]==['assistant']
     assert out['agents'][0]['default_model']=='lane-deepseek-model'
-    assert out['pc']['connected'] is None
+    assert out['pc']['connected'] is False and out['pc']['last_seen'] is None
+    assert set(out['profile']) == {'kind', 'kind_source', 'host', 'lane', 'build_id', 'linked_server_enrolled'}
+    assert out['profile']['lane'] == auth.lane and out['profile']['build_id'] == out['version']['build_id']
+    assert out['guide_topics'] == ['models', 'permissions', 'workflows', 'tasks-library-runs', 'extending-bob']
+    assert 'guide' not in out
     text=json.dumps(out)
+    assert len(text) < 5000
     assert all(word not in text for word in ('secret-canary','account_id','api_key','never-return-this',str(rig[3])))
     assert out['saved_workflows']['items'][0]['name']=='Game workflow'
 

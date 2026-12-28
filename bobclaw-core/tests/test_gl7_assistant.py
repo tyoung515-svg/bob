@@ -212,7 +212,7 @@ def test_action_card_for_conversation_faces_with_exact_contract(cards, face_id):
     assert "I'll remind you" in calendar['authority'] and "I've scheduled" in calendar['authority']
     handoff = suggestions['handoff']
     assert set(handoff['fields']) == {'type','agent','title','brief','manage','session'}
-    assert handoff['fields']['agent'] == ['builder','fixer','orchestrator']
+    assert handoff['fields']['agent'] == ['builder','fixer','orchestrator','researcher']
     assert '4000' in handoff['fields']['brief'] and '80' in handoff['fields']['title']
     assert 'unsent' in handoff['authority'] and 'review and send' in handoff['authority']
     assert 'default true' in handoff['fields']['manage']
@@ -232,6 +232,8 @@ def test_handoff_agents_are_filtered_to_installed_catalog(cards, monkeypatch, fa
     registry, card = cards
     monkeypatch.delitem(registry._faces, 'fixer')
     monkeypatch.delitem(registry._faces, 'orchestrator')
+    assert card(face)['action_suggestions']['handoff']['fields']['agent'] == ['builder', 'researcher']
+    monkeypatch.delitem(registry._faces, 'researcher')
     assert card(face)['action_suggestions']['handoff']['fields']['agent'] == ['builder']
     monkeypatch.delitem(registry._faces, 'builder')
     assert card(face)['action_suggestions']['handoff']['fields']['agent'] == []

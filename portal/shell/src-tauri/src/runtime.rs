@@ -29,6 +29,69 @@ pub(crate) fn session_budget(args: &[String], budget: Duration) -> Duration {
 }
 #[path = "runtime_upgrade.rs"]
 mod upgrade;
+#[path = "runtime_link.rs"]
+mod linked;
+#[path = "runtime_channel.rs"]
+mod channel;
+pub(crate) fn channel_mode_check(mode: &str) -> Result<(), String> { channel::this_pc(mode) }
+
+#[tauri::command]
+pub async fn runtime_channel_status(window: tauri::WebviewWindow, kind: String) -> Result<Value, String> {
+    main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || channel::request(&kind, "status", None, None, None)).await.map_err(|_| "Phone status task failed")?
+}
+#[tauri::command]
+pub async fn runtime_channel_set_token(window: tauri::WebviewWindow, kind: String, token: String, approvals: String) -> Result<Value, String> {
+    let token = SecretInput(token.into_bytes());
+    main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || channel::request(&kind, "set-token", Some(token), Some(approvals), None)).await.map_err(|_| "Phone connection task failed")?
+}
+#[tauri::command]
+pub async fn runtime_channel_pair(window: tauri::WebviewWindow, kind: String) -> Result<Value, String> {
+    main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || channel::request(&kind, "pair", None, None, None)).await.map_err(|_| "Phone pairing task failed")?
+}
+#[tauri::command]
+pub async fn runtime_channel_unpair(window: tauri::WebviewWindow, kind: String, account_id: String) -> Result<Value, String> {
+    main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || channel::request(&kind, "unpair", None, None, Some(account_id))).await.map_err(|_| "Phone removal task failed")?
+}
+#[tauri::command]
+pub async fn runtime_channel_options(window: tauri::WebviewWindow, kind: String, approvals: String) -> Result<Value, String> {
+    main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || channel::request(&kind, "options", None, Some(approvals), None)).await.map_err(|_| "Phone options task failed")?
+}
+#[tauri::command]
+pub async fn runtime_channel_clear(window: tauri::WebviewWindow, kind: String) -> Result<Value, String> {
+    main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || channel::request(&kind, "clear", None, None, None)).await.map_err(|_| "Phone disconnection task failed")?
+}
+pub(crate) fn link_mode_check(mode: &str) -> Result<(), String> { linked::this_pc(mode) }
+
+#[tauri::command]
+pub async fn runtime_link_status(window: tauri::WebviewWindow) -> Result<Value, String> {
+    main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(|| linked::request("status", None, None, None, false))
+        .await.map_err(|_| "Link status task failed")?
+}
+#[tauri::command]
+pub async fn runtime_link_probe(window: tauri::WebviewWindow, url: String) -> Result<Value, String> {
+    main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || linked::request("probe", Some(url), None, None, false))
+        .await.map_err(|_| "Link check task failed")?
+}
+#[tauri::command]
+pub async fn runtime_link_set(window: tauri::WebviewWindow, url: String, label: String, tools: Option<Vec<String>>, all_tools: bool) -> Result<Value, String> {
+    main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || linked::request("set", Some(url), Some(label), tools, all_tools))
+        .await.map_err(|_| "Link save task failed")?
+}
+#[tauri::command]
+pub async fn runtime_link_clear(window: tauri::WebviewWindow) -> Result<Value, String> {
+    main_window(&window)?;
+    tauri::async_runtime::spawn_blocking(|| linked::request("clear", None, None, None, false))
+        .await.map_err(|_| "Link removal task failed")?
+}
 
 #[tauri::command]
 pub async fn runtime_upgrade_status(app: AppHandle, window: tauri::WebviewWindow) -> Result<Value, String> {
@@ -158,13 +221,21 @@ fn parse_lane(text: &str, name: &str) -> Result<Value, String> {
 struct SecretInput(Vec<u8>);
 impl Drop for SecretInput {
     fn drop(&mut self) {
-        self.0.fill(0);
+        // Volatile stores keep the wipe from being removed as a dead store.
+        for byte in &mut self.0 { unsafe { std::ptr::write_volatile(byte, 0); } }
         self.0.clear();
     }
 }
 pub(crate) fn bounded_output(
-    mut command: std::process::Command,
+    command: std::process::Command,
     secret: Option<String>,
+    budget: Duration,
+) -> Result<(bool, Vec<u8>, Option<i32>), String> {
+    bounded_private_output(command, secret.map(|s| SecretInput(s.into_bytes())), budget)
+}
+fn bounded_private_output(
+    mut command: std::process::Command,
+    secret: Option<SecretInput>,
     budget: Duration,
 ) -> Result<(bool, Vec<u8>, Option<i32>), String> {
     use std::{
@@ -172,7 +243,6 @@ pub(crate) fn bounded_output(
         process::Stdio,
         sync::mpsc,
     };
-    let secret = secret.map(|s| SecretInput(s.into_bytes()));
     #[cfg(windows)]
     let started = (crate::windows::is_wsl_program(command.get_program()) && command.get_args().any(|a|a == "--exec")).then(Instant::now);
     let mut child = command
@@ -193,14 +263,13 @@ pub(crate) fn bounded_output(
             }
         })?;
     let deadline = Instant::now() + budget;
-    if let Some(mut secret) = secret {
+    if let Some(secret) = secret {
         let mut stdin = child.stdin.take().ok_or("WSL stdin unavailable")?;
         std::thread::spawn(move || {
             let _ = stdin
                 .write_all(&secret.0)
                 .and_then(|_| stdin.write_all(b"\n"));
-            secret.0.fill(0);
-            secret.0.clear();
+            drop(secret);
         });
     }
     let mut stdout = child.stdout.take().ok_or("WSL stdout unavailable")?;
@@ -502,6 +571,54 @@ pub async fn runtime_add_lane(
 fn model_lane() -> Result<String, String> {
     portal::local_model_lane()
 }
+
+/// Where model setup runs (SA1): the local runtime for This PC, or the connected server's
+/// runtime over the portal's SSH connection. Local-only operations (set-local, embedder)
+/// keep using `model_lane()` and still refuse a server connection.
+enum ModelTarget {
+    Local,
+    Server(portal::ServerAdmin),
+}
+/// A server round trip adds SSH setup to the runtime's own time.
+const SERVER_MODEL_BUDGET: Duration = Duration::from_secs(45);
+static SERVER_LANE: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+fn model_target() -> Result<(String, ModelTarget), String> {
+    match portal::server_admin()? {
+        Some(server) => Ok((server_lane(&server)?, ModelTarget::Server(server))),
+        None => Ok((model_lane()?, ModelTarget::Local)),
+    }
+}
+fn server_lane_receipt(bytes: &[u8]) -> Result<String, String> {
+    let value: Value = serde_json::from_slice(bytes).map_err(|_| "Invalid server lane receipt")?;
+    value["lane"].as_str().filter(|lane| portal::valid_lane(lane)).map(String::from)
+        .ok_or_else(|| "Invalid server lane receipt".into())
+}
+fn server_lane(server: &portal::ServerAdmin) -> Result<String, String> {
+    if !server.lane.is_empty() { return Ok(server.lane.clone()); }
+    if let Some((key, lane)) = SERVER_LANE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if *key == server.key { return Ok(lane.clone()); }
+    }
+    let (ok, bytes, _) = bounded_output(server.lane_command()?, None, SERVER_MODEL_BUDGET)?;
+    if !ok {
+        return Err("The server did not name its Bob lane. Its broker entry needs model setup support (--admin-lane), or set the lane in Connection settings.".into());
+    }
+    let lane = server_lane_receipt(&bytes)?;
+    *SERVER_LANE.lock().unwrap_or_else(|e| e.into_inner()) = Some((server.key.clone(), lane.clone()));
+    Ok(lane)
+}
+fn model_run(target: &ModelTarget, words: &[String], secret: Option<String>) -> Result<(bool, Vec<u8>, Option<i32>), String> {
+    match target {
+        ModelTarget::Local => admin_run(words, secret, SHORT),
+        ModelTarget::Server(server) => bounded_output(server.command(words)?, secret, SERVER_MODEL_BUDGET),
+    }
+}
+fn model_login_command(target: &ModelTarget, words: &[String]) -> Result<std::process::Command, String> {
+    match target {
+        ModelTarget::Local => model_command(words),
+        ModelTarget::Server(server) => server.command(words),
+    }
+}
 const MODEL_PROVIDERS: &[(&str, &str, &str)] = &[
     ("openai", "OpenAI (ChatGPT)", "signin"),
     ("claude", "Claude (subscription)", "signin"),
@@ -552,7 +669,10 @@ fn model_words(action: &str, lane: &str, value: Option<&str>) -> Result<Vec<Stri
     }
     let mut command = vec!["bob-model", action, lane];
     match (action, value) {
-        ("status" | "openai-login" | "openai-models" | "claude-login" | "claude-models" | "claude-logout", None) => {}
+        ("status" | "openai-login" | "openai-models" | "claude-login" | "claude-models" | "claude-logout"
+            | "set-local" | "unset-local", None) => {}
+        // A model id the relay lists (LT3); bob-model checks the same pattern.
+        ("set-local", Some(model)) if valid_local_model(model) => command.push(model),
         ("set-key", Some(provider))
             if MODEL_PROVIDERS
                 .iter()
@@ -575,6 +695,18 @@ fn model_words(action: &str, lane: &str, value: Option<&str>) -> Result<Vec<Stri
         _ => return Err("invalid model action or provider".into()),
     }
     Ok(command.into_iter().map(String::from).collect())
+}
+pub(crate) fn valid_local_model(model: &str) -> bool {
+    let b = model.as_bytes();
+    !b.is_empty() && b.len() <= 200 && b[0].is_ascii_alphanumeric()
+        && b.iter().all(|c| c.is_ascii_alphanumeric() || b"._:/@+-".contains(c))
+}
+/// Links the owner's lane to the relay (`model` = the default local model) or unlinks it.
+/// Bob's core restarts to pick it up.
+pub(crate) fn set_lane_local(enabled: bool, model: Option<&str>) -> Result<(), String> {
+    let words = model_words(if enabled { "set-local" } else { "unset-local" }, &model_lane()?, if enabled { model } else { None })?;
+    let (ok, _, _) = admin_run(&words, None, SHORT)?;
+    if ok { Ok(()) } else { Err("Bob's settings were not saved".into()) }
 }
 fn valid_signin_url(url: &str) -> bool {
     if tauri::Url::parse(url).ok().is_some_and(|p| matches!(p.host_str(), Some("claude.com" | "claude.ai"))) {
@@ -775,9 +907,9 @@ fn chatgpt_models_receipt(bytes: &[u8], lane: &str) -> Result<Value, String> {
     Ok(receipt)
 }
 fn chatgpt_models_request(model: Option<&str>) -> Result<Value, String> {
-    let lane = model_lane()?;
+    let (lane, target) = model_target()?;
     let action = if model.is_some() { "openai-set-model" } else { "openai-models" };
-    let (ok, bytes, _) = admin_run(&model_words(action, &lane, model)?, None, SHORT)?;
+    let (ok, bytes, _) = model_run(&target, &model_words(action, &lane, model)?, None)?;
     let receipt = chatgpt_models_receipt(&bytes, &lane)?;
     if ok != (receipt["ok"] == true) { return Err("ChatGPT model request failed".into()); }
     Ok(receipt)
@@ -836,7 +968,8 @@ fn claude_request_receipt(bytes: &[u8], action: &str) -> Result<Value, String> {
 async fn claude_request(window: tauri::WebviewWindow, action: &'static str, model: Option<String>) -> Result<Value, String> {
     main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let (ok, bytes, _) = admin_run(&model_words(action, &model_lane()?, model.as_deref())?, None, SHORT)?;
+        let (lane, target) = model_target()?;
+        let (ok, bytes, _) = model_run(&target, &model_words(action, &lane, model.as_deref())?, None)?;
         let receipt = claude_request_receipt(&bytes, action)?;
         if !ok { return Err("The Claude request failed. Refresh status and try again.".into()); }
         Ok(receipt)
@@ -1111,8 +1244,8 @@ fn model_command(words: &[String]) -> Result<std::process::Command, String> {
 pub async fn runtime_model_status(window: tauri::WebviewWindow) -> Result<Value, String> {
     main_window(&window)?;
     tauri::async_runtime::spawn_blocking(|| {
-        let lane = model_lane()?;
-        let (ok, bytes, _) = admin_run(&model_words("status", &lane, None)?, None, SHORT)?;
+        let (lane, target) = model_target()?;
+        let (ok, bytes, _) = model_run(&target, &model_words("status", &lane, None)?, None)?;
         if !ok {
             return Err("Model status failed".into());
         }
@@ -1140,7 +1273,10 @@ fn unix_admin_args(container: &str, words: &[String]) -> Result<Vec<String>, Str
     let valid = !container.is_empty() && container.len() <= 64
         && container.bytes().next().is_some_and(|c| c.is_ascii_alphanumeric())
         && container.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'));
-    if !valid || words.is_empty() || !matches!(words[0].as_str(), "bob-embedder" | "bob-model") {
+    let allowed = words.first().is_some_and(|word| matches!(word.as_str(), "bob-embedder" | "bob-model")
+        || (word == "bob-link" && words.get(1).is_some_and(|action| matches!(action.as_str(), "status" | "probe" | "set" | "clear")))
+        || channel::valid_words(words));
+    if !valid || !allowed {
         return Err("Invalid runtime container or operation".into());
     }
     let mut args: Vec<String> = ["exec", "-i", "-u", "root", container].map(String::from).to_vec();
@@ -1229,8 +1365,8 @@ pub async fn runtime_model_claude_login(app: AppHandle, window: tauri::WebviewWi
 }
 async fn start_model_login(app: AppHandle, window: tauri::WebviewWindow, claude: bool) -> Result<Value, String> {
     main_window(&window)?;
-    let lane = model_lane()?;
-    let command = model_command(&model_words(if claude { "claude-login" } else { "openai-login" }, &lane, None)?)?;
+    let (lane, target) = tauri::async_runtime::spawn_blocking(model_target).await.map_err(|_| "Model sign-in task failed")??;
+    let command = model_login_command(&target, &model_words(if claude { "claude-login" } else { "openai-login" }, &lane, None)?)?;
     let login = Arc::new(ModelLogin { claude, ..Default::default() });
     {
         let mut slot = MODEL_LOGIN.lock().unwrap_or_else(|e| e.into_inner());
@@ -1278,13 +1414,13 @@ pub async fn runtime_model_set_key(
 ) -> Result<Value, String> {
     main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let lane = model_lane()?;
+        let (lane, target) = model_target()?;
         let words = model_words("set-key", &lane, Some(&provider))?;
         if key.trim().is_empty() || key.len() > 16384 || key.contains(['\r', '\n', '\0']) {
             key.clear();
             return Err("Invalid API key".into());
         }
-        let (ok, bytes, _) = admin_run(&words, Some(std::mem::take(&mut key)), SHORT)?;
+        let (ok, bytes, _) = model_run(&target, &words, Some(std::mem::take(&mut key)))?;
         if !ok {
             return Err("API key was not saved".into());
         }
@@ -1300,8 +1436,9 @@ pub async fn runtime_model_set_default(
 ) -> Result<Value, String> {
     main_window(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let words = model_words("set-default", &model_lane()?, Some(&backend))?;
-        let (ok, _, _) = admin_run(&words, None, SHORT)?;
+        let (lane, target) = model_target()?;
+        let words = model_words("set-default", &lane, Some(&backend))?;
+        let (ok, _, _) = model_run(&target, &words, None)?;
         if !ok {
             return Err("Default model was not saved".into());
         }
@@ -1361,6 +1498,13 @@ fn open_signin_page(url: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sa1_server_lane_receipt_accepts_only_a_valid_lane() {
+        assert_eq!(server_lane_receipt(br#"{"lane":"sam"}"#).unwrap(), "sam");
+        for bad in [&br#"{"lane":"Sam"}"#[..], br#"{"lane":"../x"}"#, br#"{"lane":""}"#, br#"{}"#, b"not json", br#"{"lane":7}"#] {
+            assert!(server_lane_receipt(bad).is_err());
+        }
+    }
     #[test]
     fn au7_open_refuses_invalid_urls_before_os_dispatch_and_checks_shell_result() {
         for url in ["http://example.com", "https://example.com/a&calc", "file:///test", "https://user@example.com", ""] {
@@ -1567,6 +1711,12 @@ mod tests {
         assert_eq!(model_words("openai-models", "owner", None).unwrap(), ["bob-model", "openai-models", "owner"]);
         assert_eq!(model_words("openai-set-model", "owner", Some("gpt-6.1-sol")).unwrap(), ["bob-model", "openai-set-model", "owner", "gpt-6.1-sol"]);
         assert_eq!(model_args("openai-set-model", "owner", Some("gpt-6.1-sol")).unwrap(), ["-d","BoB","-u","root","--exec","bob-model","openai-set-model","owner","gpt-6.1-sol"]);
+        assert_eq!(model_args("set-local", "owner", Some("ollama/qwen3:4b")).unwrap(), ["-d","BoB","-u","root","--exec","bob-model","set-local","owner","ollama/qwen3:4b"]);
+        assert_eq!(model_args("unset-local", "owner", None).unwrap(), ["-d","BoB","-u","root","--exec","bob-model","unset-local","owner"]);
+        for bad in ["", "-x", "a b", "q\"x", "x\nLOCAL_URL=http://e", &"a".repeat(201)] {
+            assert!(model_args("set-local", "owner", Some(bad)).is_err(), "{bad:?}");
+        }
+        assert!(model_args("unset-local", "owner", Some("x")).is_err());
         for bad in ["", "-x", "a b", "a;b", "a&b", "a/b", "a\nb", "a\rb", "a\0b", "模型"] {
             assert!(model_words("openai-set-model", "owner", Some(bad)).is_err(), "{bad:?}");
         }

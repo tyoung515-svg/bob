@@ -105,7 +105,7 @@ async def test_build_and_fix_shell_root_aliases_and_check_attribution(harness, s
 
 @pytest.mark.parametrize('mode', ['auto', 'approve'])
 @pytest.mark.parametrize('args', [{'command': 'echo ready > hello.txt'}, {'command': 'ls', 'network': True}])
-async def test_nonautomatic_shell_uses_existing_approval_wait(harness, shell_transport, monkeypatch, mode, args):
+async def test_shell_uses_approval_wait_only_when_required(harness, shell_transport, monkeypatch, mode, args):
     original = ScriptedModel.ainvoke
     waits = []
 
@@ -129,7 +129,7 @@ async def test_nonautomatic_shell_uses_existing_approval_wait(harness, shell_tra
     row = await harness.new(mode=mode, checks=False)
     run = await drive(harness, row)
     assert run['status'] == 'completed', run['reason']
-    assert len(waits) == 1
+    assert bool(waits) == (mode=='approve' or args.get('network',False))
     assert len(shell_transport.dispatched) == 1
     assert not run['report']['checks']
 
@@ -219,7 +219,7 @@ async def test_all_builder_mode_branches_without_widening_workflow_grants(scope_
     monkeypatch.setattr(ctx, 'open_wait', AsyncMock(return_value='wait'))
     monkeypatch.setattr(ctx, 'close_wait', AsyncMock())
     # Static pure policy check does not need a real /workspace in this fixture.
-    monkeypatch.setattr('core.builder.policy.command_scope_reason', lambda *args: None)
+    monkeypatch.setattr('core.builder.policy.command_scope_reason', lambda *args,**kwargs: None)
     ctx.record['run'] = {'grant': {'expires_at': '2099-01-01T00:00:00Z'}}
     args = {'command': 'echo ready > hello.txt'}
     await ctx.before_tool('shell_run', args)

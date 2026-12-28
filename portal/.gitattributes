@@ -4,6 +4,10 @@
 # Keep shell scripts LF even on Windows checkouts.
 *.sh text eol=lf
 
+# The broker is copied byte for byte into the backend repo, which builds the runtime image
+# from its copy. backend/bobclaw-gateway/tests/test_day_one_broker_sync.py compares the two.
+portal-broker.py text eol=lf
+
 # Treat these as binary (no EOL/normalization, no diff).
 *.png binary
 *.jpg binary

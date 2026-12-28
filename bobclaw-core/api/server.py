@@ -18,6 +18,7 @@ LangGraph, and asyncpg pool.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import shutil
@@ -211,17 +212,23 @@ async def _build_routing_view(registry: FaceRegistry, team: Optional[str] = None
     from core.backends._lc_openai import TOOL_CAPABLE_BACKENDS
 
     rows = []
+    preferences = {}
+    if configured_mode():
+        from core.agent_models import view
+        preferences = {r['id']:r for r in view([b.row() for b in get_lane().backends.values()], registry)['agents']}
     for face in registry.all_faces():
-        resolved = await teams.resolve(
+        preference = preferences.get(face.id)
+        resolved = (preference['effective']['backend'] if preference else await teams.resolve(
             face.role, face=face, want_tools=bool(face.allowed_tools), team=team
-        )
+        ))
         rows.append(
             {
                 "id": face.id,
                 "role": face.role,
                 "preferred_backend": face.preferred_backend,
                 "resolved_backend": resolved,
-                "escalation_chain": teams.escalation_chain(face.role, face=face, team=team),
+                "escalation_chain": [] if preference else teams.escalation_chain(face.role, face=face, team=team),
+                **({k:preference[k] for k in ('assignment','effective','source','runnable','reason')} if preference else {}),
                 "tool_capable": resolved in TOOL_CAPABLE_BACKENDS,
             }
         )
@@ -278,6 +285,8 @@ async def routing_view(request: web.Request) -> web.Response:
             status=400,
         )
     view = await _build_routing_view(registry, team=team_q)
+    if request.query.get("include_lane_default") == "1" and configured_mode():
+        view["lane_default_backend"] = get_lane().default_backend
     if request.query.get("format") == "text":
         return web.Response(text=_render_routing_table(view), content_type="text/plain")
     return web.json_response(view)
@@ -951,6 +960,14 @@ async def memory_graph(request: web.Request) -> web.Response:
 
 # ─── SSE streamer (shared by /api/chat and /api/chat/approval) ────────────────
 
+def _track_progress(operation: str, *args) -> None:
+    try:
+        from core.execution import live_progress
+        getattr(live_progress, operation)(*args)
+    except Exception:
+        logger.debug("live progress %s failed; continuing", operation, exc_info=True)
+
+
 async def _stream_graph_turn(
     *,
     request: web.Request,
@@ -997,12 +1014,21 @@ async def _stream_graph_turn(
     approval_emitted = False
     disconnected = False
     stream_failed = False
+    from core.backends.provider_failure import reply_failure, stop_code
+    from core.execution.agent_turn import changes_something
+    failure = turn_id = None
+    partial = changed = False
     stopped_reason = None
     step_extensions = 0
     actual_model = None
     actual_backend = backend_override
     requested_model = model_override
     model_usage = None
+    # Process-local progress for handoff_status. Best effort: never fails a turn.
+    progress_id = graph_input.get("conversation_id") if isinstance(graph_input, dict) else None
+    if progress_id:
+        _track_progress("begin", progress_id, graph_input.get("user_id"), face_id,
+                        graph_input.get("request_id"))
 
     try:
         # stream_mode is a list → each item is a (mode, payload) tuple.
@@ -1017,10 +1043,13 @@ async def _stream_graph_turn(
 
             # ── Per-token deltas from execute_node's stream writer ───────────
             if mode == "custom":
+                if progress_id:
+                    _track_progress("observe", progress_id, chunk)
                 if isinstance(chunk, dict) and chunk.get("type") == "token":
                     delta = chunk.get("content") or ""
                     if delta:
                         full_response.append(delta)
+                        partial |= bool(delta.strip())
                         if not await _safe_write(
                             response,
                             _sse_line(
@@ -1038,6 +1067,7 @@ async def _stream_graph_turn(
                 # extra keys like flight_id/ts are ignored). Gated ⇒ a council turn without
                 # emit_events streams exactly what it does today (byte-identical).
                 elif isinstance(chunk, dict) and chunk.get("type") == "question":
+                    partial = False  # the preceding segment is saved separately
                     # S2 (2026-10-27): a mid-turn question for the operator. The
                     # turn is parked in core until an answer arrives on
                     # POST /chat/questions/{id}/answer.
@@ -1057,10 +1087,17 @@ async def _stream_graph_turn(
                     if not await _safe_write(response, _sse_line(chunk), thread_id):
                         disconnected = True
                 elif isinstance(chunk, dict) and chunk.get("type") in {"tool_activity", "builder_wait"}:
+                    if chunk.get("type") == "tool_activity" and chunk.get("phase") == "result":
+                        changed |= changes_something(chunk.get("tool"))
                     # S1 (2026-10-27): forward the tool-loop trail verbatim. Additive:
                     # clients that do not know the frame ignore it, and it carries no
                     # secrets beyond a bounded preview the operator already owns.
                     if not await _safe_write(response, _sse_line(chunk), thread_id):
+                        disconnected = True
+                elif isinstance(chunk, dict) and chunk.get("type") == "tool_ledger" and not chunk.get("helper"):
+                    # O1b: the turn's tool ledger; the gateway stores it with the reply.
+                    if isinstance(chunk.get("text"), str) and not await _safe_write(
+                            response, _sse_line({"type": "tool_ledger", "text": chunk["text"]}), thread_id):
                         disconnected = True
                 elif (
                     emit_council_events
@@ -1079,6 +1116,15 @@ async def _stream_graph_turn(
                     continue
                 if update.get("stopped_reason"):
                     stopped_reason = update["stopped_reason"]
+                problem = update.get("failure") or {}
+                code = problem.get("code") or stop_code(update.get("stopped_reason"))
+                if update.get("flight_refused"):
+                    code = "budget_used"
+                if code or update.get("error"):
+                    failure = reply_failure(code or update.get("error_type"), retry_at=problem.get("retry_at"),
+                                            partial=partial, changed=changed)
+                    turn_id = update.get("turn_id") or turn_id or uuid.uuid4().hex
+                    stopped_reason = stopped_reason or failure["code"]
                 if "step_extensions" in update:
                     step_extensions = update["step_extensions"]
 
@@ -1097,14 +1143,12 @@ async def _stream_graph_turn(
                         # or the answer double-emits (the 4f7d8f4 streaming-drop
                         # class, inverted). The answer still rides "messages" into
                         # checkpoint state for these nodes.
-                        # Failed execute replies do not pass through the token
-                        # writer, including failures after partial output.
-                        if node_name in ("execute", "synthesize", "council", "ground",
-                                         "debate_converge") and not (
-                                node_name == 'execute' and update.get('error')):
+                        # Send failure copy separately. Previously streamed words stand alone.
+                        if failure or node_name in ("execute", "synthesize", "council", "ground", "debate_converge"):
                             continue
                         text = msg["content"]
                         full_response.append(text)
+                        partial |= bool(text.strip())
                         if not await _safe_write(
                             response,
                             _sse_line(
@@ -1124,16 +1168,16 @@ async def _stream_graph_turn(
 
                 if update.get("error"):
                     logger.warning('Chat state error conversation_id=%s turn_id=%s face=%s backend=%s node=%s error_type=%s',
-                                   thread_id, update.get('turn_id'), face_id, backend_override,
+                                   thread_id, turn_id, face_id, backend_override,
                                    node_name, update.get('error_type') or 'state_error')
                     if not await _safe_write(
                         response,
                         _sse_line(
                             {**error_event(
-                                str(update["error"]),
+                                failure["text"],
                                 code="state_error",
                             ), 'error_type': update.get('error_type') or 'state_error',
-                                'turn_id': update.get('turn_id')}
+                                'turn_id': turn_id, 'failure': failure}
                         ),
                         thread_id,
                     ):
@@ -1171,15 +1215,27 @@ async def _stream_graph_turn(
             "client disconnected mid-stream, conversation=%s", thread_id,
         )
         disconnected = True
+    except asyncio.CancelledError:
+        if progress_id:
+            _track_progress("end", progress_id, "stopped")
+        raise
     except Exception as exc:
         stream_failed = True
-        logger.exception("chat stream failed")
+        turn_id = turn_id or uuid.uuid4().hex
+        safe = RuntimeError(type(exc).__name__)
+        logger.exception("Chat stream failed conversation_id=%s turn_id=%s", thread_id, turn_id,
+                         exc_info=(type(safe), safe, exc.__traceback__))
+        failure = reply_failure('internal_error', partial=partial, changed=changed)
         try:
             await response.write(
-                _sse_line(error_event(f"stream error: {exc}", code="stream_error"))
+                _sse_line(dict(error_event(failure["text"], code="stream_error"), failure=failure, turn_id=turn_id))
             )
         except ConnectionResetError:
             pass
+
+    if progress_id:
+        _track_progress("end", progress_id, "disconnected" if disconnected else "error" if stream_failed
+                        else "approval_requested" if approval_emitted else stopped_reason or "complete")
 
     if disconnected:
         try:
@@ -1198,7 +1254,28 @@ async def _stream_graph_turn(
         approvals.pop(consume_approval_id, None)
 
     if turn_completed:
+        # Threads belong to one turn, including any approval resumes. Live
+        # questions await inside astream. Never delete an interrupted thread.
+        if thread_id not in approvals.values() and getattr(graph, "checkpointer", None):
+            try:
+                from core.execution.chat_records import POOL
+                from core.execution.workflow_context import conversation_run, current
+                snapshot = await graph.aget_state(config)
+                state = snapshot.values
+                # workflow_context is a chat tool grant, present even on
+                # ordinary owner turns. Check actual workflow ownership.
+                if (not snapshot.next and not snapshot.tasks and not snapshot.interrupts
+                        and not state.get("approval_required") and not state.get("parked")
+                        and current.get() is None
+                        and not await conversation_run(POOL, state.get("user_id"), state.get("conversation_id"))):
+                    await graph.checkpointer.adelete_thread(thread_id)
+            except Exception:
+                logger.warning("Could not release completed turn checkpoints", exc_info=True)
         try:
+            if failure and not partial:
+                # A legacy direct SSE client still sees the explanation exactly once.
+                await response.write(_sse_line(dict(chunk_event(content=failure["text"],
+                    model=model_override, backend=backend_override), failure_text=True)))
             await response.write(
                 _sse_line(
                     {**message_complete_event(
@@ -1211,6 +1288,7 @@ async def _stream_graph_turn(
                     ), "step_extensions": step_extensions,
                     "requested_model": requested_model, "provider_reported_model": actual_model,
                     **({"model_usage": model_usage} if model_usage else {}),
+                    **({"failure": failure, "turn_id": turn_id} if failure else {}),
                     **({"stopped_reason": stopped_reason} if stopped_reason else {})}
                 )
             )
@@ -1225,6 +1303,15 @@ async def _stream_graph_turn(
 
 
 # ─── Scope ingress (Neck Beard P3) ────────────────────────────────────────────
+
+def _recent_tool_ledgers(history) -> list[str]:
+    """O1b: the tool ledgers the gateway stored with the last few replies (never fails the turn)."""
+    try:
+        from core.tools.results import recent_ledgers
+        return recent_ledgers(history)
+    except Exception:
+        return []
+
 
 def _resolve_ingress_scope(
     scope: Optional[dict], vouch: Optional[str], secret: str
@@ -1273,7 +1360,61 @@ def _resolve_ingress_scope(
 
 # ─── /api/chat — SSE streaming turn (B1b) ─────────────────────────────────────
 
+_LIVE_CHAT = web.AppKey("live_chat_requests", dict)
+_STOPPED_CHAT = web.AppKey("stopped_chat_requests", set)
+
+
+@routes.post("/api/chat/stop-live")
+async def stop_live_chat(request):
+    from core.execution import chat_cancel
+    identifier = chat_cancel.verified(request.headers.get(chat_cancel.HEADER), config.BOBCLAW_SECRET)
+    if identifier is None:
+        return web.Response(status=403)
+    active = request.app[_LIVE_CHAT]
+    task = active.get(identifier)
+    if task is not None:
+        if not task.done() and not task.cancelling():
+            task.cancel()
+        await asyncio.shield(asyncio.gather(task, return_exceptions=True))
+    else:
+        # The stop can arrive just before core starts reading the original POST.
+        # Its random, signed identifier is specific to this relay invocation.
+        stopped = request.app[_STOPPED_CHAT]
+        if identifier not in stopped:
+            stopped.add(identifier)
+            asyncio.get_running_loop().call_later(60, stopped.discard, identifier)
+    return web.Response(status=204)
+
+
 @routes.post("/api/chat")
+async def registered_chat(request):
+    from core.execution import chat_cancel
+    # The gateway can forward six million characters (up to twelve bytes
+    # each in escaped JSON), plus row metadata and recent tool ledgers.
+    # Only this route needs more than aiohttp's 1 MiB default.
+    request = request.clone(client_max_size=96 * 1024 * 1024)
+    token = request.headers.get(chat_cancel.HEADER)
+    if token is None:
+        return await chat(request)
+    identifier = chat_cancel.verified(token, config.BOBCLAW_SECRET)
+    if identifier is None:
+        return web.Response(status=403)
+    active = request.app[_LIVE_CHAT]
+    if identifier in active or identifier in request.app[_STOPPED_CHAT]:
+        return web.Response(status=409)
+    task = asyncio.create_task(chat(request))
+    active[identifier] = task
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        if not task.done() and not task.cancelling():
+            task.cancel()
+        await asyncio.shield(asyncio.gather(task, return_exceptions=True))
+        raise
+    finally:
+        active.pop(identifier, None)
+
+
 async def chat(request: web.Request) -> web.StreamResponse:
     """Stream a single LangGraph turn to the client as Server-Sent Events.
 
@@ -1313,7 +1454,20 @@ async def chat(request: web.Request) -> web.StreamResponse:
             status=400,
         )
     conversation_id = (payload.get("conversation_id") or "").strip()
-    content = (payload.get("content") or "").strip()
+    from core.execution import wake_context
+    wake = wake_context.verified(payload, config.BOBCLAW_SECRET)
+    from core.execution import timer_context
+    timers = timer_context.verified(payload, config.BOBCLAW_SECRET)
+    if payload.get("source") in ("wake", "owner_fold") and wake is None:
+        return web.json_response(error_event("Invalid service turn context", code="invalid_wake_context"), status=403)
+    autonomous_wake = bool(wake and wake["source"] == "wake")
+    from core.channel_origin import verified
+    content = payload.get('content') or ''
+    origin = verified(payload,config.BOBCLAW_SECRET)
+    if timers is not None:
+        timers = dict(timers, may_change=bool(origin and not autonomous_wake and payload["channel_origin"]["may_change"]))
+    if not origin or origin == "pc":
+        content = content.strip()
     if not conversation_id or not content:
         return web.json_response(
             error_event(
@@ -1334,7 +1488,9 @@ async def chat(request: web.Request) -> web.StreamResponse:
                 rows = json.loads((await list_available_models(request)).text)
                 validate_pin(rows, backend_override, model_override)
         except ValueError as exc:
-            return web.json_response(error_event(str(exc), code='invalid_pin'), status=400)
+            from core.backends.provider_failure import reply_failure
+            failure = reply_failure(getattr(exc, 'failure_code', None) or 'model_stopped')
+            return web.json_response(dict(error_event(failure['text'], code='invalid_pin'), failure=failure), status=400)
     # JOAT v0: optional per-conversation team pin (role→backend fleet). None/absent
     # ⇒ the process default (BOBCLAW_TEAM env, else per-face) — no behaviour change.
     team_pin = (payload.get("team") or None)
@@ -1347,6 +1503,10 @@ async def chat(request: web.Request) -> web.StreamResponse:
     # -> project). Spliced into the system prompt by execute_node. None/absent
     # when the conversation has no project.
     project_instructions = payload.get("project_instructions") or None
+    from core.channel_origin import system_instruction
+    phone_instruction = system_instruction(payload, config.BOBCLAW_SECRET)
+    if phone_instruction:
+        project_instructions = '\n\n'.join(filter(None, [project_instructions,phone_instruction]))
     # U5 Ask-Bob helper bubble: the screen the user is viewing, forwarded by the gateway
     # ({"page", "snapshot"}). execute_node splices it as a front-adjacent system card ONLY
     # when config.PAGE_CONTEXT_ENABLED is on (flag off ⇒ prompt assembly byte-identical).
@@ -1396,7 +1556,7 @@ async def chat(request: web.Request) -> web.StreamResponse:
     # plus an HMAC vouch it minted with the shared BOBCLAW_SECRET. Honor the scope ONLY
     # when the vouch validates (else strip → destructive sub-actions fall back to human).
     # A direct-to-core caller cannot forge the vouch, so it cannot self-grant auto_actions.
-    resolved_scope = _resolve_ingress_scope(
+    resolved_scope = None if autonomous_wake else _resolve_ingress_scope(
         payload.get("scope"), payload.get("scope_vouch"), config.BOBCLAW_SECRET
     )
 
@@ -1408,6 +1568,7 @@ async def chat(request: web.Request) -> web.StreamResponse:
 
     initial_messages: list[dict] = []
     history_fit: dict | None = None
+    cli_history = {}
     if history:
         # Fit the history to the model's real context window (not a fixed 2K tokens). The backend is
         # a hint at this point; core.context.enforce_backend_limits re-checks the backend actually called.
@@ -1420,6 +1581,7 @@ async def chat(request: web.Request) -> web.StreamResponse:
         prior_conversation, history_fit = build_prior_conversation(
             history,
             preferred_backend=_preferred_backend,
+            cli_history=cli_history,
             backend_override=backend_override,
             conversation_id=conversation_id,
             user_id=user_id,
@@ -1437,20 +1599,30 @@ async def chat(request: web.Request) -> web.StreamResponse:
 
             _logging_ctx.getLogger(__name__).debug("context: history indexing failed", exc_info=True)
 
+    if wake:
+        initial_messages.append(wake_context.prompt(wake))
+
     initial_state = {
         "messages": initial_messages,
         "task": content,
         "conversation_id": conversation_id,
         "request_id": payload.get("request_id") if isinstance(payload.get("request_id"), str) else None,
         "stopped_reason": None,
+        "failure": None,
         "step_extensions": 0,
-        "step_questions_allowed": payload.get("step_questions_allowed") is True,
+        "step_questions_allowed": not autonomous_wake and payload.get("step_questions_allowed") is True,
+        **({"turn_origin": "wake"} if autonomous_wake else {}),
         "user_id": user_id,
         "history_fit": history_fit,
+        "cli_history": cli_history,
+        # O1b: the tool ledgers the gateway stored with recent replies.
+        "tool_ledgers": _recent_tool_ledgers(history),
         "face_id": face_id,
         "selected_face_id": face_id,
+        **({"phone_chat": True} if phone_instruction else {}),
         "model_override": model_override,
         "model_effort": payload.get("effort"),
+        **({"model_effort_backend": payload["effort_backend"]} if payload.get("effort_backend") else {}),
         "backend_override": backend_override,
         "team": team_pin,
         "profile_name": profile_pin,
@@ -1473,6 +1645,8 @@ async def chat(request: web.Request) -> web.StreamResponse:
         # execute_node only under config.PAGE_CONTEXT_ENABLED (flag off ⇒ byte-identical).
         "page_context": page_context,
         "work_context": payload.get("work_context"),
+        "timer_context": timers,
+        "owner_zone": payload.get("owner_zone"),
         "work_context_vouch": payload.get("work_context_vouch"),
         "workflow_context": payload.get("workflow_context"),
         "workflow_context_vouch": payload.get("workflow_context_vouch"),
@@ -1501,6 +1675,17 @@ async def chat(request: web.Request) -> web.StreamResponse:
 # ─── /api/chat/approval — resume interrupted graph (B1c) ──────────────────────
 
 _VALID_DECISIONS = {"approve", "reject"}
+
+
+@routes.post("/api/chat/suggest")
+async def suggest_reply(request: web.Request) -> web.Response:
+    from core.context.suggestion import receive
+    try:
+        body = await request.json()
+    except ValueError:
+        raise web.HTTPBadRequest() from None
+    status, result = await receive(body, config.BOBCLAW_SECRET)
+    return web.json_response(result, status=status)
 
 
 @routes.post("/api/chat/index")
@@ -1663,6 +1848,8 @@ def build_app(
     app[ROUTER_KEY] = router if router is not None else LocalModelRouter()
     app[APPROVALS_KEY] = {}
     app[APPROVALS_IN_FLIGHT_KEY] = set()
+    app[_LIVE_CHAT] = {}
+    app[_STOPPED_CHAT] = set()
     if graph is not None:
         app[GRAPH_KEY] = graph
     if pg_pool is not None:
@@ -1674,4 +1861,6 @@ def build_app(
     app.add_routes(workflow_tool_routes)
     from core.inspection_api import router as inspection_routes
     app.add_routes(inspection_routes)
+    from core.tools.agent_models import router as agent_model_routes
+    app.add_routes(agent_model_routes)
     return app

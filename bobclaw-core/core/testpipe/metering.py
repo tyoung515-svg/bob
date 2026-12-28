@@ -5,7 +5,7 @@ token+USD estimate onto a :class:`CostMeter`. Reuses the proven ``_cost.usd_for`
 rate table (the same basis the council cost meter, MS5-C1, uses) so the pipe's
 per-config $ number is rate-consistent. Like the council meter this is an ESTIMATE
 (the send seam drops real provider ``usage``, COST-1), NOT a metered draw — the
-LIVE sweep's real-cost capture (SPEC §10) is Travis's, deferred.
+LIVE sweep's real-cost capture (SPEC §10) is the owner's, deferred.
 """
 from __future__ import annotations
 

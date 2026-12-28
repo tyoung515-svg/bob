@@ -638,7 +638,7 @@ async def test_chat_empty_stream_raises_runtime_error():
 async def test_chat_error_body_in_stream_raises_runtime_error():
     """Non-SSE JSON error body in a streaming response (e.g. LM Studio
     returning plain JSON instead of SSE for an unloaded model) must raise
-    RuntimeError with the upstream error message."""
+    RuntimeError without the upstream error message."""
     router = LocalModelRouter()
     backend = LocalBackendInfo(
         name="lmstudio", url=LMSTUDIO_URL,
@@ -658,7 +658,7 @@ async def test_chat_error_body_in_stream_raises_runtime_error():
         return cm
 
     with patch("aiohttp.ClientSession.post", side_effect=fake_post):
-        with pytest.raises(RuntimeError, match="OOM"):
+        with pytest.raises(RuntimeError, match="model stopped"):
             async for _ in router.chat(
                 messages=[{"role": "user", "content": "hello"}],
                 model="qwen3.5-2b",
@@ -687,7 +687,7 @@ async def test_chat_non_stream_error_body_raises_runtime_error():
         return cm
 
     with patch("aiohttp.ClientSession.post", side_effect=fake_post):
-        with pytest.raises(RuntimeError, match="Model not loaded"):
+        with pytest.raises(RuntimeError, match="model stopped"):
             async for _ in router.chat(
                 messages=[{"role": "user", "content": "hello"}],
                 model="qwen3.5-2b",

@@ -7,6 +7,8 @@ import json
 import uuid
 from datetime import datetime
 from .models import ExecutionError, canonical, digest
+from .workflow_children import WorkflowChildren, refuse
+from .workflow_receipts import compact_stage_envelopes
 
 
 def decoded(value):
@@ -18,7 +20,18 @@ def timestamp(value):
     return datetime.fromisoformat(value.replace('Z','+00:00')) if isinstance(value,str) else value
 
 
-class WorkflowStore:
+class WorkflowStore(WorkflowChildren):
+    async def wf_wake_enrollment(self, c, auth, origin):
+        if not await c.fetchval("SELECT to_regprocedure('close_workflow_wait_wake(text,text,text,text)') IS NOT NULL"):
+            return None
+        row = await c.fetchrow('''SELECT project_id FROM conversations WHERE id=$1 AND user_id=$2
+            AND NOT is_archived AND COALESCE(face_id,'assistant') IN ('assistant','planner')''',
+            uuid.UUID(origin), auth.owner)
+        if row is not None:
+            return {'project_id': str(row['project_id']) if row['project_id'] else None,
+                    'credential_epoch': auth.credential_epoch}
+        return None
+
     async def wf_clock(self,c):
         return await c.fetchval('SELECT clock_timestamp()')
 
@@ -47,7 +60,9 @@ class WorkflowStore:
             row = await c.fetchrow('SELECT * FROM agent_runs WHERE lane=$1 AND owner=$2 AND id=$3 FOR UPDATE',
                                    auth.lane, auth.owner, identifier)
             if row and auth.permits(row) and row['topology'] == 'workflow/v1':
-                record = decoded(row['workflow_state'])
+                record = compact_stage_envelopes(decoded(row['workflow_state']))
+                record['run']['event_seq'] = await self.wf_event_position(c, auth.lane, auth.owner, identifier)
+                record['run']['revision'] = row['revision']
                 if not record['run'].get('proposal_id'):
                     # Pre-BU14 JSON snapshots omit this link. The original grant
                     # already stores it durably; scope the lookup like the run.
@@ -94,6 +109,11 @@ class WorkflowStore:
                 grant_id=$6,grant_revision=CASE WHEN $6::text IS NULL THEN NULL ELSE 1 END
                 WHERE lane=$1 AND owner=$2 AND id=$3''', auth.lane, auth.owner, p['id'], canonical(record),
                 p['state']=='granted',record.get('grant_id'))
+
+    async def wf_entry_proposal(self, c, auth, old, new):
+        await c.execute("""UPDATE work_entry_runs SET proposal_id=$4
+            WHERE lane=$1 AND owner=$2 AND proposal_id=$3 AND run_id IS NULL""",
+            auth.lane, auth.owner, old, new)
 
     async def wf_start(self, c, auth, record, proposal):
         """All inserts and proposal consumption share the caller's transaction."""
@@ -148,6 +168,22 @@ class WorkflowStore:
             auth.lane, auth.owner, w['id'], canonical(record), w['status'], w['reason'], w['revision'], w['event_seq'],
             timestamp(w['updated_at']), w['status'] if w['status'] in TERMINAL else None,
             int(w['budget']['active_seconds']*1000))
+        # Gate decisions can end a run without going through the controller.
+        if w['status'] in TERMINAL and await c.fetchval('''SELECT EXISTS(
+                SELECT 1 FROM workflow_workspace_leases WHERE lane=$1 AND owner=$2
+                AND run_id=$3 AND NOT quarantined)''', auth.lane, auth.owner, w['id']):
+            await self.wf_cleanup(c, w, auth, record)
+
+    async def wf_recover_leases(self, c):
+        from types import SimpleNamespace
+        from .workflows import TERMINAL
+        rows = await c.fetch('''SELECT r.id,r.owner,r.workflow_state FROM agent_runs r
+            JOIN workflow_workspace_leases l ON (l.lane,l.owner,l.run_id)=(r.lane,r.owner,r.id)
+            WHERE r.lane=$1 AND r.topology='workflow/v1' AND r.status=ANY($2::text[])
+            AND NOT l.quarantined FOR UPDATE OF r,l''', self.lane, list(TERMINAL))
+        for row in rows:
+            scope = SimpleNamespace(lane=self.lane, owner=row['owner'])
+            await self.wf_cleanup(c, row, scope, decoded(row['workflow_state']))
 
     async def wf_grant_active(self,c,auth,identifier):
         return await c.fetchval('''SELECT NOT revoked AND expires_at>clock_timestamp() FROM agent_execution_grants
@@ -158,10 +194,46 @@ class WorkflowStore:
             VALUES($1,$2,$3,$4,$5,$6::jsonb,$7::timestamptz)''', auth.lane, auth.owner, event['run_id'], event['seq'],
             event['kind'], canonical(event), timestamp(event['at']))
 
+    async def wf_event_position(self,c,lane,owner,run_id):
+        return await c.fetchval('''SELECT coalesce(max(seq),0) FROM agent_run_events
+            WHERE lane=$1 AND owner=$2 AND run_id=$3''',lane,owner,run_id)
+
+    async def wf_stream_position(self,c,row):
+        keys=(row['lane'],row['owner'],row['id'])
+        revision=await c.fetchval('''SELECT revision FROM agent_runs WHERE lane=$1 AND owner=$2 AND id=$3
+            AND generation=$4 AND controller=$5 AND lease_until>clock_timestamp() FOR UPDATE''',
+            *keys,row['generation'],row['controller'])
+        if revision is None:
+            raise ExecutionError('stale_controller',409)
+        # The run lock orders these appends with state transitions and other
+        # stages. The event journal owns the live sequence, without a run write.
+        return await self.wf_event_position(c,*keys),revision
+
+    async def wf_stage_times(self,c,auth,run_id,keys):
+        rows=await c.fetch('''SELECT detail->>'stage_key' AS stage_key,
+            min(created_at) FILTER (WHERE detail->'payload'->'stage'->>'state' IN ('running','waiting')) AS started_at,
+            max(created_at) FILTER (WHERE detail->'payload'->'stage'->>'state'
+                IN ('succeeded','failed','unknown','stopped','skipped','interrupted','blocked','expired')) AS finished_at
+            FROM agent_run_events WHERE lane=$1 AND owner=$2 AND run_id=$3
+            AND kind='stage_state' AND detail->>'stage_key'=ANY($4::text[]) GROUP BY 1''',
+            auth.lane,auth.owner,run_id,keys)
+        return {row['stage_key']:{k:row[k].isoformat() for k in ('started_at','finished_at') if row[k]}
+                for row in rows}
+
     async def wf_events(self, c, auth, run_id, after, limit):
-        rows = await c.fetch('''SELECT detail FROM agent_run_events WHERE lane=$1 AND owner=$2 AND run_id=$3
+        rows = await c.fetch('''SELECT seq,kind,detail,created_at FROM agent_run_events WHERE lane=$1 AND owner=$2 AND run_id=$3
             AND seq>$4 ORDER BY seq LIMIT $5''', auth.lane, auth.owner, run_id, after, limit)
-        return [decoded(r['detail']) for r in rows]
+        events=[]
+        for row in rows:
+            entry=decoded(row['detail'])
+            if 'seq' not in entry:
+                # Old shared-ledger writes have only a payload, with no
+                # historical revision to report.
+                entry={'run_id':run_id,'seq':row['seq'],'revision':0,'kind':row['kind'],
+                       'at':row['created_at'].isoformat(),'stage_key':None,
+                       'conversation_id':None,'request_id':None,'payload':entry}
+            events.append(entry)
+        return events
 
     async def wf_stop(self, c, auth, record, *, release_holds=True):
         w = record['run']; keys = (auth.lane, auth.owner, w['id'])
@@ -189,8 +261,22 @@ class WorkflowStore:
             canonical({'stage_key':stage['key'],'kind':stage['kind']}),canonical(stage),
             uuid.UUID(stage['conversation_id']) if stage.get('conversation_id') else None,
             uuid.UUID(stage['request_id']) if stage.get('request_id') else None)
+        await self.wf_child_checkpoint(c,auth,run_id,stage)
 
     async def wf_open_wait(self,c,auth,run_id,stage,wait):
+        keys=(auth.lane,auth.owner,run_id)
+        if stage.get('child_id'): wait['child_id']=stage['child_id']
+        # Child waits draw their already held slot, including recovery after a
+        # restart. Other waits must fit too; existing waits are never dropped.
+        from .limits import value
+        held=await c.fetchval('''SELECT EXISTS(SELECT 1 FROM workflow_children WHERE lane=$1 AND owner=$2
+            AND run_id=$3 AND id=$4 AND wait_reserved)''',*keys,stage.get('child_id'))
+        if not held and await self.wf_wait_occupancy(c,keys)>=value('workflow.wait_capacity'):
+            refuse('wait_capacity')
+        if held:
+            if await c.fetchval("SELECT EXISTS(SELECT 1 FROM workflow_waits WHERE lane=$1 AND owner=$2 AND run_id=$3 AND ordinal=$4 AND state='open')",*keys,stage['ordinal']):
+                refuse('wait_capacity')
+            wait['child_id']=stage['child_id']
         await c.execute('''INSERT INTO workflow_waits(lane,owner,id,run_id,ordinal,kind,record_id,checkpoint_digest,state,expires_at,view)
             VALUES($1,$2,$3,$4,$5,$6,$7,$8,'open',$9,$10::jsonb)''',auth.lane,auth.owner,wait['wait_id'],run_id,
             stage['ordinal'],wait['kind'],wait['record_id'],digest(stage),timestamp(wait['expires_at']),canonical(wait))
@@ -208,18 +294,23 @@ class WorkflowStore:
             row['lane'],row['owner'],row['id'],row['generation'],row['controller'])
 
     async def wf_charge(self,c,row,stage,binding,prompt,record):
-        """Charge one model request under the existing root and project holds."""
+        """Charge the leaf and its ancestors once, before transport."""
         keys=(row['lane'],row['owner'],row['id'])
         await self._lock_pools(c,keys)
-        chain=await self._chain(c,keys,'root')
+        if stage.get('child_id'):
+            await self.wf_validate_child(c,row,record,stage,stage['child_spec'],binding)
+        allocation=stage.get('allocation_id','root')
+        chain=await self._chain(c,keys,allocation)
         root=chain[0]
         if root['allowance']-root['consumed']-root['reserved']-root['delegated']<1:
             raise ExecutionError('call_budget_exhausted',409)
         identifier=str(uuid.uuid4())
         await c.execute('''INSERT INTO agent_attempts(lane,owner,run_id,id,ordinal,generation,binding,input_digest,
-            state,allocation_id,round_index,dispatched_at) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,'dispatched','root',$9,clock_timestamp())''',
-            *keys,identifier,stage['ordinal'],row['generation'],canonical(binding),digest(prompt),stage.get('calls',0))
-        await c.execute("UPDATE agent_budget_allocations SET consumed=consumed+1 WHERE lane=$1 AND owner=$2 AND run_id=$3 AND id='root'",*keys)
+            state,allocation_id,round_index,dispatched_at) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,'dispatched',$10,$9,clock_timestamp())''',
+            *keys,identifier,stage['ordinal'],row['generation'],canonical(binding),digest(prompt),stage.get('calls',0),allocation)
+        for index,account in enumerate(chain):
+            await c.execute('''UPDATE agent_budget_allocations SET consumed=consumed+1,delegated=delegated-$5
+                WHERE lane=$1 AND owner=$2 AND run_id=$3 AND id=$4''',*keys,account['id'],0 if index==0 else 1)
         await c.execute('UPDATE agent_budget_accounts SET consumed=consumed+1 WHERE lane=$1 AND owner=$2 AND run_id=$3',*keys)
         for hold in await c.fetch('SELECT * FROM agent_pool_holds WHERE lane=$1 AND owner=$2 AND run_id=$3',*keys):
             if hold['remaining']<1: raise ExecutionError('pool_shortfall',409)
@@ -251,6 +342,27 @@ class WorkflowStore:
             uuid.UUID(stage['conversation_id']),role,content,canonical({'kind':'workflow_stage','run_id':run_id,
             'stage_key':stage['key'],'request_id':stage['request_id']}))
 
+    async def wf_reply_piece(self,c,run_id,stage,segment,content,finished):
+        # Use a distinct ID namespace from the pre-WF1 token-per-row history.
+        identifier=uuid.uuid5(uuid.NAMESPACE_URL,run_id+'/'+stage['key']+'/'+stage['request_id']+'/reply/'+str(segment))
+        metadata={'kind':'workflow_stage','run_id':run_id,'stage_key':stage['key'],
+                  'request_id':stage['request_id'],'workflow_streaming':not finished}
+        return await c.execute('''INSERT INTO messages(id,conversation_id,role,content,metadata)
+            VALUES($1,$2,$3,$4,$5::jsonb) ON CONFLICT(id) DO UPDATE
+            SET content=EXCLUDED.content,metadata=EXCLUDED.metadata
+            WHERE messages.metadata->>'workflow_streaming'='true'
+              AND ((length(EXCLUDED.content)>length(messages.content)
+                    AND left(EXCLUDED.content,length(messages.content))=messages.content)
+                OR (EXCLUDED.content=messages.content AND EXCLUDED.metadata->>'workflow_streaming'='false'))''',
+            identifier,uuid.UUID(stage['conversation_id']),'assistant',content,canonical(metadata)) == 'INSERT 0 1'
+
+    async def wf_finish_interrupted_reply(self,c,stage):
+        if stage.get('conversation_id') and stage.get('request_id'):
+            await c.execute('''UPDATE messages SET metadata=jsonb_set(metadata,'{workflow_streaming}','false'::jsonb)
+                WHERE conversation_id=$1 AND role='assistant' AND metadata->>'kind'='workflow_stage'
+                AND metadata->>'request_id'=$2 AND metadata->>'workflow_streaming'='true' ''',
+                uuid.UUID(stage['conversation_id']),stage['request_id'])
+
     async def wf_writer(self,c,row,auth,record,stage):
         from .workflow_context import mutation_lock,writer_guard
         project=record['run']['project_id']
@@ -277,6 +389,12 @@ class WorkflowStore:
         unresolved=await c.fetchval('''SELECT EXISTS(SELECT 1 FROM worker_job_attempts WHERE lane=$1 AND owner=$2 AND run_id=$3
             AND (outcome NOT IN ('succeeded','failed','timed_out','cancelled') OR cleanup IS DISTINCT FROM 'idle_proved'))''',*keys)
         if unresolved: return False
+        if (record['run'].get('history') or {}).get('apply_intent',{}).get('state')=='intent':
+            # A failed partial apply must not release the canonical workspace
+            # to another writer before its preimages have been reconciled.
+            release_workspace=False
+            await c.execute('''UPDATE workflow_workspace_leases SET quarantined=TRUE
+                WHERE lane=$1 AND owner=$2 AND run_id=$3''',*keys)
         await c.execute('''UPDATE builder_approvals SET execution_state='stopped',result=$4::jsonb
             WHERE lane=$1 AND owner=$2 AND execution_state IN ('running','unknown') AND conversation_id IN
             (SELECT conversation_id FROM builder_modes WHERE lane=$1 AND owner=$2 AND workflow_run_id=$3)''',
@@ -298,9 +416,11 @@ class WorkflowStore:
         from .models import Authority
         from .workflows import WorkflowService,TERMINAL
         from types import SimpleNamespace
-        raw=await c.fetchval('SELECT workflow_state FROM agent_runs WHERE lane=$1 AND owner=$2 AND id=$3 FOR UPDATE',auth.lane,auth.owner,run_id)
-        if not raw: return
-        record=decoded(raw); w=record['run']
+        row=await c.fetchrow('SELECT revision,workflow_state FROM agent_runs WHERE lane=$1 AND owner=$2 AND id=$3 FOR UPDATE',auth.lane,auth.owner,run_id)
+        if not row or not row['workflow_state']: return
+        record=compact_stage_envelopes(decoded(row['workflow_state'])); w=record['run']
+        w['event_seq']=await self.wf_event_position(c,auth.lane,auth.owner,run_id)
+        w['revision']=row['revision']
         if w['status'] in TERMINAL: return
         w.update(status='stopping',reason=reason); w['grant']['active']=False
         w['needs_you']=[]
@@ -333,6 +453,8 @@ class WorkflowStore:
             auth.lane, auth.owner, run_id, wait['wait_id'], wait['state'], canonical(decision), canonical(wait))
         if result != 'UPDATE 1':
             raise ExecutionError('revision_conflict', 409)
+        if wait.get('child_id') and wait['kind']=='recovery':
+            await c.execute('UPDATE workflow_children SET wait_reserved=FALSE WHERE lane=$1 AND owner=$2 AND run_id=$3 AND id=$4',auth.lane,auth.owner,run_id,wait['child_id'])
 
     async def wf_artifact(self, c, auth, run_id, identifier, content=None):
         if content is not None:
@@ -347,10 +469,11 @@ class WorkflowStore:
 
     async def wf_report(self, c, auth, record):
         """Deterministic report before delivery; no summary inference in WB1."""
+        from .workflow_wakes import report_message_id
         w = record['run']; report = w['report']; conversation = w['origin_conversation_id']
         # One origin message per run, including pause/resume and recovery.
         # Immutable artifacts retain every report revision.
-        message = uuid.uuid5(uuid.NAMESPACE_URL, w['id'] + '/report')
+        message = report_message_id(w['id'])
         if conversation:
             await c.execute('''INSERT INTO messages(id,conversation_id,role,content,metadata)
                 VALUES($1,$2,'assistant',$3,$4::jsonb) ON CONFLICT(id) DO UPDATE

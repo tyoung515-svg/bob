@@ -94,8 +94,8 @@ def test_slots_and_collection_suffix_follow_selection(helper, monkeypatch, key, 
         assert resolved.embedding_dimension == dimension
         assert resolved.endpoint == 'http://127.0.0.1:58081'
     provider = object.__new__(QdrantRetrievalProvider)
-    provider.collection_prefix = 'travis_bob'
-    assert provider._collection_name(dimension) == f'travis_bob_{dimension}'
+    provider.collection_prefix = 'sam_bob'
+    assert provider._collection_name(dimension) == f'sam_bob_{dimension}'
     assert resolver.keyword_fallback
 
 

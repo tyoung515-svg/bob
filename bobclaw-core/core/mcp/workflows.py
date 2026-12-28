@@ -1,5 +1,4 @@
 """Scoped workflow MCP proxies. Gateway authentication is the authority boundary."""
-import json
 from typing import Literal
 from urllib.parse import quote
 
@@ -68,29 +67,33 @@ def register(mcp, gateway_json):
             definition=definition, project_id=project_id, workspace=workspace, run_mode=run_mode)
 
     @mcp.tool()
-    async def workflow_run_status(run_id: str) -> str:
-        """Read a scoped run's stages, budget and Needs you items. Accepted is not completed."""
-        return await read(run_path(run_id))
-
-    @mcp.tool()
-    async def workflow_run_events(run_id: str, after_seq: int = 0, limit: int = 100, wait: float = 0) -> str:
-        """Read scoped durable events after a sequence, optionally waiting up to 25 seconds.
-
-        Keep next_seq on reconnect, respect rate-limit retry delays, and never
-        cancel a run because observation ends.
+    async def workflow_run_status(run_id: str, stage_cursor: str | None = None,
+            child_cursor: str | None = None, child_limit: int | None = None,
+            stage_key: str | None = None, cursor: str | None = None, wait_cursor: str | None = None) -> str:
+        """Read a bounded scoped run summary. Stage rows follow stage_fields.
+        Page with next_stage_cursor or next_wait_cursor, or request children with
+        child_limit/child_cursor. Use stage_key for its answer, checks and tool
+        receipts in 8,000-character JSON chunks. Continue with next_cursor.
         """
-        return await read(run_path(run_id) + '/events', after_seq=after_seq, limit=limit, wait=wait)
+        return await read(run_path(run_id),view='stage' if stage_key is not None else 'summary',
+            stage_cursor=stage_cursor,child_cursor=child_cursor,child_limit=child_limit,
+            stage_key=stage_key,cursor=cursor,wait_cursor=wait_cursor)
 
     @mcp.tool()
-    async def workflow_run_report(run_id: str) -> str:
-        """Read the scoped run's report or null. Completion does not imply independent verification."""
-        raw = await read(run_path(run_id))
-        if raw.startswith('[error:'):
-            return raw
-        try:
-            return json.dumps({'report': json.loads(raw)['run']['report']})
-        except (ValueError, KeyError, TypeError):
-            return '[error:bad_upstream] Missing workflow report field'
+    async def workflow_run_events(run_id: str, after_seq: int | str | None = None, limit: int = 12, wait: float = 0) -> str:
+        """Read the last 1–16 scoped events, or read forward from after_seq.
+
+        Keep next_seq on reconnect. Wait briefly for up to five seconds. Large
+        event bodies are clipped. Closing observation does not stop execution.
+        """
+        return await read(run_path(run_id) + '/events', view='summary',after_seq=after_seq,limit=limit,wait=wait)
+
+    @mcp.tool()
+    async def workflow_run_report(run_id: str, cursor: str | None = None) -> str:
+        """Read the scoped report or null. For a large report, concatenate the
+        JSON chunks using next_cursor as cursor.
+        """
+        return await read(run_path(run_id),view='report',cursor=cursor)
 
     @mcp.tool()
     async def workflow_run_message(run_id: str, stage_key: str, text: str, request_key: str) -> str:

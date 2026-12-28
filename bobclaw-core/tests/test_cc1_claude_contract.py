@@ -112,7 +112,7 @@ from test_runtime_model import model
 
 @pytest.fixture
 def claude_runtime(model, monkeypatch):
-    root = model.lane_root('luna')
+    root = model.lane_root('robin')
     stub = root / 'fake-claude'
     stub.write_text('''#!/usr/bin/env python3
 import json, os, pathlib, sys, time
@@ -184,10 +184,10 @@ def test_scripted_login_and_no_secret_output(claude_runtime, monkeypatch, scenar
         events.append(event)
         if event['event'] == 'signin_link':
             assert event['url'].endswith('state=FAKE%2BSTATE&scope=user%3Ainference')
-            for lockpath in (lane.LOCK_PATH, model.MODEL_LOCK.format('luna')):
+            for lockpath in (lane.LOCK_PATH, model.MODEL_LOCK.format('robin')):
                 with open(lockpath, 'a') as lock:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            assert model.signin_in_progress('luna')
+            assert model.signin_in_progress('robin')
             if scenario != 'cancel':
                 os.write(writer, b'FAKE-OWNER-CODE#FAKE-STATE\n' +
                          (b'FAKE-SECOND-LINE\n' if scenario == 'success' else b''))
@@ -196,7 +196,7 @@ def test_scripted_login_and_no_secret_output(claude_runtime, monkeypatch, scenar
     if scenario == 'timeout':
         monkeypatch.setattr(model, 'LOGIN_TIMEOUT', .3)
     try:
-        assert model.claude_login('luna') is (expected is None)
+        assert model.claude_login('robin') is (expected is None)
         if scenario == 'success':
             assert source.read() == b'FAKE-SECOND-LINE\n'
     finally:
@@ -204,7 +204,7 @@ def test_scripted_login_and_no_secret_output(claude_runtime, monkeypatch, scenar
         if scenario == 'early':
             os.close(writer)
     assert not list(root.glob('.claude-signin-*'))
-    assert not model.signin_in_progress('luna')
+    assert not model.signin_in_progress('robin')
     text = json.dumps(events) + str(capsys.readouterr())
     assert 'FAKE-OWNER-CODE' not in text and 'FAKE-ACCESS' not in text and '/FAKE/PRIVATE' not in text
     if expected:
@@ -214,16 +214,16 @@ def test_scripted_login_and_no_secret_output(claude_runtime, monkeypatch, scenar
         assert events[-1] == {'event': 'done', 'ok': True}
         assert model.claude_status(root)['signed_in']
         assert model.claude_status(root)['model_selection_required']
-        assert model.set_claude_model('luna', 'opus')['ok']
+        assert model.set_claude_model('robin', 'opus')['ok']
         assert model.claude_status(root)['selected_model'] == 'opus'
-        assert not model.set_claude_model('luna', 'not-declared')['ok']
-        assert model.claude_logout('luna')['ok']
+        assert not model.set_claude_model('robin', 'not-declared')['ok']
+        assert model.claude_logout('robin')['ok']
         assert model.claude_status(root)['selected_model'] is None
 
 
 @linux
 def test_stale_homes_deleted_without_following_links(model, tmp_path):
-    root = model.lane_root('luna')
+    root = model.lane_root('robin')
     outside = tmp_path / 'keep'
     outside.mkdir()
     (outside / 'sentinel').write_text('keep')
@@ -234,7 +234,7 @@ def test_stale_homes_deleted_without_following_links(model, tmp_path):
         (home / 'auth.lock').write_text('FAKE')
     ignored = root / '.claude-signin-other-pattern!'
     ignored.mkdir()
-    with model.signin_locked('luna'):
+    with model.signin_locked('robin'):
         model.cleanup_signin_homes(root)
     assert (outside / 'sentinel').read_text() == 'keep' and ignored.is_dir()
     assert not (root / '.codex-signin-abcdefgh').exists()
@@ -247,7 +247,7 @@ def test_stale_homes_deleted_without_following_links(model, tmp_path):
 
 @linux
 def test_checked_credential_refuses_symlink_and_hardlink(model, tmp_path):
-    root = model.lane_root('luna')
+    root = model.lane_root('robin')
     config = tmp_path / 'config'
     config.mkdir()
     source = tmp_path / 'fake-auth'
@@ -266,7 +266,7 @@ def test_checked_credential_refuses_symlink_and_hardlink(model, tmp_path):
 @pytest.mark.parametrize('number', ['SIGTERM', 'SIGHUP', 'SIGINT'])
 def test_cancellation_handlers_cover_temp_home_lifetime(model, number):
     import signal
-    root = model.lane_root('luna')
+    root = model.lane_root('robin')
     with pytest.raises(KeyboardInterrupt):
         with model.login_cancellation(), model.claude_signin_home(root):
             signal.raise_signal(getattr(signal, number))
@@ -278,7 +278,7 @@ def test_claude_duplicate_is_immediate_and_not_queued(model, monkeypatch):
     events = []
     monkeypatch.setattr(model, 'emit', events.append)
     monkeypatch.setattr(model, 'model_locked', lambda name: pytest.fail('duplicate took shared lock'))
-    with model.signin_locked('luna'):
-        assert not model.claude_login('luna')
+    with model.signin_locked('robin'):
+        assert not model.claude_login('robin')
     assert events == [dict(event='error', code='signin_in_progress',
                            detail='A sign-in is already in progress for this lane.')]

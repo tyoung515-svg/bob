@@ -701,6 +701,11 @@ def role_chain(team: Optional[str], role: Role) -> Optional[list[str]]:
     return [primary["backend"], *primary["escalation_chain"]]
 
 
+def maps_role(role: Optional[str], team: Optional[str] = None) -> bool:
+    """True when the pinned or active team names a backend for this role."""
+    return _primary_slot(_team_role_cfg(team or get_active_team(), role)) is not None
+
+
 def escalation_for(
     role: Optional[str],
     *,

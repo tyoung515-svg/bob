@@ -11,12 +11,15 @@ from typing import Literal, Optional
 
 import hashlib
 import re
+import threading
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from core.roster import get_roster
 from core.lane_config import configured_mode, get_lane, LaneConfigurationError
+
+_REFRESH_LOCK = threading.RLock()
 
 # Disallowed abstract labels that never match a registered native or MCP tool ID.
 # Profiles must use real tool IDs (or an honest empty list) in allowed_tools.
@@ -119,7 +122,8 @@ class Face(BaseModel):
     system_prompt: str
     preferred_backend: str = Field(default_factory=lambda: get_roster().defaults.face_preferred_backend)
     allowed_tools: list[str] = Field(default_factory=list)
-    tool_loop_max_rounds: int | None = Field(default=None, ge=1, le=100)
+    core_tools: list[str] = Field(default_factory=list)
+    tool_loop_max_rounds: int | None = Field(default=None, ge=1, le=9223372036854775807)
     escalation_backend: str = Field(default_factory=lambda: get_roster().defaults.face_escalation_backend)
     ui_theme: str = "grey"
     # ── Display metadata (U2, Decision D10) ──
@@ -265,16 +269,20 @@ class FaceRegistry:
         self._load_all()
 
     def _refresh_lane(self) -> None:
+        # One reload at a time: a second thread must never see the list half loaded.
+        with _REFRESH_LOCK:
+            self._refresh_lane_locked()
+
+    def _refresh_lane_locked(self) -> None:
         if not self._lane_managed:
             return
         lane = get_lane()
-        signature = (lane.root, id(lane), lane.default_backend, lane.default_error())
+        from core.agent_models import snapshot
+        revision, assignments = snapshot()
+        signature = (lane.root, id(lane), lane.default_backend, revision, tuple(lane.backends.items()))
         if signature == self._lane_signature:
             return
         self._faces.clear()
-        if lane.default_error():
-            self._lane_signature = signature
-            return
         # Publish only a fully validated layer. A bad overlay never falls back to
         # the shipped face, including on subsequent reads after an exception.
         try:
@@ -289,10 +297,10 @@ class FaceRegistry:
             self._lane_signature = None
             raise
         for face in self._faces.values():
-            face.preferred_backend = face.preferred_backend or lane.default_backend
+            face.preferred_backend = assignments.get(face.id, {}).get('backend') or lane.default_backend or ''
             if face.preferred_backend == "codex_code" and "codex_code" in lane.backends:
                 face.codex_posture = {"profile": lane.values.get("CODEX_PROFILE", "gpt")}
-                model = lane.backends["codex_code"].model
+                model = assignments.get(face.id, {}).get('model') or lane.backends["codex_code"].model
                 if model:
                     face.codex_posture["model"] = model
         self._lane_signature = signature
@@ -318,7 +326,14 @@ class FaceRegistry:
         if not isinstance(raw, dict):
             raise ValueError(f"Invalid face profile (expected mapping): {path}")
         face_id = raw.get("id", path.stem)
+        if overlay and face_id in self._faces:
+            raw.setdefault("core_tools", self._faces[face_id].core_tools)
         try:
+            from core.execution.limits import face_rounds
+            # Only missing values receive a new default. Explicit install values
+            # are never identified by comparing their number to an old default.
+            if face_id in {'assistant', 'planner', 'builder'} and 'tool_loop_max_rounds' not in raw:
+                raw['tool_loop_max_rounds'] = face_rounds(face_id)
             face = Face.model_validate(raw)
             if configured_mode():
                 self._validate_registered_tools(face)
@@ -332,10 +347,9 @@ class FaceRegistry:
 
     @staticmethod
     def _validate_registered_tools(face: Face) -> None:
-        from core.tools.registry import NATIVE_TOOLS
-        from core.mcp import client
+        from core.tools.registry import registered_tool_names
         # Synchronous profile loading cannot claim unqueried MCP schemas exist.
-        registered = set(NATIVE_TOOLS) | {t.name for t in client._MCP_TOOLS or []}
+        registered = registered_tool_names()
         unknown = set(face.allowed_tools) - registered
         if unknown:
             raise ValueError(f"unregistered allowed_tools: {', '.join(sorted(unknown))}")
@@ -373,12 +387,37 @@ class FaceRegistry:
             for f in self._faces.values()
         ]
 
+    def disk_skills(self, face_id: str) -> dict:
+        """FB F5: disk skills this face may load (visible to it, tools available)."""
+        from core.skills import catalog
+        tools = set(self.get_allowed_tools(face_id))
+        return {s.id: s for s in catalog().values()
+                if s.visible_to(face_id) and set(s.required_tools) <= tools}
+
+    def find_skill(self, face_id: str, skill_id: str):
+        """The skill a face would load by this id (disk wins over face YAML), or None."""
+        disk = self.disk_skills(face_id).get(skill_id)
+        if disk is not None:
+            return disk
+        face = self.get_face(face_id)
+        return next((s for s in face.skills if s.id == skill_id and s.id in face.allowed_skills), None)
+
     def list_skills(self, face_id: str) -> list[dict]:
         face = self.get_face(face_id)
-        return [dict(skill_id=s.id, version=s.version, summary=s.summary)
-                for s in face.skills if s.id in face.allowed_skills]
+        disk = self.disk_skills(face_id)
+        rows = [dict(skill_id=s.id, version=s.version, summary=s.summary)
+                for s in face.skills if s.id in face.allowed_skills and s.id not in disk]
+        rows += [dict(skill_id=s.id, version=s.version, summary=s.summary, source=s.source)
+                 for s in sorted(disk.values(), key=lambda s: s.id)]
+        return rows
 
     def load_skill(self, face_id: str, skill_id: str, version: int | None = None) -> dict:
+        disk = self.disk_skills(face_id).get(skill_id)
+        if disk is not None:
+            if version is not None and (type(version) is not int or version != disk.version):
+                raise ValueError("unknown skill or unsupported version")
+            return dict(ok=True, skill_id=disk.id, version=disk.version, sha256=disk.sha256,
+                        body=disk.body, operations=list(disk.operations), source=disk.source)
         face = self.get_face(face_id)
         if skill_id not in face.allowed_skills:
             raise PermissionError("skill not allowed")
@@ -417,6 +456,26 @@ class FaceRegistry:
         if configured_mode():
             from core.tools.pc_tools import PC_TOOL_NAMES
             tools.extend(name for name in PC_TOOL_NAMES if name not in tools)
+            from core.linked_server import linked_tools
+            tools.extend(t.name for t in linked_tools() if t.name not in tools)
+        from core.agent_models import TOOL_NAMES
+        from core.execution.timer_context import current as timer_authority
+        from core.execution.workflow_context import current
+        from core.tools.wakes import WAKE_TOOL_NAMES
+        from core.tools.look import LOOK_TOOL_NAMES
+        from core.tools.shared_work import WORK_NAMES
+        tools = [name for name in tools if name not in TOOL_NAMES]
+        tools = [name for name in tools if name not in WAKE_TOOL_NAMES]
+        tools = [name for name in tools if name not in LOOK_TOOL_NAMES | WORK_NAMES]
+        if current.get() is None and timer_authority.get() is not None:
+            tools.extend(sorted(WAKE_TOOL_NAMES))
+            tools.extend(sorted(LOOK_TOOL_NAMES | WORK_NAMES))
+        if configured_mode() and face_id == 'assistant' and current.get() is None:
+            tools.extend(sorted(TOOL_NAMES))
+        # FB F1/F7: any face with a tool loop can page a shortened result and do exact maths.
+        if any(name != 'bob_guide' for name in tools):
+            from core.tools.compute import UNIVERSAL_TOOL_NAMES
+            tools.extend(name for name in UNIVERSAL_TOOL_NAMES if name not in tools)
         return tools
 
     def all_faces(self) -> list[Face]:

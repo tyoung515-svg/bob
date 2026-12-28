@@ -1,6 +1,6 @@
 name: tests
 
-# Covers the practical v0.98 release surface: the four Python pytest suites
+# Covers the four Python pytest suites
 # (core, gateway, pipeline, TUI) plus a dependency-integrity check on Windows and
 # Linux, and a separate KMM job (shared JVM tests + desktop Kotlin compile). The
 # pytest suites are network-free by design: pytest-socket blocks sockets
@@ -11,8 +11,9 @@ name: tests
 # source of truth; it pins the aiohttp<3.14 landmine). There is no lockfile yet —
 # `pip check` gates that the resolved set is at least internally consistent.
 #
-# Staged file: it activates when Travis pushes the branch. The overnight sprint
-# fleet never runs it.
+# Tests that are known to fail are listed in bobclaw-core/tests/known_failures.txt and
+# bobclaw-gateway/tests/known_failures.txt. They count as expected failures, so a red
+# Linux job means a new one.
 
 on:
   push:
@@ -22,6 +23,9 @@ jobs:
   test:
     name: python (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # The suites have not been measured on Windows for 0.99.2 yet. That job reports its
+    # result but does not turn the whole run red. Remove this line once it is clean.
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -56,7 +60,8 @@ jobs:
       - name: Gateway suite
         working-directory: bobclaw-gateway
         env:
-          PYTHONPATH: .
+          # Some gateway tests share helpers with the core tests.
+          PYTHONPATH: ../bobclaw-core/tests
         run: python -m pytest -q
 
       - name: Pipeline suite

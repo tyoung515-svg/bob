@@ -17,10 +17,10 @@ from core.forest.store import ProgramStore
 
 def test_create_get_list(tmp_path):
     reg = ForestRegistry(root=tmp_path)
-    rec = reg.create_program("prog-a", question="What contributes uplift?", metadata={"owner": "travis"})
+    rec = reg.create_program("prog-a", question="What contributes uplift?", metadata={"owner": "sam"})
     assert isinstance(rec, ProgramRecord)
     assert rec.id == "prog-a" and rec.question == "What contributes uplift?"
-    assert rec.metadata == {"owner": "travis"}
+    assert rec.metadata == {"owner": "sam"}
     got = reg.get("prog-a")
     assert got.id == "prog-a"
     reg.create_program("prog-b")

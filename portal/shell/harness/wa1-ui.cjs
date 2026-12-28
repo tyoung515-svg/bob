@@ -14,7 +14,7 @@ const listeners=new Set(),events=require.resolve('@tauri-apps/api/event');
 require.cache[events]={id:events,filename:events,loaded:true,exports:{listen:async(_,fn)=>{listeners.add(fn);return()=>listeners.delete(fn);}}};
 const PortalApp=require('../src/portal/PortalApp.tsx').default;
 const {DEFAULT_APPEARANCE}=require('../src/portal/SettingsView.tsx');
-const fixtureDir=path.resolve(__dirname,'../../../../runs/golive/workflow-fixtures');
+const fixtureDir=path.resolve(__dirname,'fixtures/workflow');
 const fixture=(name,part='result')=>JSON.parse(fs.readFileSync(path.join(fixtureDir,name+'.'+part+'.json'),'utf8'));
 const clone=x=>JSON.parse(JSON.stringify(x));
 const realNow=Date.now;Date.now=()=>Date.parse('2026-11-16T12:01:00Z');
@@ -60,22 +60,26 @@ async function unmount(){if(root){await flush(()=>root.unmount());root=null;}if(
 const card=()=>React.createElement(WorkflowProposalCard,{id:proposal.id,source:source(proposal)});
 const text=()=>document.getElementById('root').textContent;
 async function proposalChecks(){
+  reset();
+  client.workflowProposals=async()=>({items:[{...clone(proposal),kind:"workflow_proposal",proposed_by:{actor:"assistant"}}]});
+  store.proposalsAdvertised=true;await store.refreshProposals();await mount(card());
+  await click(button("Approve"));assert.equal(count("portal_workflow_start_v1"),1,"listing metadata must not require a second approval");await unmount();
   for(const name of ['propose-premade-plan-build-review-fix','propose-premade-council-build','propose-premade-sprint-board']){
     reset(name);await mount(card());assert.ok(text().includes(proposal.coverage.definition.name));
     for(const b of Object.values(proposal.coverage.bindings))assert.ok(text().includes(b.model));
     assert.match(text(),/No deterministic checks will run/);assert.ok(text().includes(proposal.coverage.budget.calls+' model calls'));assert.match(text(),/Review policy/);
     assert.equal(document.querySelector('select').value,'auto');assert.equal(count('portal_workflow_start_v1'),0);await unmount();
   }
-  reset();available=false;await mount(card());assert.ok(button('Start').disabled);assert.match(text(),/cannot run workflows yet/);await unmount();
-  reset('propose-same-model');await mount(card());assert.equal(button('Start'),undefined);assert.ok(button('Start anyway with same-model review'));await click(button('Start anyway with same-model review'));assert.equal(calls.find(c=>c.cmd==='portal_workflow_start_v1').args.allow_same_model_review,true);await unmount();
+  reset();available=false;await mount(card());assert.ok(button('Approve').disabled);assert.match(text(),/cannot run workflows yet/);await unmount();
+  reset('propose-same-model');await mount(card());assert.match(text(),/same model can review/);assert.ok(button('Approve'));await click(button('Approve'));assert.equal(calls.find(c=>c.cmd==='portal_workflow_start_v1').args.allow_same_model_review,true);await unmount();
   reset();await mount(card());await type(document.querySelector('select'),'approve');assert.equal(count('portal_workflow_propose_v1'),1);assert.match(text(),/Each change will ask/);assert.equal(count('portal_workflow_start_v1'),0);await unmount();
   reset();proposal.coverage.workspace={create:'Garden'};proposal.coverage.project_id=null;await mount(card());assert.match(text(),/new workspace named Garden/);await unmount();
-  reset();const oldSource=source(proposal);proposal.digest='b'.repeat(64);await mount(React.createElement(WorkflowProposalCard,{id:proposal.id,source:oldSource}));assert.match(text(),/out of date/);assert.equal(button('Start'),undefined);await click(button('Ask the agent for a fresh proposal'));assert.equal(fresh.length,1);await unmount();
-  reset();faults.portal_workflow_start_v1=[{code:'proposal_stale'}];await mount(card());await click(button('Start'));assert.match(text(),/out of date/);await unmount();
-  reset();faults.portal_workflow_start_v1=[{code:'rate_limited',applied:false}];await mount(card());await click(button('Start'));assert.match(text(),/wasn't applied/);assert.ok(!button('Start').disabled);assert.equal(count('portal_workflow_start_v1'),1);await unmount();
-  reset();faults.portal_workflow_start_v1=[{code:'transport_unavailable'}];await mount(card());await click(button('Start'));assert.match(text(),/outcome is unknown/);const first=calls.find(c=>c.cmd==='portal_workflow_start_v1').args;
-  await unmount();await mount(card());await click(button('Retry Start with the saved request'));const starts=calls.filter(c=>c.cmd==='portal_workflow_start_v1');assert.equal(starts.length,2);assert.deepEqual(starts[1].args,first);assert.match(text(),/No work has been reported/);assert.ok(!document.querySelector('[aria-label="Owner password"]'));await unmount();
-  reset();faults.portal_workflow_start_v1=[{code:'transport_unavailable'}];await mount(card());await click(button('Start'));proposal.run_id=run.id;proposal.state='granted';await click(button('Retry Start with the saved request'));assert.equal(count('portal_workflow_start_v1'),1,'a recovered run id reconciles without a second start');assert.ok(document.querySelector('.workflow-run'));await unmount();
+  reset();const oldSource=source(proposal);proposal.digest='b'.repeat(64);await mount(React.createElement(WorkflowProposalCard,{id:proposal.id,source:oldSource}));assert.match(text(),/out of date/);assert.equal(button('Approve'),undefined);await click(button('Ask the agent for a fresh proposal'));assert.equal(fresh.length,1);await unmount();
+  reset();faults.portal_workflow_start_v1=[{code:'proposal_stale'}];await mount(card());await click(button('Approve'));assert.match(text(),/out of date/);await unmount();
+  reset();faults.portal_workflow_start_v1=[{code:'rate_limited',applied:false}];await mount(card());await click(button('Approve'));assert.match(text(),/wasn't applied/);assert.ok(!button('Approve').disabled);assert.equal(count('portal_workflow_start_v1'),1);await unmount();
+  reset();faults.portal_workflow_start_v1=[{code:'transport_unavailable'}];await mount(card());await click(button('Approve'));assert.match(text(),/outcome is unknown/);const first=calls.find(c=>c.cmd==='portal_workflow_start_v1').args;
+  await unmount();await mount(card());await click(button('Approve'));const starts=calls.filter(c=>c.cmd==='portal_workflow_start_v1');assert.equal(starts.length,2);assert.deepEqual(starts[1].args,first);assert.match(text(),/No work has been reported/);assert.ok(!document.querySelector('[aria-label="Owner password"]'));await unmount();
+  reset();faults.portal_workflow_start_v1=[{code:'transport_unavailable'}];await mount(card());await click(button('Approve'));proposal.run_id=run.id;proposal.state='granted';await click(button('Approve'));assert.equal(count('portal_workflow_start_v1'),1,'a recovered run id reconciles without a second start');assert.ok(document.querySelector('.workflow-run'));await unmount();
 }
 function event(kind,payload){const r=store.runs.get(run.id);return {run_id:run.id,seq:(BigInt(r.event_seq)+1n).toString(),revision:(BigInt(r.revision)+1n).toString(),at:'2026-11-16T12:02:00Z',kind,stage_key:null,conversation_id:null,request_id:null,payload};}
 async function emit(kind,payload){await flush(()=>{store.observe('workflow_event',event(kind,payload));run=clone(store.runs.get(run.id));});}
@@ -85,9 +89,9 @@ async function runChecks(){
   await emit('stage_state',{stage});assert.match(text(),/using two/);
   const q={wait_id:'q',kind:'question',stage_key:stage.key,conversation_id:stage.conversation_id,request_id:stage.request_id,record_id:'canonical-question',prompt:'Which colour?',expires_at:null,state:'open',requires_owner:true};
   await emit('wait',{wait:q});await type(document.querySelector('[aria-label="Workflow answer"]'),'Blue');await click(button('Send answer'));assert.equal(calls.find(c=>c.cmd==='portal_answer').args.question_id,'canonical-question');
-  await emit('wait',{wait:{...q,wait_id:'approval',kind:'builder_approval',record_id:'approve-1',prompt:'Review this change.'}});assert.match(text(),/Review this change/);assert.ok(document.querySelector('.builder-approval-card, .builder-approval, [aria-label="Builder approval"]')||text().includes('Write the requested file'));
+  await emit('wait',{wait:{...q,wait_id:'approval',kind:'builder_approval',record_id:'approve-1',prompt:'Review this change.'}});assert.match(text(),/The Builder wants to change index\.html/);assert.ok(document.querySelector('[aria-label="Builder approval"]'));
   await click(button('Deny'));assert.equal(calls.find(c=>c.cmd==='portal_builder_approve_v2').args.approval_id,'approve-1');assert.equal(calls.find(c=>c.cmd==='portal_builder_approve_v2').args.decision,'deny');
-  await emit('wait',{wait:{...q,wait_id:'owner-gate',kind:'gate',prompt:'Approve completion?'}});await click(button('Approve this stage'));assert.equal(calls.find(c=>c.cmd==='portal_workflow_gate_v1').args.wait_id,'owner-gate');
+  await emit('wait',{wait:{...q,wait_id:'owner-gate',kind:'gate',prompt:'Approve completion?'}});await click(button('Approve'));assert.equal(calls.find(c=>c.cmd==='portal_workflow_gate_v1').args.wait_id,'owner-gate');
   await click(button('Pause run'));assert.match(text(),/Paused/);await click(button('Resume run'));assert.equal(count('portal_workflow_resume_v1'),1);
   await flush(()=>store.observe('workflow_connection',{run_id:run.id,state:'stale',reason:'lost link'}));assert.match(text(),/out of date/);assert.ok(!text().includes('Workflow stopped.'));await click(button('Reconnect to this run'));assert.equal(store.stale.has(run.id),false);
   await click(button('Stop run'));assert.ok(text().includes(fixture('stop').run.report.summary));assert.match(text(),/No work was executed/);assert.equal(count('portal_workflow_stop_v1'),1);assert.ok(document.querySelector('.workflow-report details:not([open])'));assert.equal(button('Stop run'),undefined);await unmount();
@@ -141,7 +145,7 @@ async function appChecks(){
   root=createRoot(document.getElementById('root'));await flush(()=>root.render(React.createElement(PortalApp,{invoke:appInvoke,profiles:null,onProfiles:()=>{}})));await flush();
   await click([...document.querySelectorAll('.conversation-list button')].find(b=>b.textContent.includes('Assistant')));await flush();
   assert.equal(document.querySelectorAll('.workflow-run').length,1,'one originating conversation attachment');
-  await click(button('Open in Agents'));assert.match(document.querySelector('.session-divider').textContent,/Builder stage/);
+  await click(button('Open in Agents'));assert.match(document.querySelector('.thread-title .session-title').textContent,/Builder stage/);
   const emit=async(event,data)=>flush(()=>{for(const fn of listeners)fn({payload:JSON.stringify({event,data})});});
   const frame={source:'workflow',run_id:run.id,stage_key:run.stages[0].key,conversation_id:'builder-stage',request_id:'stage-request',event_seq:2,content:'Observed workflow output.',model:'two',backend:'fixture'};
   const envelope={run_id:run.id,seq:2,revision:3,at:'2026-11-16T12:02:00Z',kind:'chat',stage_key:run.stages[0].key,conversation_id:'builder-stage',request_id:'stage-request',payload:{name:'chunk',data:frame}};

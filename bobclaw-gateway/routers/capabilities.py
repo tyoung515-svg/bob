@@ -18,6 +18,8 @@ import json
 
 import aiohttp
 from aiohttp import web
+from live_replies import OFFERS
+from .look import is_look_owner
 
 from config import config
 from core.lane_config import configured_mode
@@ -82,6 +84,7 @@ async def get_capabilities(request: web.Request) -> web.Response:
     a stable, sorted JSON document. Partial failures degrade to a ``warnings`` list; a total core
     outage surfaces 502.
     """
+    offers = OFFERS if is_look_owner(request.get("user", {})) else []
     # Read-only feature discovery does not depend on the model registry being up.
     if request.query.get('operations') == '1':
         operations = {**OP_CAPABILITIES}
@@ -94,6 +97,9 @@ async def get_capabilities(request: web.Request) -> web.Response:
                                 'human_owner_required': name in {'runs.resume', 'budgets.set'},
                                 'storage_required': 'postgres'}
         if request.query.get('contract_version') == '2':
+            # O1: parked approvals, questions and PC requests (GET /parked), read-only.
+            operations['parked.list'] = {'version': 1, 'contract_versions': [1], 'implemented': True, 'available': True,
+                                         'readable': True, 'writable': False, 'runnable': False}
             from core.execution.owner import operation_capabilities
             operations.update(operation_capabilities())
             state = {}
@@ -158,7 +164,11 @@ async def get_capabilities(request: web.Request) -> web.Response:
             for name in ('credentials.change', 'recovery.begin', 'recovery.confirm'):
                 operations[name] = {'version': 2, 'contract_versions': [2], 'implemented': False,
                                     'available': False, 'reason': 'privileged_helper_later_slice_required'}
-        return conditional_json(request, {'operations': operations, 'job_time':job_time, **execution_features})
+        # The app's broker reads this reply at sign-in and never the full document, so
+        # the wake flag has to be here too: without it the app does not listen for
+        # wake replies and shows no Timers.
+        return conditional_json(request, {'operations': operations, 'job_time':job_time,
+                                          'capabilities': {'conversation_wakes': True, 'offers': offers}, **execution_features})
 
     # Read CORE_URL at request time (NOT module import) — tests and launchers override
     # config.CORE_URL, exactly as the sibling faces/models/routing_view routers do.
@@ -251,6 +261,7 @@ async def get_capabilities(request: web.Request) -> web.Response:
         "backends": backends_list,
         "actions": actions,
         "capabilities": {
+            "conversation_wakes": True, "offers": offers,
             "roles": backends_roles,
             "face_count": len(faces),
             "backend_count": len(backends_list),

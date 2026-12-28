@@ -60,7 +60,7 @@ async function input(id, value) { await flush(() => {
   const invoke = async command => { calls.push({ command }); assert.equal(command, 'runtime_upgrade_status'); return status; };
   await mount(React.createElement(RuntimeUpgrade, { invoke, scope: 'test' }));
   assert.match(text(), /too old to update in place/); assert.match(text(), /Nothing was changed/);
-  assert.match(text(), /back up your data, remove the old runtime and set up BoB again/);
+  assert.match(text(), /back up your data, remove the old runtime and set up Bob again/);
   assert.equal(button('Upgrade'), undefined); assert.doesNotMatch(text(), /credentials are retained/); await unmount();
   for (const [reason, expected] of [
     ['runtime_too_old', /too old to update in place/], ['runtime_unhealthy', /health check did not pass/],

@@ -238,7 +238,7 @@ async def test_claims_are_scoped_to_the_owner():
     history = _history()
     await _compacted(history, user="dad")
     assert "[compacted history:" in _build(history, user="dad")[0]
-    text, meta = _build(history, user="luna")
+    text, meta = _build(history, user="robin")
     assert "[compacted history:" not in text and "claims" not in meta
 
 

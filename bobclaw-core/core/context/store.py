@@ -11,6 +11,8 @@ to user_id within a verified lane-local index. A row for someone else is indisti
 """
 from __future__ import annotations
 
+from core.chat_preview import words
+
 import hashlib
 import json
 import os
@@ -67,6 +69,16 @@ CREATE TABLE IF NOT EXISTS compactions (
     error            TEXT,
     created_ts       TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS suggestion_usage (
+    conversation_id TEXT NOT NULL, user_id TEXT NOT NULL, message_id TEXT NOT NULL,
+    backend TEXT NOT NULL, tokens_in_est INTEGER NOT NULL, tokens_out_est INTEGER NOT NULL,
+    elapsed_ms INTEGER NOT NULL, created_ts TEXT NOT NULL
+);
+CREATE VIEW IF NOT EXISTS helper_usage AS
+    SELECT 'compaction' AS kind,conversation_id,user_id,backend,attempts,tokens_in_est,tokens_out_est,elapsed_ms,created_ts
+    FROM compactions UNION ALL
+    SELECT 'suggestion',conversation_id,user_id,backend,1,tokens_in_est,tokens_out_est,elapsed_ms,created_ts
+    FROM suggestion_usage;
 CREATE INDEX IF NOT EXISTS ix_compactions_conv ON compactions (conversation_id, created_ts);
 """
 
@@ -277,11 +289,12 @@ def search(conversation_id: str, user_id: Optional[str], query: str, limit: int 
             f"SELECT * FROM conv_messages WHERE conversation_id = ? AND user_id = ? AND {clauses} "
             f"ORDER BY seq DESC LIMIT ?", params)]
     for r in rows:
-        lowered = r["content"].lower()
+        visible = words(r['content'])
+        lowered = visible.lower()
         at = min((lowered.find(t.lower()) for t in terms if t.lower() in lowered), default=0)
         start = max(0, at - 100)
-        snippet = r["content"][start:start + 260].replace("\n", " ")
-        r["snippet"] = ("..." if start else "") + snippet + ("..." if start + 260 < len(r["content"]) else "")
+        snippet = visible[start:start + 260].replace("\n", " ")
+        r["snippet"] = ("..." if start else "") + snippet + ("..." if start + 260 < len(visible) else "")
     return rows
 
 
@@ -295,18 +308,20 @@ def find_conversations(user_id: str, current_conversation: str, query: str, limi
     if not user_id or not terms or not os.path.isfile(db_path()):
         return []
     clauses = " AND ".join("lower(content) LIKE ? ESCAPE '\\'" for _ in terms)
-    params = [terms[0], user_id, current_conversation,
-              *[f"%{_like_escape(t)}%" for t in terms], max(1, min(limit, 10))]
+    params = [user_id, current_conversation,
+              *[f"%{_like_escape(t)}%" for t in terms], terms[0], max(1, min(limit, 10))]
     path = Path(db_path()).resolve().as_uri() + '?mode=ro'
     with closing(sqlite3.connect(path, uri=True, timeout=10)) as c:
         c.row_factory = sqlite3.Row
+        c.create_function('preview_words', 1, words)
         return [dict(r) for r in c.execute(
             f"""WITH matches AS (
                 SELECT conversation_id, message_id, created_at,
-                    substr(content, max(1, instr(lower(content), ?) - 100), 300) AS snippet,
+                    content,
                     row_number() OVER (PARTITION BY conversation_id ORDER BY seq DESC) AS rank
                 FROM conv_messages WHERE user_id = ? AND conversation_id <> ? AND {clauses}
-            ) SELECT conversation_id, message_id, created_at, snippet FROM matches
+            ) SELECT conversation_id, message_id, created_at,
+                substr(preview_words(content), max(1, instr(lower(preview_words(content)), ?) - 100), 300) AS snippet FROM matches
               WHERE rank = 1 ORDER BY created_at DESC, conversation_id LIMIT ?""", params)]
 
 
@@ -338,3 +353,10 @@ def list_compactions(conversation_id: str, user_id: Optional[str] = None) -> lis
         sql, params = sql + " AND user_id = ?", [*params, user_id]
     with closing(_connect()) as c:
         return [dict(r) for r in c.execute(sql + " ORDER BY created_ts", params)]
+
+def record_suggestion(data, backend, tokens_in, tokens_out, elapsed):
+    with closing(_connect()) as conn:
+        conn.execute("INSERT INTO suggestion_usage VALUES (?,?,?,?,?,?,?,?)",
+                     (data["conversation_id"], data["owner"], data["message_id"], backend,
+                      tokens_in, tokens_out, elapsed, _now()))
+        conn.commit()

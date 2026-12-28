@@ -1,3 +1,4 @@
+import { recordText } from './portal-protocol';
 import type { PermissionDisplay } from './portal-protocol';
 
 // Callers pass only records fetched from the server, never model-authored cards.
@@ -9,14 +10,14 @@ export function permissionDisplay(value: unknown): PermissionDisplay | null {
     ? display as PermissionDisplay : null;
 }
 
-export function PermissionSummary({ value, fallback = 'Review the requested action.', collapseAction, fullRecord = false }: { value: unknown; fallback?: string; collapseAction?: 'Show command' | 'Show change'; fullRecord?: boolean }) {
+export function PermissionSummary({ value, fallback = 'Review the requested action.', collapseAction, fullRecord = false, hideScope = false }: { value: unknown; fallback?: string; collapseAction?: 'Show command' | 'Show change'; fullRecord?: boolean; hideScope?: boolean }) {
   const display = permissionDisplay(value);
   const detail = value && typeof value === 'object' ? (value as { detail?: { command?: string; diff?: string } }).detail : null;
   const source = collapseAction && (collapseAction === 'Show change' ? detail?.diff : detail?.command);
   const action = <><p>{display?.title ?? fallback}</p>{display?.lines.map((line, i) => <p key={i}>{line}</p>)}{source && !display && <pre>{source}</pre>}</>;
   return <>
     {collapseAction ? <details><summary>{collapseAction}</summary>{action}</details> : action}
-    {display && <p>{display.scope}</p>}
-    {fullRecord ? <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{JSON.stringify(value, null, 2)}</pre> : <details><summary>Details</summary><pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{JSON.stringify(value, null, 2)}</pre></details>}
+    {display && !hideScope && <p>{display.scope}</p>}
+    {fullRecord ? <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{recordText(value)}</pre> : <details><summary>Details</summary><pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{recordText(value)}</pre></details>}
   </>;
 }

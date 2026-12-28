@@ -28,13 +28,14 @@ def invoke(model, argv, result, key=None):
 
 def test_wait_leaves_status_keys_models_defaults_and_other_lanes_available(model, monkeypatch):
     ctx = multiprocessing.get_context('fork')
-    root = model.lane_root('luna')
+    root = model.lane_root('robin')
     release = root / 'finish-signin'
     ready = ctx.Event()
     events = ctx.Queue()
     monkeypatch.setattr(model, 'require_root', lambda: None)
     monkeypatch.setattr(model, 'emit', events.put)
-    monkeypatch.setattr(model, 'visible_openai_models', lambda root, **kwargs: ['stub-account-default', 'owner-model'])
+    monkeypatch.setattr(model, 'visible_openai_models', lambda root, **kwargs: [
+        {'slug': 'stub-account-default'}, {'slug': 'owner-model'}])
     # Existing auth lets model selection be exercised while the new login waits.
     home = model.prepare(root)
     (home / 'auth.json').write_text(json.dumps({'tokens': {'access_token': 'old-token'}}))
@@ -69,13 +70,13 @@ else:
         assert not child.is_alive(), f'{argv[0]} blocked during sign-in'
         assert result.get(timeout=1) == ('exit', 0)
     result = ctx.Queue()
-    login = ctx.Process(target=invoke, args=(model, ['openai-login', 'luna'], result))
+    login = ctx.Process(target=invoke, args=(model, ['openai-login', 'robin'], result))
     children.append(login)
     login.start()
     try:
         assert ready.wait(3), 'scripted sign-in did not reach its wait'
         assert events.get(timeout=1)['event'] == 'device_code'
-        command('status', 'luna')
+        command('status', 'robin')
         state = events.get(timeout=1)
         assert state['signin_in_progress'] is True
         assert login.is_alive()
@@ -84,7 +85,7 @@ else:
         with open(lane.LOCK_PATH, 'a') as allocation:
             fcntl.flock(allocation, fcntl.LOCK_EX)
             duplicate_result = ctx.Queue()
-            duplicate = ctx.Process(target=invoke, args=(model, ['openai-login', 'luna'], duplicate_result))
+            duplicate = ctx.Process(target=invoke, args=(model, ['openai-login', 'robin'], duplicate_result))
             children.append(duplicate)
             duplicate.start()
             duplicate.join(2)
@@ -93,9 +94,9 @@ else:
         error = events.get(timeout=1)
         assert error == {'event': 'error', 'code': 'signin_in_progress',
                          'detail': model.LOGIN_ERRORS['signin_in_progress']}
-        command('openai-models', 'luna')
+        command('openai-models', 'robin')
         assert events.get(timeout=1)['ok']
-        command('openai-set-model', 'luna', 'owner-model')
+        command('openai-set-model', 'robin', 'owner-model')
         assert events.get(timeout=1)['selected_model'] == 'owner-model'
         # Exercise a different lane through the same global allocation lock.
         other = root.parents[1] / 'other/bob-memory'
@@ -104,18 +105,18 @@ else:
         command('status', 'other')
         assert events.get(timeout=1)['lane'] == 'other'
         # Native pipe reading and the actual key writer must both complete.
-        command('set-key', 'luna', 'deepseek', key=b'provider-key')
+        command('set-key', 'robin', 'deepseek', key=b'provider-key')
         assert events.get(timeout=1)['ok']
-        command('set-key', 'luna', 'openai', key=b'openai-key')
+        command('set-key', 'robin', 'openai', key=b'openai-key')
         assert events.get(timeout=1)['ok']
-        command('set-default', 'luna', 'deepseek_v4_flash')
+        command('set-default', 'robin', 'deepseek_v4_flash')
         assert events.get(timeout=1)['ok']
         release.touch()
         login.join(4)
         assert not login.is_alive()
         assert result.get(timeout=1) == ('exit', 0)
         assert events.get(timeout=1)['event'] == 'done'
-        state = model.status('luna')
+        state = model.status('robin')
         assert state['signin_in_progress'] is False
         assert state['providers']['deepseek_key'] and state['providers']['openai_key']
         assert state['providers']['openai_signin']
@@ -140,63 +141,63 @@ def test_shared_lock_order_is_allocation_then_model(model, monkeypatch):
         calls.append((Path(stream.name).name, operation))
         native(stream, operation)
     monkeypatch.setattr(model.fcntl, 'flock', flock)
-    with model.model_locked('luna'):
+    with model.model_locked('robin'):
         pass
-    assert calls == [('allocation.lock', fcntl.LOCK_EX), ('model-luna.lock', fcntl.LOCK_EX)]
+    assert calls == [('allocation.lock', fcntl.LOCK_EX), ('model-robin.lock', fcntl.LOCK_EX)]
 
 
 def test_catalog_wait_has_no_shared_locks_and_rechecks_credentials(model, monkeypatch):
-    root = model.lane_root('luna')
+    root = model.lane_root('robin')
     home = model.prepare(root)
     (home / 'auth.json').write_text(json.dumps({'tokens': {'access_token': 'old'}}))
     import lane
     def catalog(root):
-        for lockpath in (lane.LOCK_PATH, model.MODEL_LOCK.format('luna')):
+        for lockpath in (lane.LOCK_PATH, model.MODEL_LOCK.format('robin')):
             with open(lockpath, 'a') as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         # Simulate a credential replacement while the network call was out.
         (home / 'auth.json').write_text(json.dumps({'tokens': {'access_token': 'new'}}))
-        return ['selected']
+        return [{'slug': 'selected'}]
     monkeypatch.setattr(model, 'visible_openai_models', catalog)
-    result = model.set_openai_model('luna', 'selected')
+    result = model.set_openai_model('robin', 'selected')
     assert result['error']['code'] == 'chatgpt_models_unavailable'
     assert 'OPENAI_CODEX_MODEL' not in model.read_env(root / 'lane.env')
 
 
 def test_removed_lane_cannot_be_restarted_by_pending_signin(model, monkeypatch):
-    root = model.lane_root('luna')
+    root = model.lane_root('robin')
     def device(root, home):
         (home / 'auth.json').write_text(json.dumps({'tokens': {'access_token': 'new'}}))
         (root / '.disabled').touch()
         return True
     monkeypatch.setattr(model, 'device_login', device)
-    monkeypatch.setattr(model, 'visible_openai_models', lambda root, **kwargs: ['selected'])
-    assert not model.openai_login('luna')
+    monkeypatch.setattr(model, 'visible_openai_models', lambda root, **kwargs: [{'slug': 'selected'}])
+    assert not model.openai_login('robin')
     assert not (root / 'codex-home/auth.json').exists()
     assert not model.restarts
-    assert not model.signin_in_progress('luna')
+    assert not model.signin_in_progress('robin')
 
 
 def test_signin_catalog_is_unlocked_and_final_store_rereads_lane(model, monkeypatch):
     import lane
-    root = model.lane_root('luna')
+    root = model.lane_root('robin')
     def device(root, home):
         (home / 'auth.json').write_text(json.dumps({'tokens': {'access_token': 'new-token'}}))
         return True
     def catalog(root, **kwargs):
-        for lockpath in (lane.LOCK_PATH, model.MODEL_LOCK.format('luna')):
+        for lockpath in (lane.LOCK_PATH, model.MODEL_LOCK.format('robin')):
             with open(lockpath, 'a') as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        with model.model_locked('luna'):
-            model.set_key('luna', 'deepseek', 'saved-during-catalog')
+        with model.model_locked('robin'):
+            model.set_key('robin', 'deepseek', 'saved-during-catalog')
             values = model.read_env(root / 'lane.env')
             values['OPENAI_CODEX_MODEL'] = 'owner-model'
             model.save_env(root / 'lane.env', values)
-        return ['account-default', 'owner-model']
+        return [{'slug': 'account-default'}, {'slug': 'owner-model'}]
     monkeypatch.setattr(model, 'device_login', device)
     monkeypatch.setattr(model, 'visible_openai_models', catalog)
-    assert model.openai_login('luna')
-    state = model.status('luna')
+    assert model.openai_login('robin')
+    state = model.status('robin')
     assert state['providers']['deepseek_key']
     assert state['default_backend'] == 'deepseek_v4_flash'
     assert state['chatgpt']['selected_model'] == 'owner-model'
@@ -206,15 +207,15 @@ def test_key_input_wait_holds_neither_shared_lock(model, monkeypatch):
     import lane
     class Input:
         def read(self):
-            for lockpath in (lane.LOCK_PATH, model.MODEL_LOCK.format('luna')):
+            for lockpath in (lane.LOCK_PATH, model.MODEL_LOCK.format('robin')):
                 with open(lockpath, 'a') as lock:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return b'key-from-pipe'
     monkeypatch.setattr(sys, 'stdin', type('Stdin', (), {'buffer': Input()})())
-    monkeypatch.setattr(sys, 'argv', ['bob-model', 'set-key', 'luna', 'deepseek'])
+    monkeypatch.setattr(sys, 'argv', ['bob-model', 'set-key', 'robin', 'deepseek'])
     monkeypatch.setattr(model, 'require_root', lambda: None)
     assert model.main() == 0
-    assert model.status('luna')['providers']['deepseek_key']
+    assert model.status('robin')['providers']['deepseek_key']
 
 
 @pytest.mark.parametrize('use_pipe', [False, True])

@@ -68,26 +68,21 @@ export function buildAgents(conversations: Conversation[], faces: Face[], signal
   // Permitted faces with no sessions yet are still contacts you can start with.
   for (const face of faces) if (face.allowed !== false) ensure(face.id);
   for (const thread of byKey.values()) {
-    thread.sessions.sort((a, b) => stamp(b).localeCompare(stamp(a)));
+    thread.sessions.sort((a, b) => Date.parse(stamp(b)) - Date.parse(stamp(a)));
     thread.last_at = thread.sessions.length ? stamp(thread.sessions[0]) : '';
     const ids = new Set(thread.sessions.map((row) => row.id));
     thread.pending = [...ids].reduce((sum, id) => sum + (signals.approvals[id] ?? 0), 0);
     const contains = (value: string | string[] | null) => (Array.isArray(value) ? value : value ? [value] : []).some(id => ids.has(id));
     if (contains(signals.asking) || thread.pending > 0) thread.status = 'needs_you';
-    else if (contains(signals.working)) thread.status = 'working';
+    else if (contains(signals.working) || thread.sessions.some(row => row.running)) thread.status = 'working';
   }
   const ordered = [...byKey.values()].sort(
     (a, b) =>
       RANK[a.status] - RANK[b.status] ||
       Number(b.sessions.length > 0) - Number(a.sessions.length > 0) ||
-      b.last_at.localeCompare(a.last_at) ||
+      (Date.parse(b.last_at) - Date.parse(a.last_at)) ||
       a.name.localeCompare(b.name),
   );
-  const planner = ordered.find(row => row.face_id === 'planner');
-  if (planner && ordered.some(row => row.face_id === 'assistant')) {
-    ordered.splice(ordered.indexOf(planner), 1);
-    ordered.splice(ordered.findIndex(row => row.face_id === 'assistant') + 1, 0, planner);
-  }
   return ordered;
 }
 

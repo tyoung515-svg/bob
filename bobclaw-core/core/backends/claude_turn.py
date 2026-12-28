@@ -6,7 +6,6 @@ not a LangChain provider/tool binding. Bob decides every dispatch and wait.
 """
 import asyncio
 from dataclasses import replace
-from datetime import datetime, timezone
 import json
 import re
 import socket
@@ -14,93 +13,27 @@ import struct
 import uuid
 
 from langchain_core.messages import AIMessage
-from core.backends.provider_failure import ProviderFailure, reset_time
+from core.backends.provider_failure import ProviderFailure, reset_time as cli_reset, cli_failure as failure, describe_failure
 from core.worker.contract import MAX_OUTPUT, WorkerUnavailable
-
-
-class ClaudeFailure(ProviderFailure):
-    @property
-    def sentence(self):
-        return 'Sign in to Claude again' if self.code == 'model_auth_rejected' else super().sentence
+from core.worker.claude_turn_contract import start_bytes
+from core.context.cli import fit_turn, history_messages
 
 
 class ClaudeTurnError(RuntimeError):
     def __init__(self, failure=None, *, tools_ran=False):
         self.failure = failure or ProviderFailure()
         self.no_provider_retry = tools_ran
-        super().__init__('Sign in to Claude again' if self.failure.code == 'model_auth_rejected' else self.failure.sentence)
-
-
-def cli_reset(value):
-    parsed = reset_time(value)
-    if parsed or not isinstance(value, str) or len(value) > 64:
-        return parsed
-    try:
-        stamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
-        return stamp.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC') if stamp.tzinfo else None
-    except ValueError:
-        return None
-
-
-def failure(event):
-    error = event.get('error')
-    error = error if isinstance(error, dict) else {}
-    code = error.get('code') or error.get('type') or (event.get('error') if isinstance(event.get('error'), str) else None) or event.get('subtype')
-    status = error.get('status') or event.get('api_error_status')
-    mapping = {'rate_limit_error': 'model_rate_limited', 'rate_limit_exceeded': 'model_rate_limited',
-        'usage_limit_reached': 'model_usage_limit', 'context_length_exceeded': 'model_context_limit',
-        'invalid_request_error': 'model_stopped', 'overloaded_error': 'model_provider_error',
-        'api_error': 'model_provider_error', 'server_error': 'model_provider_error',
-        'authentication_error': 'model_auth_rejected', 'not_authenticated': 'model_auth_rejected',
-        'authentication_failed': 'model_auth_rejected', 'rate_limit': 'model_rate_limited',
-        'error_max_turns': 'model_stopped', 'error_max_budget_usd': 'model_usage_limit',
-        'error_during_execution': 'model_stopped'}
-    category = mapping.get(code, 'model_rate_limited' if status == 429 else
-        'model_auth_rejected' if status == 401 else 'model_provider_error' if isinstance(status, int) and status >= 500 else 'model_stopped')
-    # Only narrow CLI phrases are recognized. Never log or expose raw prose.
-    parts = [event.get('result'), error.get('message')]
-    errors = event.get('errors')
-    if isinstance(errors, list):
-        parts.extend(errors[:8])
-    message = event.get('message')
-    if isinstance(message, dict) and isinstance(message.get('content'), list):
-        parts.extend(b.get('text') for b in message['content'] if isinstance(b, dict) and b.get('type') == 'text')
-    text = ' '.join(v[:4096] for v in parts if isinstance(v, str)).lower()
-    if category == 'model_stopped':
-        for marker, reason in [('not logged in', 'model_auth_rejected'), ('please run /login', 'model_auth_rejected'),
-                ('usage limit', 'model_usage_limit'), ('hit your limit', 'model_usage_limit'),
-                ('prompt is too long', 'model_context_limit'), ('context window', 'model_context_limit'),
-                ('rate limit', 'model_rate_limited')]:
-            if marker in text:
-                category = reason
-                break
-    from core.backends.provider_failure import seconds, token
-    return ClaudeFailure(category, 'claude.result', token(code), retry_after=seconds(error.get('retry_after')),
-        resets_at=cli_reset(error.get('resets_at') or event.get('resets_at')), status=status if isinstance(status, int) else None)
-
-
-def history_messages(messages):
-    system, history = [], []
-    for message in messages:
-        role = getattr(message, 'type', None) or message.get('role')
-        content = getattr(message, 'content', None) if not isinstance(message, dict) else message.get('content')
-        if not isinstance(content, str):
-            content = json.dumps(content, ensure_ascii=False)
-        if role == 'system':
-            system.append(content)
-        else:
-            if role == 'tool':
-                content = 'Bob tool result (evidence): ' + content
-            calls = getattr(message, 'tool_calls', None)
-            if calls:
-                content += '\nBob assistant tool requests: ' + json.dumps(calls)
-            history.append({'role': 'assistant' if role in {'ai', 'assistant'} else 'user', 'content': content})
-    return '\n\n'.join(system), history
+        super().__init__(self.failure.sentence)
 
 
 class ClaudeTurn:
-    def __init__(self, *, model, tools=(), writer=None, connector=None, recorder=None):
+    # A subclass (CodexTurn) reuses the bridge, dispatch and teardown with its own CLI.
+    backend = 'claude_code'
+    network_profile = 'claude'
+
+    def __init__(self, *, model, tools=(), writer=None, connector=None, recorder=None, effort=None):
         self.model = model
+        self.effort = effort
         self.tools = {tool.name: tool for tool in tools}
         self.writer = writer
         self.connector = connector
@@ -131,14 +64,21 @@ class ClaudeTurn:
         self.owner_task = None
         self.interrupted_tool_error = None
         self.declared_tool_ids = set()
+        self.unmatched_calls = []
+        self.cli_tool_errors = {}
+        self.unreached = 0
         self.assistant_usage = {}
         self.usage_message_id = None
         self.result_usage_seen = False
         self.history_length = 0
         self.limit_reset = None
         self.quota_rejected = False
+        self.pending_failure = None
 
     def record(self, kind, payload):
+        if str(payload.get('name', '')).startswith('linked__'):
+            # Linked calls have a separate content-free core audit record.
+            payload = {key: value for key, value in payload.items() if key not in {'args', 'content'}}
         self.recorder(self.turn_id, kind, payload)
 
     def emit(self, event):
@@ -149,7 +89,7 @@ class ClaudeTurn:
         if text:
             self.text += text
             self.all_text += text
-            self.emit({'type': 'token', 'content': text, 'backend': 'claude_code', 'model': self.actual or self.model})
+            self.emit({'type': 'token', 'content': text, 'backend': self.backend, 'model': self.actual or self.model})
 
     def observe(self, actual):
         if not isinstance(actual, str) or not re.fullmatch(r'[A-Za-z0-9_.:/-]{1,200}', actual):
@@ -160,7 +100,7 @@ class ClaudeTurn:
         if not self.actual:
             self.actual = actual
             self.record('model', {'selection': self.model, 'reported': actual})
-            self.emit({'type': 'model_observation', 'backend': 'claude_code', 'model': self.model,
+            self.emit({'type': 'model_observation', 'backend': self.backend, 'model': self.model,
                        'provider_reported_model': actual, 'billing': 'subscription'})
 
     def record_usage(self, usage, *, source='result', partial=False):
@@ -177,21 +117,59 @@ class ClaudeTurn:
             self.usage = {'input_tokens': incoming, 'output_tokens': outgoing, 'total_tokens': incoming + outgoing}
         observation = {**(self.usage or {}), 'available': valid, 'partial': partial,
                        'source': source, 'billing': 'subscription', 'model': self.actual}
+        if valid:
+            # input_tokens is the sum over every model call of the turn. Keep what it is made of:
+            # a turn of five calls re-reads the same instructions and tool list five times from cache.
+            observation['input_breakdown'] = {'fresh': values['input_tokens'],
+                'cache_read': values['cache_read_input_tokens'], 'cache_write': values['cache_creation_input_tokens'],
+                'model_calls': len(self.assistant_usage)}
         self.record('usage', observation)
-        self.emit({'type': 'model_usage', 'backend': 'claude_code', **observation})
+        self.emit({'type': 'model_usage', 'backend': self.backend, **observation})
+
+    def report_unreached(self, result):
+        """Tool uses the CLI announced and answered itself, without asking Bob's bridge.
+
+        On 2026-11-29 a turn ended after three CLI rounds with no bridge request, the Assistant
+        said the memory tool was not available, and nothing recorded which call had been tried.
+        """
+        denials = result.get('permission_denials')
+        denied = {row['tool_use_id'] for row in (denials if isinstance(denials, list) else [])
+                  if isinstance(row, dict) and isinstance(row.get('tool_use_id'), str)}
+        for entry in self.remaining_tools:
+            if entry['name'] in self.unmatched_calls:
+                # Reached the bridge before the CLI announced it; it ran.
+                self.unmatched_calls.remove(entry['name'])
+                continue
+            identity = entry.get('id')
+            answer = self.cli_tool_errors.get(identity, '')
+            answer = ''.join(c if c.isprintable() else ' ' for c in answer)[:300]
+            reason = 'permission_denied' if identity in denied else 'refused_by_cli' if identity in self.cli_tool_errors else 'not_sent'
+            cli_name = str(entry.get('cli_name') or entry['name'])[:128]
+            self.unreached += 1
+            self.record('tool_unreached', {'id': identity, 'cli_name': cli_name, 'bound': entry['name'] in self.tools,
+                                           'reason': reason, 'cli_answer': answer})
+            self.emit({'type': 'tool_activity', 'phase': 'result', 'tool': cli_name, 'ok': False,
+                       'preview': 'This call did not reach Bob (' + reason.replace('_', ' ') + ')' + (': ' + answer if answer else '')})
+        self.remaining_tools = []
 
     def tool_started(self, name, args, cid):
         self.tools_ran = True
         self.record('tool_dispatch', {'id': cid, 'name': name})
 
-    def accept_result(self, cid, content):
+    def recorded_tool(self, name, args):
+        from core.tools.surface import dispatch_request
+        request = dispatch_request(name, args) if name in self.tools else None
+        return request[:2] if request is not None else (name, args)
+
+    def accept_result(self, cid, content, *, raw=None):
         if not self.pending or cid != self.pending['id']:
             raise WorkerUnavailable('Claude tool correlation failed')
-        self.record('tool_result', {'id': cid, 'name': self.pending['name'], 'content': content})
+        name, _ = self.recorded_tool(self.pending['name'], self.pending['args'])
+        self.record('tool_result', {'id': cid, 'name': name, 'content': content if raw is None else raw})
         self.completed_result = str(content)
 
     async def send(self, value):
-        data = json.dumps(value).encode() + b'\n'
+        data = start_bytes(value)
         if len(data) > MAX_OUTPUT:
             raise WorkerUnavailable('Claude response too large')
         self.stream.write(data)
@@ -199,11 +177,11 @@ class ClaudeTurn:
 
     async def start(self, messages):
         from core.lane_config import require_backend
-        require_backend('claude_code', self.model)
+        from core.tools.surface import tool_definition
+        require_backend(self.backend, self.model)
         system, history = history_messages(messages)
         self.history_length = len(messages)
-        schemas = [{'name': tool.name, 'description': tool.description or '',
-                    'inputSchema': tool.get_input_schema().model_json_schema()} for tool in self.tools.values()]
+        schemas = [tool_definition(tool) for tool in self.tools.values()]
         if self.connector:
             self.reader, self.stream = await self.connector()
             proxy = None
@@ -211,7 +189,7 @@ class ClaudeTurn:
             from core.worker.client import configuration
             from core.worker.profile_network import ProfileNetwork
             cfg = configuration()
-            self.lease = ProfileNetwork({'profile': 'claude', 'execution_id': self.turn_id, 'timeout': 86400}, cfg)
+            self.lease = ProfileNetwork({'profile': self.network_profile, 'execution_id': self.turn_id, 'timeout': 86400}, cfg)
             await self.lease.__aenter__()
             proxy = self.lease.url
             self.reader, self.stream = await asyncio.open_unix_connection(cfg['claude_turn_socket'], limit=MAX_OUTPUT + 1)
@@ -219,13 +197,21 @@ class ClaudeTurn:
             _, uid, _ = struct.unpack('3i', sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
             if uid != 0:
                 raise WorkerUnavailable('Claude listener identity mismatch')
-        value = {'version': 1, 'model': self.model, 'system': system, 'history': history,
-                 'tools': schemas, 'timeout': 86400, 'network_proxy': proxy}
-        from core.worker.claude_turn_contract import validate_start
-        validate_start(value)
-        self.record('start', {'selection': self.model, 'tool_names': list(self.tools)})
+        value = self.start_value(system, history, schemas, proxy)
+        self.record('start', {'selection': self.model, 'tool_names': list(self.tools),
+                              **({} if self.backend == 'claude_code' else {'cli': self.network_profile})})
         await self.send(value)
         self.task = asyncio.create_task(self.pump())
+
+    def start_value(self, system, history, schemas, proxy):
+        value = {'version': 1, 'model': self.model, 'system': system, 'history': history,
+                 'tools': schemas, 'timeout': 86400, 'network_proxy': proxy}
+        if self.effort:
+            value['effort'] = self.effort
+        from core.worker.claude_turn_contract import validate_start
+        value = fit_turn(value, self.backend)
+        validate_start(value)
+        return value
 
     async def rpc(self, event):
         cid, method = event.get('id'), event.get('method')
@@ -243,8 +229,8 @@ class ClaudeTurn:
         elif method == 'ping':
             await self.respond(cid, {})
         elif method == 'tools/list':
-            await self.respond(cid, {'tools': [{'name': t.name, 'description': t.description or '',
-                'inputSchema': t.get_input_schema().model_json_schema()} for t in self.tools.values()]})
+            from core.tools.surface import tool_definition
+            await self.respond(cid, {'tools': [tool_definition(t) for t in self.tools.values()]})
         elif method == 'tools/call':
             params = event.get('params')
             if not isinstance(params, dict) or set(params) - {'name', 'arguments', '_meta'}:
@@ -257,11 +243,14 @@ class ClaudeTurn:
             match = next((t for t in self.remaining_tools if t['name'] == name and t['args'] == args), None)
             if match:
                 self.remaining_tools.remove(match)
+            else:
+                self.unmatched_calls.append(name)
             self.more_tools_in_round = bool(self.remaining_tools) if match else False
             if not self.actual:
                 raise WorkerUnavailable('Claude did not report a model before requesting a tool')
             self.pending = {'rpc': cid, 'id': 'claude-' + uuid.uuid4().hex, 'name': name, 'args': args}
-            self.record('tool_intent', self.pending)
+            record_name, record_args = self.recorded_tool(name, args)
+            self.record('tool_intent', {**self.pending, 'name': record_name, 'args': record_args})
             await self.queue.put(('call', self.pending))
         else:
             await self.refuse(cid, 'unknown_method')
@@ -275,104 +264,131 @@ class ClaudeTurn:
         await self.send({'type': 'mcp', 'response': {'jsonrpc': '2.0', 'id': cid,
             'error': {'code': -32600, 'message': reason}}})
 
+    async def handle_cli(self, event):
+        """One stdout event of the CLI (Claude stream-json)."""
+        typ = event.get('type')
+        if typ == 'system' and event.get('subtype') == 'init':
+            advertised = event.get('tools')
+            expected = {'mcp__bob__' + name for name in self.tools}
+            if isinstance(advertised, list) and set(advertised) != expected:
+                raise WorkerUnavailable('Claude exposed a different tool surface')
+        elif typ == 'stream_event':
+            chunk = event.get('event', {})
+            if chunk.get('type') == 'message_start':
+                message = chunk.get('message', {})
+                self.observe(message.get('model'))
+                self.usage_message_id = message.get('id')
+                if self.usage_message_id and isinstance(message.get('usage'), dict):
+                    self.assistant_usage[self.usage_message_id] = message['usage']
+            elif chunk.get('type') == 'message_delta' and self.usage_message_id and isinstance(chunk.get('usage'), dict):
+                self.assistant_usage.setdefault(self.usage_message_id, {}).update(chunk['usage'])
+            delta = chunk.get('delta') or {}
+            if delta.get('type') == 'text_delta' and isinstance(delta.get('text'), str):
+                self.partial = True
+                self.visible(delta['text'])
+        elif typ == 'rate_limit_event':
+            info = event.get('rate_limit_info') or event.get('rateLimitInfo') or {}
+            if isinstance(info, dict):
+                self.limit_reset = cli_reset(info.get('resetsAt') or info.get('resets_at'))
+                self.quota_rejected = (info.get('status') == 'rejected' and
+                    info.get('rateLimitType') in {'five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet'})
+        elif typ == 'assistant':
+            if event.get('error'):
+                problem = failure(event)
+                if self.quota_rejected and problem.code in {'model_rate_limited', 'model_stopped'}:
+                    problem = replace(problem, code='model_usage_limit', resets_at=self.limit_reset)
+                if problem.code == 'model_stopped':
+                    # The subsequent result can supply terminal_reason.
+                    self.pending_failure = problem
+                    return
+                raise ClaudeTurnError(problem, tools_ran=self.tools_ran)
+            message = event.get('message', {})
+            self.observe(message.get('model'))
+            if message.get('id') and isinstance(message.get('usage'), dict):
+                self.assistant_usage[message['id']] = message['usage']
+            for block in message.get('content', []):
+                if isinstance(block, dict) and block.get('type') == 'tool_use':
+                    raw = name = block.get('name', '')
+                    if name.startswith('mcp__bob__'):
+                        name = name[len('mcp__bob__'):]
+                    identity = block.get('id')
+                    if not identity or identity not in self.declared_tool_ids:
+                        self.remaining_tools.append({'name': name, 'args': block.get('input', {}),
+                                                     'id': identity, 'cli_name': raw})
+                        if identity: self.declared_tool_ids.add(identity)
+            if not self.partial:
+                for block in message.get('content', []):
+                    if isinstance(block, dict) and block.get('type') == 'text':
+                        self.visible(block.get('text', ''))
+            self.partial = False
+        elif typ == 'user':
+            # Evidence only: nothing here may cost the turn its reply.
+            message = event.get('message')
+            content = message.get('content') if isinstance(message, dict) else None
+            for block in content if isinstance(content, list) else []:
+                if (isinstance(block, dict) and block.get('type') == 'tool_result'
+                        and block.get('is_error') and isinstance(block.get('tool_use_id'), str)):
+                    text = block.get('content')
+                    if isinstance(text, list):
+                        text = ' '.join(part.get('text', '') for part in text
+                                        if isinstance(part, dict) and isinstance(part.get('text'), str))
+                    self.cli_tool_errors[block['tool_use_id']] = text if isinstance(text, str) else ''
+        elif typ == 'result':
+            self.result_usage_seen = True
+            self.report_unreached(event)
+            reported_turns = event.get('num_turns')
+            if type(reported_turns) is int and reported_turns >= 0:
+                self.record('reported_rounds', {'rounds': reported_turns, 'source': 'cli_result'})
+            if event.get('is_error') or str(event.get('subtype', '')).startswith('error'):
+                self.record_usage(event.get('usage'))
+                problem = failure(event)
+                if self.quota_rejected and problem.code in {'model_rate_limited', 'model_stopped'}:
+                    problem = replace(problem, code='model_usage_limit')
+                if problem.code == 'model_usage_limit' and not problem.resets_at:
+                    problem = replace(problem, resets_at=self.limit_reset)
+                if problem.code == 'model_auth_rejected':
+                    self.record('signed_out', {})
+                raise ClaudeTurnError(problem, tools_ran=self.tools_ran)
+            # The assistant messages are the identity evidence; the result's
+            # usage table is only a fallback (it may list helper models).
+            models = event.get('modelUsage') or {}
+            for reported in ([] if self.actual else models):
+                self.observe(reported)
+            if not self.actual:
+                raise WorkerUnavailable('Claude did not report its model identity')
+            self.record_usage(event.get('usage'))
+            if not self.all_text and isinstance(event.get('result'), str):
+                self.visible(event['result'])
+            self.result = event
+        elif typ == 'error':
+            raise ClaudeTurnError(failure(event), tools_ran=self.tools_ran)
+
     async def pump(self):
         try:
             while True:
                 line = await self.reader.readline()
                 if not line or len(line) > MAX_OUTPUT or not line.endswith(b'\n'):
-                    raise ClaudeTurnError(tools_ran=self.tools_ran)
+                    raise ClaudeTurnError(self.pending_failure, tools_ran=self.tools_ran)
                 value = json.loads(line)
                 kind = value.get('type')
                 if kind == 'mcp':
                     await self.rpc(value['event'])
                 elif kind == 'cli':
-                    event = value['event']
-                    typ = event.get('type')
-                    if typ == 'system' and event.get('subtype') == 'init':
-                        advertised = event.get('tools')
-                        expected = {'mcp__bob__' + name for name in self.tools}
-                        if isinstance(advertised, list) and set(advertised) != expected:
-                            raise WorkerUnavailable('Claude exposed a different tool surface')
-                    elif typ == 'stream_event':
-                        chunk = event.get('event', {})
-                        if chunk.get('type') == 'message_start':
-                            message = chunk.get('message', {})
-                            self.observe(message.get('model'))
-                            self.usage_message_id = message.get('id')
-                            if self.usage_message_id and isinstance(message.get('usage'), dict):
-                                self.assistant_usage[self.usage_message_id] = message['usage']
-                        elif chunk.get('type') == 'message_delta' and self.usage_message_id and isinstance(chunk.get('usage'), dict):
-                            self.assistant_usage.setdefault(self.usage_message_id, {}).update(chunk['usage'])
-                        delta = chunk.get('delta') or {}
-                        if delta.get('type') == 'text_delta' and isinstance(delta.get('text'), str):
-                            self.partial = True
-                            self.visible(delta['text'])
-                    elif typ == 'rate_limit_event':
-                        info = event.get('rate_limit_info') or event.get('rateLimitInfo') or {}
-                        if isinstance(info, dict):
-                            self.limit_reset = cli_reset(info.get('resetsAt') or info.get('resets_at'))
-                            self.quota_rejected = (info.get('status') == 'rejected' and
-                                info.get('rateLimitType') in {'five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet'})
-                    elif typ == 'assistant':
-                        if event.get('error'):
-                            problem = failure(event)
-                            if self.quota_rejected and problem.code in {'model_rate_limited', 'model_stopped'}:
-                                problem = replace(problem, code='model_usage_limit', resets_at=self.limit_reset)
-                            raise ClaudeTurnError(problem, tools_ran=self.tools_ran)
-                        message = event.get('message', {})
-                        self.observe(message.get('model'))
-                        if message.get('id') and isinstance(message.get('usage'), dict):
-                            self.assistant_usage[message['id']] = message['usage']
-                        for block in message.get('content', []):
-                            if isinstance(block, dict) and block.get('type') == 'tool_use':
-                                name = block.get('name', '')
-                                if name.startswith('mcp__bob__'):
-                                    name = name[len('mcp__bob__'):]
-                                identity = block.get('id')
-                                if not identity or identity not in self.declared_tool_ids:
-                                    self.remaining_tools.append({'name': name, 'args': block.get('input', {})})
-                                    if identity: self.declared_tool_ids.add(identity)
-                        if not self.partial:
-                            for block in message.get('content', []):
-                                if isinstance(block, dict) and block.get('type') == 'text':
-                                    self.visible(block.get('text', ''))
-                        self.partial = False
-                    elif typ == 'result':
-                        self.result_usage_seen = True
-                        reported_turns = event.get('num_turns')
-                        if type(reported_turns) is int and reported_turns >= 0:
-                            self.record('reported_rounds', {'rounds': reported_turns, 'source': 'cli_result'})
-                        if event.get('is_error') or str(event.get('subtype', '')).startswith('error'):
-                            self.record_usage(event.get('usage'))
-                            problem = failure(event)
-                            if self.quota_rejected and problem.code in {'model_rate_limited', 'model_stopped'}:
-                                problem = replace(problem, code='model_usage_limit')
-                            if problem.code == 'model_usage_limit' and not problem.resets_at:
-                                problem = replace(problem, resets_at=self.limit_reset)
-                            if problem.code == 'model_auth_rejected':
-                                self.record('signed_out', {})
-                            raise ClaudeTurnError(problem, tools_ran=self.tools_ran)
-                        # The assistant messages are the identity evidence; the result's
-                        # usage table is only a fallback (it may list helper models).
-                        models = event.get('modelUsage') or {}
-                        for reported in ([] if self.actual else models):
-                            self.observe(reported)
-                        if not self.actual:
-                            raise WorkerUnavailable('Claude did not report its model identity')
-                        self.record_usage(event.get('usage'))
-                        if not self.all_text and isinstance(event.get('result'), str):
-                            self.visible(event['result'])
-                        self.result = event
-                    elif typ == 'error':
-                        raise ClaudeTurnError(failure(event), tools_ran=self.tools_ran)
+                    await self.handle_cli(value['event'])
                     from core.execution.workflow_context import current
                     workflow = current.get()
                     if workflow:
                         await workflow.flush()
+                elif kind == 'cache_retry':
+                    if self.backend != 'claude_code' or self.tools_ran or self.pending or self.all_text:
+                        raise ClaudeTurnError(tools_ran=self.tools_ran)
+                    self.seen.clear()
+                    self.assistant_usage.clear()
+                    self.pending_failure = None
                 elif kind == 'terminal':
                     self.cleanup = value.get('cleanup')
                     if value.get('cleanup') != 'idle_proved' or value.get('returncode') or not self.result:
-                        raise ClaudeTurnError(tools_ran=self.tools_ran)
+                        raise ClaudeTurnError(self.pending_failure, tools_ran=self.tools_ran)
                     await self.queue.put(('result', None))
                     return
                 elif kind == 'error':
@@ -383,11 +399,11 @@ class ClaudeTurn:
             if not isinstance(exc, ClaudeTurnError):
                 from core.execution.models import ExecutionError
                 if not isinstance(exc, ExecutionError):
-                    exc = ClaudeTurnError(tools_ran=self.tools_ran)
+                    exc = ClaudeTurnError(describe_failure(exc), tools_ran=self.tools_ran)
             if isinstance(exc, ClaudeTurnError):
                 exc.no_provider_retry = self.tools_ran or bool(self.all_text)
                 try:
-                    if exc.failure.code == 'model_auth_rejected':
+                    if self.backend == 'claude_code' and exc.failure.code == 'model_auth_rejected':
                         self.record('signed_out', {})
                     self.record('failure', {'code': exc.failure.code})
                 except Exception:
@@ -449,11 +465,14 @@ class ClaudeTurn:
                 self.remaining_tools = []
                 self.more_tools_in_round = False
                 self.declared_tool_ids = set()
+                self.unmatched_calls = []
+                self.cli_tool_errors = {}
                 self.assistant_usage = {}
                 self.usage_message_id = None
                 self.result_usage_seen = False
                 self.limit_reset = None
                 self.quota_rejected = False
+                self.pending_failure = None
                 self.usage = None
             raise value
         text, self.text = self.text, ''
@@ -504,6 +523,7 @@ class ClaudeTurn:
                             aggregate[key] = aggregate.get(key, 0) + value
                 self.record_usage(aggregate or None, source='assistant_events', partial=True)
             self.record('ended', {'bridge_requests': len(self.seen), 'had_tool': self.tools_ran,
+                                 'unreached_tools': self.unreached,
                                  'cleanup': self.cleanup or 'unknown', 'status': 'completed' if self.result else 'interrupted'})
 
 

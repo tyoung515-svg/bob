@@ -34,6 +34,11 @@ failed unit in a user's distro cannot block setup. The acceptance `--embedder`
 mode separately requires `systemctl --failed` to be empty on a fresh image.
 The app's current parser accepts the additional fields but does not display them.
 
+Core reports the install as `pc` when it detects WSL. For a different desktop
+topology, set `BOB_INSTALL_KIND=pc` or `BOB_INSTALL_KIND=server` in the core service
+environment, for example with a systemd `Environment=` drop-in for the lane.
+Restart core to load the override. Other values leave detection in effect.
+
 Run the offline suites from the repository root:
 
 ```bash
@@ -307,3 +312,75 @@ returned under `upgrade` by `bob-runtime --status`:
 Other failures have no `failure_code`. A staging refusal records a terminal
 attempt without replacing the recovery pointer for the last actual upgrade.
 No upgrade phases, health gates or rollback steps are skipped.
+
+## Linked Bob server
+
+Run these commands as root inside an isolated runtime. Core makes the connection as the lane service account. No bearer credential is supported in this round.
+
+- `bob-link probe <lane> --url http://bob-server.example/mcp` initializes the server and lists its name, version and tools without saving anything.
+- `bob-link set <lane> --url http://bob-server.example/mcp --label "Home server" --tools search,read` saves the selected tool schemas and descriptions and restarts core. Use `--all-tools` instead of `--tools` to grant the current complete list.
+- `bob-link status <lane>` shows the saved grant, encryption state, reachability and description/schema drift. It never refreshes the grant.
+- `bob-link clear <lane>` removes the grant and restarts core.
+
+The one root-owned snapshot is `/etc/bob/linked-servers/<lane>.json`, readable only by root and that lane core group. It survives payload updates and is included in the pre-update control backup. HTTP is allowed for a private network path and is reported as unencrypted. Redirects, environment proxies and loopback, link-local, multicast, unspecified and broadcast destinations are refused. Private and shared address space are allowed. Linked tools are available in chat turns, including Claude turns, but never in workflow stages. Every call writes a content-free structured audit record in core logs.
+
+# Phone channels
+
+Run `bob-channel status <lane> telegram` as root inside the runtime. Enrol with
+`bob-channel set-token <lane> telegram --approvals=notify` or
+`--approvals=decide`, supplying the BotFather token on standard input. Never put
+the token in shell arguments or an environment variable. `pair` returns one
+eight-character code for a direct message to the bot; it expires in ten minutes,
+works once, and is cancelled after five wrong attempts. Use `unpair` with
+`--account-id=<numeric id>` to remove an account. `options` requires an explicit
+`--approvals=notify` or `--approvals=decide`. `clear` revokes this channel and stops
+only its service. The same verbs accept `discord` in place of `telegram`.
+Discord validates the bot token against `https://discord.com/api/v10/users/@me`
+using a Bot authorization header; redirects and environment proxies are disabled.
+Create a Discord application with a bot, copy its token, and make a DM possible
+by adding the app to your account or sharing a server with the bot. Use
+`!start CODE` or the bare code to pair. Commands and cards use `!` on Discord;
+`/` is also accepted when it arrives as text. Guild messages are ignored.
+
+Both links can run at once. Discord uses `bob-d-<lane-id>`, its own
+`bob-discord@<lane>.service`, `/var/lib/bob-channels/<lane>/discord/`, and
+`/etc/bob/channels/<lane>/discord.json`. Telegram retains its own identity,
+unit and paths. Pairing, replacing credentials, changing mode, unpairing and
+clearing act only on the selected kind. Lane removal revokes both; scheduled
+renewal checks each separately. The unit installer already copies every
+`deploy/runtime/systemd/*.service`, including the new Discord template.
+
+The Discord service reaches `discord.com` over TCP 443 for REST and
+`gateway.discord.gg` over TCP 443 for the library's secure Gateway WebSocket,
+plus the runtime's DNS resolver and its own gateway on loopback. Telegram uses
+`api.telegram.org` over TCP 443 instead. Neither transport uses the worker
+egress proxy. `worker.nft_rules` jumps only the isolated worker UID into its
+deny-by-default worker chain; the output chain policy for other UIDs is accept.
+The separate phone UIDs therefore retain direct outbound DNS/HTTPS, just as
+Telegram does. Neither phone unit adds an IP deny rule or listens publicly.
+No voice, CDN attachments, privileged intents or slash-command registration
+are used. discord.py owns reconnects and rate limits.
+
+Each lane has its own Telegram service identity. Bot credentials and the gateway
+bearer are private files in `/var/lib/bob-channels/<lane>/telegram/`; paired ids,
+chat mapping and announcement receipts live in its private `state` directory.
+Settings and the revocation generation are root-owned nonsecret controls in
+`/etc/bob/channels/<lane>/telegram.json`. Updating the runtime preserves these
+paths. The private root upgrade backup includes them without parsing settings;
+that backup contains the plaintext bot credential and must remain private like
+the existing credential backups. Rollback does not overwrite the live controls.
+
+Paired accounts can use plain text, `/new`, `/stop`, `/agent`, `/status` and
+`/help`. Each acts as the lane owner. Telegram conversations carry a Telegram
+title in the app. There is no daily or per-minute owner turn cap in the packaged
+channel. Durable delivery and per-part receipts suppress duplicate announcements
+from the journal and waiting feed across restarts. A crash between a transport
+accepting a message and its local receipt can cause a marked repeat.
+Open the app or use `/status` to check waiting items. A decision's continued
+output is saved in the app.
+
+Telegram bot chats are not end-to-end encrypted, and chat text and announcement
+summaries pass through Telegram's servers. Phone access requires an awake PC,
+a running runtime, core and gateway, and outbound Telegram HTTPS. Enabled Linux
+units do not by themselves keep an idle WSL distribution running after the
+desktop app closes. This change adds no Windows background keeper.

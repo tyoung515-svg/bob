@@ -412,3 +412,25 @@ def test_load_config_honors_gateway_override():
         {"BOBCLAW_AGENT_TOKEN": _tok(), "BOBCLAW_GATEWAY": "http://127.0.0.1:9999/"}
     )
     assert cfg.gateway == "http://127.0.0.1:9999"  # trailing slash stripped
+
+
+@pytest.mark.parametrize('kind', ['message_complete', 'error'])
+def test_failed_stream_preserves_partial_and_marks_error(kind):
+    from core.backends.provider_failure import reply_failure
+    problem = reply_failure('model_unreachable', partial=True)
+    ws = _FakeWS(_text_frames({'type': 'chunk', 'content': 'First words'},
+                              {'type': kind, 'failure': problem}))
+    assert asyncio.run(_consume_stream(ws)) == 'First words\n[error:model_unreachable] ' + problem['text']
+
+
+def test_script_cli_does_not_print_done_on_failed_stream(capsys):
+    from pathlib import Path
+    from runpy import run_path
+    from core.backends.provider_failure import reply_failure
+    stream = run_path(str(Path(__file__).resolve().parents[2] / 'scripts/bobclaw_cli.py'))['_stream']
+    problem = reply_failure('steps_limit', partial=True)
+    ws = _FakeWS(_text_frames({'type': 'chunk', 'content': 'First words'},
+                              {'type': 'message_complete', 'failure': problem}))
+    asyncio.run(stream(ws, 'conversation', 'question', 'face'))
+    output = capsys.readouterr().out
+    assert 'First words' in output and problem['text'] in output and '[done' not in output

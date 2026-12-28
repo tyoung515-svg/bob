@@ -123,26 +123,28 @@ const card = { client, catalog, scope: 'network-card', conversationId: 'c', appr
   for (const method of ['GET\n', 'get', '', 123]) assert.equal(builderMethod(method), false);
   assert.ok(builderHostname('xn--caf-dma.example.com'));
   await render(BuilderModeBar, { client, catalog, conversationId: 'c', scope: 'mode-network' });
-  assert.ok(document.body.textContent.includes('Network bounded'));
+  assert.ok(document.body.textContent.includes('Network limited to approved sites'));
   await act(async () => {
     const options = document.querySelector('.builder-options');
     options.open = true; options.dispatchEvent(new Event('toggle')); await flush();
   });
   assert.ok(document.body.textContent.includes('pypi.org') && document.body.textContent.includes('old.example.com'));
-  for (const [label, decision] of [['Allow once', 'allow_once'], ['Allow for session', 'allow_session'], ['Always for this project', 'allow_project'], ['Deny', 'deny']]) {
+  for (const [label, decision] of [['Approve', 'allow_once'], ['Allow for session', 'allow_session'], ['Always for this project', 'allow_project'], ['Deny', 'deny']]) {
     approval(); await render(BuilderApprovalCard, card);
     assert.ok(document.body.textContent.includes('example.com') && document.body.textContent.includes('POST') && document.body.textContent.includes('curl example.com'));
     const before = count('portal_builder_approve_v2'); await click(label);
-    assert.equal(count('portal_builder_approve_v2'), before); await click('Confirm and continue');
+    assert.equal(count('portal_builder_approve_v2'), before);
+    const yes = [...document.querySelectorAll('.owner-modal button')].find(b => b.textContent === (decision === 'deny' ? 'Deny' : 'Confirm and continue'));
+    await act(async () => { yes.click(); await flush(); });
     assert.equal(hits.filter(([op]) => op === 'portal_builder_approve_v2').at(-1)[1].decision, decision);
     assert.equal(button(label), undefined, 'decided network cards have no decision buttons');
   }
   approval({ domain: 'example.com' }); record.mode = 'suggest';
-  await render(BuilderApprovalCard, card); assert.ok(button('Allow once'), 'network domain without optional command/method remains actionable');
+  await render(BuilderApprovalCard, card); assert.ok(button('Approve'), 'network domain without optional command/method remains actionable');
   assert.ok(document.body.textContent.includes('not visible')); await click('Always for this project'); await click('Cancel');
   assert.equal(record.state, 'pending');
-  approval({ domain: '*.example.com' }); await render(BuilderApprovalCard, card); assert.ok(!button('Allow once'));
-  approval(); record.expires_at = Date.now() / 1000 - 1; await render(BuilderApprovalCard, card); assert.ok(button('Always for this project').disabled);
+  approval({ domain: '*.example.com' }); await render(BuilderApprovalCard, card); assert.ok(!button('Approve'));
+  approval(); record.expires_at = Date.now() / 1000 - 1; await render(BuilderApprovalCard, card); assert.equal(button('Always for this project'), undefined);
 
   let before = count('portal_builder_mode_get_v2');
   await render(BuilderNetworkSettings, { ...settings, owner: false }); assert.equal(document.body.textContent, ''); assert.equal(count('portal_builder_mode_get_v2'), before);

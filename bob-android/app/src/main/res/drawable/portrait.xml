@@ -1,0 +1,5 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:left="-43dp" android:right="-16dp" android:top="0dp" android:bottom="-23dp">
+        <bitmap android:src="@drawable/bob_mascot" android:gravity="fill" android:filter="true" />
+    </item>
+</layer-list>

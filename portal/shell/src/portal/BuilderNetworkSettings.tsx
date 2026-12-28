@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PortalClient } from './portal-client';
 import type { BuilderNetworkState, Catalog } from './portal-protocol';
-import { toPortalError } from './portal-protocol';
+import { portalMessage, toPortalError } from './portal-protocol';
 import { builderHostname, builderRevision, validBuilderNetwork } from './builder-network';
 import { canonical, executionRefused, mutationDone, mutationKey, operationReason, pendingMutation } from './durable-runs';
 import { useOwnerAction } from './OwnerControls';
@@ -73,13 +73,13 @@ export function BuilderNetworkSettings({ client, catalog, scope, projectId, conv
       });
     } catch (e) {
       if (sent && executionRefused(toPortalError(e).code)) mutationDone(scope, operation);
-      if (generation === epoch.current && toPortalError(e).code !== 'owner_cancelled') { setState(null); setError(`${toPortalError(e).detail || toPortalError(e).code} Refresh server state before retrying.`); }
+      if (generation === epoch.current && toPortalError(e).code !== 'owner_cancelled') { setState(null); setError(`${portalMessage(e)} Refresh server state before retrying.`); }
     } finally { if (generation === epoch.current) { writing.current = false; setBusy(false); } }
   }
   if (!owner) return null;
   const reason = operationReason(catalog, 'builder.network.set');
   return <section className="set-card" aria-label="Project network settings">
-    <h4>Project network allowlist</h4>
+    <h4>Sites this project can use</h4>
     {!conversationId && <p>Open a conversation in this project to read its network settings.</p>}
     {state && <><p>Default domains: {state.allowlist.join(', ') || 'None'}</p>
       <p>Project extra domains:</p><ul>{state.project_extra.map(d => <li key={d}>{d} <button type="button" disabled={busy || !!reason} onClick={() => void change([], [d])}>Remove {d}</button></li>)}</ul></>}
@@ -87,7 +87,7 @@ export function BuilderNetworkSettings({ client, catalog, scope, projectId, conv
       <label>Extra domain <input aria-label="Extra domain" value={domain} disabled={busy} onChange={e => setDomain(e.target.value)} placeholder="example.com" /></label>
       <button disabled={busy || !state || !!reason || !builderHostname(domain) || state.project_extra.includes(domain) || state.allowlist.includes(domain)}>Add domain</button>
     </form>
-    <p>Use a lowercase hostname, without a URL, port, wildcard or IP address. Only project extra domains can be removed.</p>
+    <p>Enter just the site name in small letters, like example.com. You can remove sites added to this project.</p>
     <button type="button" disabled={busy || !conversationId} onClick={() => void refresh()}>Refresh network settings</button>
     {reads.error && <small role="status"><ReadFaultText client={client} error={reads.fault} fallback={reads.error} /></small>}
     {reason && <p>{reason}</p>}{error && <p role="alert"><ReadFaultText client={client} error={error} /></p>}{ownerAction.dialog}

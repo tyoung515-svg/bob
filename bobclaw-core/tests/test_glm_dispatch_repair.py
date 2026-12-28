@@ -53,7 +53,7 @@ async def test_blank_timeout_reaches_core_sse_error_frame(monkeypatch):
     events=[json.loads(line[5:]) for line in text.splitlines() if line.startswith('data:')]
     errors=[e for e in events if e.get('type')=='error']
     assert errors, text
-    assert 'TimeoutError' in errors[0]['message']
+    assert errors[0]['failure']['code'] == 'model_timeout'
 
 @pytest.mark.parametrize('module,cls', [
     ('glm','GLMClient'), ('deepseek','DeepSeekClient'), ('kimi','KimiClient'),

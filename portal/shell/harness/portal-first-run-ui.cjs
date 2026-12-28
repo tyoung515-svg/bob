@@ -17,10 +17,10 @@ const connection = (configured) => ({ connection_configured: configured,
   mode: { value: 'server', source: 'default' }, lane: { value: '', source: 'default' },
   user: { value: 'operator', source: 'default' }, host: { value: 'example-server', source: 'default' },
   broker: { value: '/opt/bob/portal/portal-broker.py', source: 'default' } });
-let calls, runtime, laneFailure, installFailure, saveFailure, configured, delayLane, completeLane;
+let calls, runtime, windowsOnly, laneFailure, installFailure, saveFailure, configured, delayLane, completeLane;
 function reset() {
   calls = []; runtime = { wsl: 'missing', distro_installed: false, firstboot: false, healthy: false, lanes: [], detail: '' };
-  laneFailure = false; installFailure = false; saveFailure = false; configured = false; delayLane = false;
+  windowsOnly = false; laneFailure = false; installFailure = false; saveFailure = false; configured = false; delayLane = false;
 }
 async function invoke(cmd, args) {
   calls.push({ cmd, args });
@@ -33,7 +33,10 @@ async function invoke(cmd, args) {
     case 'runtime_model_status': return { lane: 'dad', providers: {}, default_backend: null, ready: false };
     case 'runtime_embedder_status': return { selected_model: '4b', file_present: false, ready: false, sha_ok: false,
       service_active: false, embedding_dimension: 2560, recommended_model: '0.6b', ram_gb: 8, setup: null };
-    case 'runtime_status': return { ...runtime };
+    case 'runtime_status':
+      // runtime.rs WINDOWS_ONLY, verbatim: what a Linux build answers.
+      if (windowsOnly) throw 'Automatic runtime install, upgrade and lane creation are available on Windows. On Linux, start the Bob runtime container and select its lane in Settings → Connection.';
+      return { ...runtime };
     case 'runtime_install':
       if (installFailure) throw 'First boot timed out; runtime preserved';
       listeners.get('runtime://progress')({ payload: { step: 'import', detail: 'Installing Bob on this PC' } });
@@ -103,7 +106,7 @@ const noHello = () => assert.equal(calls.some((c) => c.cmd === 'portal_hello'), 
   await click('Skip for now');
   assert.match(document.body.textContent, /Connect a model/); await click('Skip for now');
   assert.match(document.body.textContent, /Chat needs a model/); noHello(); await click('Connect'); await flush();
-  assert.match(document.body.textContent, /identity dad/); assert.ok(calls.some((c) => c.cmd === 'portal_hello'));
+  assert.match(document.body.textContent, /Signed in as dad/); assert.ok(calls.some((c) => c.cmd === 'portal_hello'));
   assert.ok(!listeners.has('runtime://progress')); await flush(() => root.unmount());
   reset(); root = await mount(); await click('Connect to a Bob server');
   for (const field of ['user', 'host', 'broker']) assert.ok(document.getElementById(`connection-${field}`));
@@ -111,8 +114,8 @@ const noHello = () => assert.equal(calls.some((c) => c.cmd === 'portal_hello'), 
   saveFailure = true; await click('Save'); assert.match(document.querySelector('[role="alert"]').textContent, /Invalid server host/); noHello();
   saveFailure = false; await click('Save'); await flush();
   assert.deepEqual(calls.find((c) => c.cmd === 'portal_connection_set').args, { mode: 'server', user: 'operator', host: 'example-server', broker: '/opt/bob/portal/portal-broker.py' });
-  assert.match(document.body.textContent, /identity dad/); await flush(() => root.unmount());
-  reset(); configured = true; root = await mount(); assert.ok(!button('Set up Bob on this PC')); assert.match(document.body.textContent, /identity dad/);
+  assert.match(document.body.textContent, /Signed in as dad/); await flush(() => root.unmount());
+  reset(); configured = true; root = await mount(); assert.ok(!button('Set up Bob on this PC')); assert.match(document.body.textContent, /Signed in as dad/);
   await flush(() => root.unmount());
   reset(); runtime.wsl = 'needs_wsl2'; root = await mount(); await click('Set up Bob on this PC');
   assert.match(document.body.textContent, /wsl --update/); await flush(() => root.unmount());
@@ -132,7 +135,7 @@ const noHello = () => assert.equal(calls.some((c) => c.cmd === 'portal_hello'), 
   const text = () => document.body.textContent, count = (cmd) => calls.filter((c) => c.cmd === cmd).length;
   const laneRadio = (value) => document.querySelector(`input[name="lane-choice"][value="${value}"]`);
   const existingRuntime = (lanes) => ({ ...runtime, wsl: 'ok', distro_installed: true, firstboot: true, healthy: true, lanes });
-  reset(); runtime = existingRuntime(['dad', 'luna', 'work']);
+  reset(); runtime = existingRuntime(['dad', 'robin', 'work']);
   root = await mount(); await click('Set up Bob on this PC');
   assert.doesNotMatch(text(), /first lane/i, 'a runtime with lanes is never offered a "first" lane');
   assert.match(text(), /Choose a lane/); assert.match(text(), /already has 3 lanes/);
@@ -140,15 +143,15 @@ const noHello = () => assert.equal(calls.some((c) => c.cmd === 'portal_hello'), 
   assert.match(laneRadio('existing').parentElement.textContent, /Use an existing lane/);
   assert.match(laneRadio('new').parentElement.textContent, /Create a new lane/);
   const select = document.getElementById('existing-lane');
-  assert.deepEqual([...select.options].map((o) => o.value), ['dad', 'luna', 'work'], 'only the lanes runtime_status reported');
+  assert.deepEqual([...select.options].map((o) => o.value), ['dad', 'robin', 'work'], 'only the lanes runtime_status reported');
   assert.equal(document.querySelector('form input'), null, 'no free text on the existing-lane path');
   assert.equal(document.getElementById('first-name'), null);
-  await flush(() => { select.value = 'luna'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+  await flush(() => { select.value = 'robin'; select.dispatchEvent(new Event('change', { bubbles: true })); });
   saveFailure = true; await submit();
   assert.match(document.querySelector('[role="alert"]').textContent, /Invalid server host/, 'a refused save is shown');
   assert.ok(document.getElementById('existing-lane'), 'and the choice stays on screen'); noHello();
   saveFailure = false; await submit();
-  assert.deepEqual(calls.filter((c) => c.cmd === 'portal_connection_set').at(-1).args, { mode: 'this_pc', lane: 'luna' },
+  assert.deepEqual(calls.filter((c) => c.cmd === 'portal_connection_set').at(-1).args, { mode: 'this_pc', lane: 'robin' },
     'saved through the Settings → Connection command with the This PC payload');
   assert.equal(count('runtime_add_lane'), 0, 'the existing lane is not created or modified');
   assert.equal(count('runtime_install'), 0);
@@ -156,9 +159,9 @@ const noHello = () => assert.equal(calls.some((c) => c.cmd === 'portal_hello'), 
   assert.match(text(), /Embedder/, 'continues with the same embedder step'); assert.match(text(), /keyword-only/); noHello();
   assert.ok(!button('Back'), 'no way back into lane setup once the connection is saved');
   await click('Skip for now'); assert.match(text(), /Connect a model/, 'then the same model step');
-  await click('Skip for now'); assert.match(text(), /Chat needs a model/); assert.match(text(), /existing lane luna/); noHello();
+  await click('Skip for now'); assert.match(text(), /Chat needs a model/); assert.match(text(), /existing lane robin/); noHello();
   await click('Connect'); await flush();
-  assert.match(text(), /identity dad/); assert.ok(calls.some((c) => c.cmd === 'portal_hello'));
+  assert.match(text(), /Signed in as dad/); assert.ok(calls.some((c) => c.cmd === 'portal_hello'));
   assert.equal(count('portal_connection_set'), 2, 'one refused and one accepted save, nothing else written');
   assert.equal(count('runtime_add_lane'), 0); await flush(() => root.unmount());
 
@@ -177,5 +180,20 @@ const noHello = () => assert.equal(calls.some((c) => c.cmd === 'portal_hello'), 
   assert.equal(count('portal_connection_set'), 0, 'creating a lane keeps its own native save path');
   assert.ok(document.querySelector('svg[aria-label="Authenticator QR code"] path')); noHello();
   await flush(() => root.unmount());
-  console.log('portal-first-run-ui: choice, WSL instructions/retry, progress, existing distro, password validation/clearing, independent QR fixtures, scan acknowledgement, server save, configured bypass, connect, existing-lane choice/save/continue, new lane on an existing runtime, empty-lane copy unchanged PASS');
+  // LF1: on Linux the installer refuses; first run offers the connection form (This PC + lane, or a server)
+  // instead of pointing at Settings, which it cannot reach, so Welcome no longer loops.
+  reset(); windowsOnly = true; root = await mount(); await click('Set up Bob on this PC');
+  assert.match(text(), /Automatic setup is unavailable on this computer/); assert.equal(document.querySelector('[role="alert"]'), null, 'no dead-end error');
+  assert.ok(!button('Retry'), 'no retry of a refusal that cannot change'); assert.ok(!button('Install Bob'));
+  assert.ok(document.querySelector('input[value="this_pc"]'), 'This PC is offered for a runtime container started by hand');
+  assert.ok(document.querySelector('input[value="server"]'), 'a server is offered too');
+  await flush(() => document.querySelector('input[value="this_pc"]').click()); await input('connection-lane', 'sam'); noHello();
+  await click('Save'); await flush();
+  assert.deepEqual(calls.find((c) => c.cmd === 'portal_connection_set').args, { mode: 'this_pc', lane: 'sam' });
+  assert.match(text(), /Signed in as dad/, 'the saved connection leaves first run'); await flush(() => root.unmount());
+  reset(); windowsOnly = true; root = await mount(); await click('Set up Bob on this PC'); await click('Back');
+  assert.ok(button('Set up Bob on this PC') && button('Connect to a Bob server'), 'Back returns to the choice');
+  await click('Set up Bob on this PC'); assert.match(text(), /Automatic setup is unavailable on this computer/, 'and the Linux path is offered again');
+  await flush(() => root.unmount());
+  console.log('portal-first-run-ui: Linux first run (installer refusal → connection form, This PC lane save, Back), choice, WSL instructions/retry, progress, existing distro, password validation/clearing, independent QR fixtures, scan acknowledgement, server save, configured bypass, connect, existing-lane choice/save/continue, new lane on an existing runtime, empty-lane copy unchanged PASS');
 })().catch((error) => { console.error(error); process.exit(1); });

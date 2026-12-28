@@ -83,7 +83,7 @@ const stopped = 'tool_round_limit';
 const reply = 'I reached the limit of steps for one reply before finishing. Reply "continue" to carry on.';
 async function start() {
   await mount(); await click(agentRow());
-  await type(document.getElementById('composer'), 'Please work on this.'); await click(button('Send to Bob'));
+  await type(document.getElementById('composer'), 'Please work on this.'); await click(button('Send'));
 }
 function assertUnfinished(extensions = 0, latest = true) {
   assert.equal(document.querySelectorAll('.reply-status').length, 1);
@@ -143,7 +143,7 @@ async function questionChecks() {
     for (const choice of ['Keep going', 'Stop here']) {
       reset(); await start();
       await emit('question', { request_id: 'r1', question_id: 'step-1', question: 'The agent has used 50 steps and is not finished. May it keep going?', choices: ['Keep going', 'Stop here'], ...(platform ? { origin: 'step_limit' } : {}) });
-      assert.equal(document.querySelector('.ask-card h2').textContent, platform ? 'BoB asks' : 'Assistant is asking');
+      assert.equal(document.querySelector('.ask-card h2').textContent, platform ? 'Bob asks' : 'Assistant is asking');
       assert.match(agentRow().textContent, /needs you/);
       assert.match(document.querySelector('#activity-panel').textContent, /Assistant needs you/);
       await advance(1000); assert.equal(count('portal_answer'), 0, 'mode never answers automatically');

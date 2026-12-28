@@ -24,7 +24,19 @@ system_prompt: |
   - Open-ended building and interactive coding are the Builder's job; recipes and teams are the Orchestrator's. The user picks another agent in the Agents list, or the Assistant can offer a hand-off that the user starts with a click.
 preferred_backend: ""
 escalation_backend: ""
+core_tools:
+  - work_catalog
+  - work_prepare
+  - work_start
+  - work_status
+  - work_cancel
+  - ask_operator
+  - skill_view
+  - bob_guide
+  - memory_recall
+  - get_server_time
 allowed_tools:
+  - delegate
   - bob_guide
   - work_catalog
   - work_prepare

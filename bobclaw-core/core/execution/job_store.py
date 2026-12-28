@@ -43,10 +43,12 @@ def decoded(row):
 
 
 class JobStore:
-    def __init__(self, pool, lane, *, principal_limit=32, lane_limit=256, clock=time.time, workspace_verifier=None):
+    def __init__(self, pool, lane, *, principal_limit=None, lane_limit=None, clock=time.time, workspace_verifier=None):
         self.pool, self.lane, self.clock = pool, lane, clock
         self.workspace_verifier = workspace_verifier
-        self.principal_limit, self.lane_limit = principal_limit, lane_limit
+        from .limits import value
+        self.principal_limit = value('worker.queue_principal') if principal_limit is None else principal_limit
+        self.lane_limit = value('worker.queue_lane') if lane_limit is None else lane_limit
         self.lock = int(digest([lane, 'worker-queue'])[:15], 16)
         self.controller_lock = int(digest([lane, 'physical-worker'])[:15], 16)
 
@@ -108,8 +110,12 @@ class JobStore:
             state=json.loads(state) if isinstance(state,str) else state
             project=request['cwd'].split('/')[0]
             scratch=state.get('check_workspaces',{}).get(request['workspace'])
+            child_stage=next((s for s in state['run']['stages'] if s.get('workspace_handle')==request['workspace']
+                             and s.get('tree_bound') and s['state']=='running'),None)
             live=request['workspace']=='projects' and project==run['request']['project_id']
-            if request['profile']!='builder' or request['args'] or not (live or scratch and request['cwd']==''):
+            if state.get('child_trees_version') and live and any(s.get('workspace_handle') and s['state']=='running' for s in state['run']['stages']):
+                live=False
+            if request['profile']!='builder' or request['args'] or not (live or (scratch or child_stage) and request['cwd']==''):
                 raise WorkerUnavailable('job outside the workflow workspace')
             if scratch:
                 value=json.loads(request['input'])
@@ -148,6 +154,25 @@ class JobStore:
         await c.execute('INSERT INTO run_job_accounts(lane,owner,run_id,max_job_attempts,job_seconds_budget) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING',
                         self.lane, run['owner'], run['id'], run['request'].get('budget', {}).get('max_job_attempts',32), run['request'].get('budget', {}).get('job_seconds_budget'))
         return dict(await c.fetchrow('SELECT * FROM run_job_accounts WHERE lane=$1 AND owner=$2 AND run_id=$3 FOR UPDATE', self.lane, run['owner'], run['id']))
+
+    async def workflow_child(self,c,run,identifier,request=None):
+        if not identifier:
+            if run and run.get('topology')=='workflow/v1' and request:
+                from .workflow_store import decoded as decode_json
+                state=decode_json(run['workflow_state'])
+                if any(s.get('workspace_handle')==request['workspace'] for s in state['run']['stages']):
+                    raise WorkerUnavailable('child identity required for child workspace')
+            return None
+        if not run or run['topology']!='workflow/v1': raise WorkerUnavailable('child run required')
+        from .store import Store
+        from .workflow_store import decoded as decode_json
+        ledger=Store(self.pool,self.lane)
+        state=decode_json(run['workflow_state'])
+        stage=next((s for s in state['run']['stages'] if s.get('child_id')==identifier),None)
+        if not stage: raise WorkerUnavailable('child stage not found')
+        if stage.get('tree_bound') and request and (request['workspace']!=stage.get('workspace_handle') or request['cwd']):
+            raise WorkerUnavailable('child job workspace mismatch')
+        return await ledger.wf_validate_child(c,run,state,stage,stage['child_spec'])
 
     async def pause(self, c, row, reason):
         if row['run_id']:
@@ -269,6 +294,8 @@ class JobStore:
             await c.execute('SELECT pg_advisory_xact_lock($1)', self.lock)
             old = await c.fetchrow('SELECT * FROM worker_job_attempts WHERE lane=$1 AND execution_id=$2', self.lane, execution_id)
             if old:
+                if old.get('workflow_child_id') != context.workflow_child_id:
+                    raise WorkerUnavailable('worker child admission conflict')
                 # Pre-ladder rows hashed only the request. Accept that receipt
                 # format solely for an unchanged legacy admission; it cannot
                 # authorize a new policy or continuation under the same ID.
@@ -313,13 +340,19 @@ class JobStore:
                                       self.lane, context.owner, context.principal, context.group)
             if blocked and (not _parent or blocked != _parent['execution_id']):
                 raise WorkerUnavailable('worker caller group paused: timeout requires reconciliation')
-            count = await c.fetchval("SELECT count(*) FROM worker_job_attempts WHERE lane=$1 AND principal=$2 AND outcome IN ('queued','dispatch_intent','running')", self.lane, context.principal)
+            run, grant = await self.authority(c, context=context)
+            # Every command of a managed run shares its originating principal's
+            # queue allowance, even when a stage has a different face identity.
+            root_principal = run['actor'] if run else context.principal
+            count = await c.fetchval("SELECT count(*) FROM worker_job_attempts a LEFT JOIN agent_runs r "
+                "ON (r.lane,r.owner,r.id)=(a.lane,a.owner,a.run_id) "
+                "WHERE a.lane=$1 AND COALESCE(r.actor,a.principal)=$2 "
+                "AND a.outcome IN ('queued','dispatch_intent','running')", self.lane, root_principal)
             total = await c.fetchval('SELECT count(*) FROM worker_queue WHERE lane=$1', self.lane)
             if count >= self.principal_limit or total >= self.lane_limit:
                 raise WorkerUnavailable('worker admission bound exceeded')
             policy = context.policy
             selected = policy.selected_seconds if policy else request['timeout']
-            run, grant = await self.authority(c, context=context)
             if grant and grant.get('job_override_seconds') is not None:
                 selected = grant['job_override_seconds']
             if policy and policy.owner_override is not None and (not grant or policy.owner_override != grant.get('job_override_seconds')):
@@ -345,9 +378,17 @@ class JobStore:
                 raise WorkerUnavailable('job_grant_required')
             await c.execute('INSERT INTO worker_callers(lane,owner,principal,caller_group,boundary) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING',
                             self.lane, context.owner, context.principal, context.group, context.boundary)
+            child=await self.workflow_child(c,run,context.workflow_child_id,request)
+            if child:
+                queued=await c.fetchval("SELECT count(*) FROM worker_job_attempts WHERE lane=$1 AND owner=$2 AND run_id=$3 AND workflow_child_id=$4 AND outcome='queued'",self.lane,run['owner'],run['id'],child['id'])
+                if child['job_attempts']+queued >= child['allocation']['job_attempts']:
+                    from .workflow_children import refuse
+                    refuse('allocation_shortfall')
             row = await c.fetchrow('INSERT INTO worker_job_attempts(lane,owner,principal,caller_group,execution_id,logical_job_id,run_id,run_generation,request,admission_digest,selected_seconds,boundary) '
                 'VALUES($1,$2,$3,$4,$5,$5,$6,$7,$8::jsonb,$9,$10,$11) RETURNING *',
                 self.lane, context.owner, context.principal, context.group, execution_id, context.run_id, context.run_generation, canonical(request), admission_digest, selected, context.boundary)
+            if child:
+                await c.execute('UPDATE worker_job_attempts SET workflow_child_id=$3 WHERE lane=$1 AND execution_id=$2',self.lane,execution_id,child['id'])
             await c.execute('UPDATE worker_job_attempts SET proposed_seconds=$3,rationale=$4,owner_override=$5,auto_escalate=$6,explicit_policy=$7,grant_id=$8,grant_revision=$9,parent_execution_id=$10,logical_job_id=$11,timeout_episode=$12,reconciliation_evidence=$13::jsonb WHERE lane=$1 AND execution_id=$2',
                 self.lane, execution_id, policy.proposed_seconds if policy else request['timeout'],
                 policy.rationale if policy else 'legacy bounded tool request', grant.get('job_override_seconds') if grant else None,
@@ -404,6 +445,16 @@ class JobStore:
                 if (row['grant_id'], row['grant_revision']) != ((grant['id'], grant['revision']) if grant else (None,None)):
                     raise WorkerUnavailable('pinned_job_grant_changed')
                 account = await self.account(c, run) if run else None
+                child=await self.workflow_child(c,run,row.get('workflow_child_id'),row['request'])
+                time_budget=account['job_seconds_budget']-account['seconds_used']-account['seconds_held'] if account and account['job_seconds_budget'] is not None else None
+                grace=0
+                if child:
+                    from .limits import value
+                    grace=value('workflow.child_job_receipt_grace')
+                    if child['job_attempts'] >= child['allocation']['job_attempts']:
+                        from .workflow_children import refuse
+                        refuse('allocation_shortfall')
+                    time_budget=min(time_budget,child['allocation']['job_seconds']-child['job_seconds_used']-child['job_seconds_held'])-grace
                 if row['parent_execution_id'] and not self.verified_workspace(row,row['reconciliation_evidence']['workspace_digest']):
                     raise WorkerUnavailable('workspace changed after reconciliation')
                 if account and account['dispatched'] >= account['max_job_attempts']:
@@ -414,7 +465,7 @@ class JobStore:
                     raise ExecutionError('job_profile_or_scope_changed', 409)
                 effective, limiting = effective_limit(row['selected_seconds'],
                     run_wall=run['deadline'].timestamp()-self.clock() if run and run['deadline'] else None,
-                    time_budget=account['job_seconds_budget']-account['seconds_used']-account['seconds_held'] if account and account['job_seconds_budget'] is not None else None,
+                    time_budget=time_budget,
                     owner_ceiling=grant.get('job_seconds_ceiling') if grant else None, installed=max_timeout)
             except (WorkerUnavailable, ExecutionError) as exc:
                 await self.pause(c, row, str(exc))
@@ -445,7 +496,13 @@ class JobStore:
                 self.lane, row['execution_id'], canonical(wire), wire['request_digest'], slot['generation'], slot['controller_session'], slot['daemon_epoch'], effective)
             await c.execute('UPDATE worker_job_attempts SET limiting_reason=$3 WHERE lane=$1 AND execution_id=$2', self.lane, row['execution_id'], limiting)
             if run:
-                await c.execute('UPDATE run_job_accounts SET dispatched=dispatched+1,held=held+1,seconds_held=seconds_held+$4 WHERE lane=$1 AND owner=$2 AND run_id=$3', self.lane, row['owner'], row['run_id'], effective)
+                hold=effective+grace
+                await c.execute('UPDATE run_job_accounts SET dispatched=dispatched+1,held=held+1,seconds_held=seconds_held+$4 WHERE lane=$1 AND owner=$2 AND run_id=$3', self.lane, row['owner'], row['run_id'], hold)
+                if child:
+                    await c.execute('UPDATE worker_job_attempts SET budget_hold_seconds=$3 WHERE lane=$1 AND execution_id=$2',self.lane,row['execution_id'],hold)
+                    await c.execute('''UPDATE workflow_children SET job_attempts=job_attempts+1,job_seconds_held=job_seconds_held+$5,
+                        worker_execution_ids=worker_execution_ids || $6::jsonb WHERE lane=$1 AND owner=$2 AND run_id=$3 AND id=$4''',
+                        self.lane,row['owner'],row['run_id'],child['id'],hold,canonical([row['execution_id']]))
             await c.execute('INSERT INTO worker_job_dedup VALUES($1,$2,$3,$4)', self.lane, row['owner'], row['execution_id'], wire['request_digest'])
             await c.execute("UPDATE worker_lane_slots SET active_execution=$2,cleanup='pending' WHERE lane=$1", self.lane, row['execution_id'])
             await c.execute('UPDATE worker_callers SET last_served=(SELECT coalesce(max(last_served),0)+1 FROM worker_callers WHERE lane=$1) WHERE lane=$1 AND owner=$2 AND principal=$3 AND caller_group=$4',
@@ -498,6 +555,10 @@ class JobStore:
             await self._settle(c, row, receipt, slot, check_identity=True, recovered=recovered)
 
     async def _settle(self, c, row, receipt, slot, *, check_identity, recovered=False):
+        if row.get('workflow_child_id'):
+            # Controller transactions take run before child. Settlement must
+            # do the same before updating child counters, never child -> run.
+            await c.fetchrow('SELECT id FROM agent_runs WHERE lane=$1 AND owner=$2 AND id=$3 FOR UPDATE',self.lane,row['owner'],row['run_id'])
         if check_identity:
             for key in ('execution_id', 'request_digest', 'lane_generation', 'controller_session'):
                 if receipt.get(key) != row[key]:
@@ -507,7 +568,7 @@ class JobStore:
         if receipt.get('cleanup') != 'idle_proved' or receipt.get('outcome') not in TERMINAL:
             raise WorkerUnavailable('cleanup/outcome not established')
         current = decoded(await c.fetchrow('SELECT * FROM worker_job_attempts WHERE lane=$1 AND execution_id=$2 FOR UPDATE', self.lane, row['execution_id']))
-        if current['outcome'] in TERMINAL:
+        if current['outcome'] in TERMINAL and not (recovered and current.get('workflow_child_id') and current['outcome']=='unknown' and receipt['outcome']!='unknown'):
             return
         cancelled = await c.fetchval('SELECT cancel_requested FROM worker_job_attempts WHERE lane=$1 AND execution_id=$2', self.lane, row['execution_id'])
         outcome = receipt['outcome']
@@ -519,16 +580,23 @@ class JobStore:
         reconciliation = 'unknown' if outcome == 'unknown' else 'pending' if run_timeout else 'established'
         elapsed, cleanup_seconds = None, None
         if current['dispatched_at'] and current['run_id']:
-            reserved = current['effective_seconds']
+            reserved = current.get('budget_hold_seconds') or current['effective_seconds']
             if outcome == 'unknown':
                 await c.execute('UPDATE run_job_accounts SET unknown=unknown+1 WHERE lane=$1 AND owner=$2 AND run_id=$3',self.lane,current['owner'],current['run_id'])
             else:
-                elapsed = receipt.get('execution_seconds', reserved)
+                elapsed = receipt.get('execution_seconds', current['effective_seconds'])
                 cleanup_seconds = receipt.get('cleanup_seconds', 0)
-                if any(type(v) not in (int,float) or not math.isfinite(v) or v < 0 for v in (elapsed,cleanup_seconds)) or elapsed > reserved + 30:
+                from .limits import value
+                maximum=reserved if current.get('workflow_child_id') else reserved+value('workflow.child_job_receipt_grace')
+                if any(type(v) not in (int,float) or not math.isfinite(v) or v < 0 for v in (elapsed,cleanup_seconds)) or elapsed > maximum:
                     raise WorkerUnavailable('invalid measured job time')
                 await c.execute('UPDATE run_job_accounts SET held=held-1,completed=completed+1,seconds_held=greatest(0,seconds_held-$4),seconds_used=seconds_used+$5,cleanup_seconds=cleanup_seconds+$6 WHERE lane=$1 AND owner=$2 AND run_id=$3',
                                 self.lane,current['owner'],current['run_id'],reserved,elapsed,cleanup_seconds)
+                if current['outcome']=='unknown':
+                    await c.execute('UPDATE run_job_accounts SET unknown=unknown-1 WHERE lane=$1 AND owner=$2 AND run_id=$3',self.lane,current['owner'],current['run_id'])
+                if current.get('workflow_child_id'):
+                    await c.execute('''UPDATE workflow_children SET job_seconds_held=job_seconds_held-$5,job_seconds_used=job_seconds_used+$6
+                        WHERE lane=$1 AND owner=$2 AND run_id=$3 AND id=$4''',self.lane,current['owner'],current['run_id'],current['workflow_child_id'],reserved,elapsed)
         await c.execute('UPDATE worker_job_attempts SET execution_seconds=$3,cleanup_seconds=$4 WHERE lane=$1 AND execution_id=$2', self.lane,row['execution_id'],elapsed,cleanup_seconds)
         await c.execute("UPDATE worker_job_attempts SET outcome=$3,cleanup='idle_proved',reconciliation=$4,receipt=$5::jsonb,finished_at=clock_timestamp() WHERE lane=$1 AND execution_id=$2",
                         self.lane, row['execution_id'], outcome, reconciliation, canonical(receipt))
@@ -547,8 +615,30 @@ class JobStore:
         if outcome == 'unknown':
             await c.execute('UPDATE worker_callers SET paused_unknown=TRUE WHERE lane=$1 AND owner=$2 AND principal=$3 AND caller_group=$4',
                             self.lane, row['owner'], row['principal'], row['caller_group'])
+        elif recovered and current['outcome']=='unknown' and current.get('workflow_child_id'):
+            await c.execute('''UPDATE worker_callers SET paused_unknown=EXISTS(SELECT 1 FROM worker_job_attempts
+                WHERE lane=$1 AND owner=$2 AND principal=$3 AND caller_group=$4 AND outcome='unknown')
+                WHERE lane=$1 AND owner=$2 AND principal=$3 AND caller_group=$4''',self.lane,row['owner'],row['principal'],row['caller_group'])
         if outcome == 'unknown' and row['run_id']:
-            await c.execute("UPDATE agent_runs SET status='paused',reason='worker_outcome_unknown',revision=revision+1 WHERE lane=$1 AND owner=$2 AND id=$3", self.lane, row['owner'], row['run_id'])
+            # A workflow run keeps its own status and numbers its own events, in its stored state.
+            # Pausing its row here made the flag trigger take the run's next event number, so the
+            # controller's next event failed on a duplicate key, and the paused row was not claimed
+            # again. The controller records the unknown outcome on the stage and the child itself.
+            await c.execute("UPDATE agent_runs SET status='paused',reason='worker_outcome_unknown',revision=revision+1 WHERE lane=$1 AND owner=$2 AND id=$3 AND topology<>'workflow/v1'", self.lane, row['owner'], row['run_id'])
+        if recovered and current.get('workflow_child_id') and current['outcome']=='unknown' and outcome!='unknown':
+            # Reconciliation changes spend, never the child's success verdict.
+            # Refresh an existing deterministic report in this same transaction
+            # so a terminal unknown run cannot keep a stale time hold forever.
+            from .store import Store
+            from .workflow_store import decoded as decode_json
+            from .models import Authority
+            from .workflows import WorkflowService
+            from types import SimpleNamespace
+            state=decode_json(await c.fetchval('SELECT workflow_state FROM agent_runs WHERE lane=$1 AND owner=$2 AND id=$3',self.lane,row['owner'],row['run_id']))
+            if state['run'].get('report'):
+                ledger=Store(self.pool,self.lane); auth=Authority(**state['initiator'])
+                state['run']['budget'].update(await ledger.wf_job_usage(c,auth,row['run_id']))
+                await WorkflowService(SimpleNamespace(store=ledger)).make_report(c,auth,state)
 
     async def visible(self, execution_id, *, connection=None):
         async with self.connection(connection) as c:

@@ -10,8 +10,7 @@ import uuid
 
 import pytest
 
-from tests.test_builder_workspace_postgres import builder, base_builder
-from tests.test_builder_postgres import mode
+from tests.test_builder_postgres import builder, mode
 from tests.test_durable_runs_v2 import pg
 from core.builder.service import Builder
 from core.execution.models import Authority, ExecutionError, digest
@@ -28,7 +27,7 @@ async def test_c5f_mode_migration_keeps_missing_binding_errors_structured(pg, mo
             break
         await pg.execute(MIGRATION.with_name(name).read_text(encoding='utf-8'))
     project, conversation = uuid.uuid4(), uuid.uuid4()
-    await pg.execute('INSERT INTO projects(id,user_id) VALUES($1,$2)', project, 'owner')
+    await pg.execute("INSERT INTO projects(id,user_id,name) VALUES($1,$2,'Fixture')", project, 'owner')
     await pg.execute('INSERT INTO conversations(id,user_id,project_id) VALUES($1,$2,$3)',
                      conversation, 'owner', project)
     await pg.execute('''INSERT INTO builder_modes
@@ -85,7 +84,8 @@ async def test_one_task_grant_covers_nested_root_writes_edit_and_reconnect(build
         for path in ['app/style.css','index.html']:
             frames=[]
             result=await Builder(h.pg).tool(h.auth,h.conversation,'fs_write',{'path':path,'content':'data'},writer=frames.append)
-            assert result['exit_code']==0 and not frames
+            assert result['exit_code']==0
+            assert [(f['type'], f['waiting'], f['activity']) for f in frames] == [('builder_wait', False, 'running')]
         result=await Builder(h.pg).tool(h.auth,h.conversation,'fs_edit',{'path':'app/index.html','old':'before','new':'after'})
         assert result['exit_code']==0 and (h.root/'app/index.html').read_text()=='<h1>after</h1>'
         after=await Builder(h.pg).store.mode(h.auth,h.conversation)

@@ -101,6 +101,7 @@ function makeInvoke(state) {
       case "portal_approvals":
         return { items: state.pending.filter((r) => r.status === (args.status ?? "pending")), excluded: 0 };
       case "portal_approval_get":
+        if (state.pending.some(r=>r.id===args.approval_id)) return {approval:state.pending.find(r=>r.id===args.approval_id)};
         if (state.getFails) {
           throw JSON.stringify({ code: "timeout_no_reply", detail: "no reply to approvals.get", hint: "the link is still open" });
         }
@@ -167,6 +168,24 @@ let PortalApp;
 (async () => {
   PortalApp = require("../src/portal/PortalApp.tsx").default;
 
+  // Control just the decision notice and focus delays. Leave portal polling alone.
+  const pendingTimers = new Map();
+  const schedule = window.setTimeout.bind(window), cancel = window.clearTimeout.bind(window);
+  let now = 0, serial = 0;
+  window.setTimeout = (fn, delay, ...args) => {
+    if (delay !== 8000 && delay !== 400) return schedule(fn, delay, ...args);
+    pendingTimers.set(--serial, { due: now + delay, fn });
+    return serial;
+  };
+  window.clearTimeout = id => { if (!pendingTimers.delete(id)) cancel(id); };
+  async function advance(ms) {
+    now += ms;
+    for (const [id, timer] of pendingTimers) if (timer.due <= now) {
+      pendingTimers.delete(id);
+      await flush(timer.fn);
+    }
+  }
+
   // ---- approve: the verdict outlives the pending page -------------------
   const first = await mount({ pending: [ROW_A, ROW_B], rows: [ROW_A, ROW_B], getFails: false });
   const tab = byText("button", "Needs you");
@@ -180,10 +199,10 @@ let PortalApp;
     "the page reuses the badge pending read",
   );
   assert.equal(first.calls.find((c) => c.cmd === "portal_approvals").args.status, "pending", "the panel asks for pending rows");
-  assert.equal(document.querySelector(".needs-page .row-actions"),null,"decisions stay in the conversation");
+  assert.equal(document.querySelectorAll(".needs-page .decision-row").length,2,"both requests can be decided in the inbox");
   await click(byText("button","Open conversation"));
-  assert.ok(pendingRowText().includes("appr-1"), "the pending row is rendered");
-  assert.ok(pendingRowText().includes("appr-2"), "both pending rows are rendered");
+  assert.ok(pendingRowText().includes("write file"), "the pending row is rendered");
+  assert.ok(pendingRowText().includes("run command"), "both pending rows are rendered");
 
   await click(byText("button", "Approve"));
   const decides = first.calls.filter((c) => c.cmd === "portal_approval_decide");
@@ -198,57 +217,59 @@ let PortalApp;
     "the row is re-read after the decision",
   );
 
-  assert.ok(!pendingRowText().includes("appr-1"), `the decided row left the pending page: ${pendingRowText()}`);
+  assert.ok(!pendingRowText().includes("write file"), `the decided row left the pending page: ${pendingRowText()}`);
   const decidedText = sessionSection() ? sessionSection().textContent : "";
   assert.ok(decidedText, "a decided-in-this-session list is rendered outside the pending rows");
-  assert.ok(decidedText.includes("appr-1"), "the decided row is still named");
-  assert.ok(decidedText.includes("decision: approved"), `the server's decision is still shown: ${decidedText}`);
-  assert.ok(decidedText.includes("agent_resume: resumed"), "agent_resume is still shown");
-  assert.ok(decidedText.includes("row status: approved"), "the re-read status is still shown");
-  assert.ok(decidedText.includes("(re-read from the server)"), "the status says it was re-read");
-  assert.ok(decidedText.includes("A recorded decision is not proof of effect"), "the caveat survives the reload");
-  const noticeText = panel().querySelector(".notice") ? panel().querySelector(".notice").textContent : "";
-  assert.ok(noticeText.includes("appr-1") && noticeText.includes("approved"), `the notice repeats the verdict: ${noticeText}`);
-  assert.ok(noticeText.includes("not proof of effect"), "the notice keeps the caveat too");
-  assert.ok(pendingRowText().includes("appr-2"), "the still-pending row is untouched");
+  assert.ok(decidedText.includes("write file"), "the decided row is still named");
+  assert.match(decidedText,/Approved. Bob is carrying on/);
+  assert.doesNotMatch(decidedText,/Could not check/);
+  assert.match(document.querySelector('.composer').textContent,/Approved. Bob is carrying on/);
+  assert.ok(pendingRowText().includes("run command"), "the still-pending row is untouched");
+  await advance(7999);
+  assert.match(document.querySelector('.composer').textContent,/Approved. Bob is carrying on/);
+  await advance(1);
+  assert.doesNotMatch(document.querySelector('.composer').textContent,/Approved. Bob is carrying on/);
+  assert.equal(pendingTimers.size, 0);
   // R9-3 pin: the verdict belongs to this window, not to the open tab.
   await click(byText("button", "Memory"));
   await click(byText("button", "Needs you"));
   await click(byText("button","Open conversation"));
   const afterTabs = sessionSection() ? sessionSection().textContent : "";
-  assert.ok(afterTabs.includes("appr-1"), `the decided row survives a trip to another tab: ${afterTabs}`);
-  assert.ok(afterTabs.includes("agent_resume: resumed"), "and so does its agent_resume");
+  assert.ok(afterTabs.includes("write file"), `the decided row survives a trip to another tab: ${afterTabs}`);
+  assert.ok(afterTabs.includes("carrying on"), "and so does its agent_resume");
   await flush(() => first.root.unmount());
 
   // ---- reject with a failed re-read: labelled, not hidden ---------------
   const second = await mount({ pending: [ROW_A, ROW_B], rows: [ROW_A, ROW_B], getFails: true });
   await click(byText("button", "Needs you"));
   await click(byText("button", "Open conversation"));
-  await click(byText("button", "Reject"));
+  await click(byText("button", "Deny"));
   const secondText = sessionSection() ? sessionSection().textContent : "";
-  assert.ok(secondText.includes("appr-1"), "the refused row is kept in the session list");
-  assert.ok(secondText.includes("decision: refused"), `the refused verdict is shown: ${secondText}`);
-  assert.ok(secondText.includes("(re-read failed)"), "a failed re-read is stated, not glossed over");
+  assert.ok(secondText.includes("write file"), "the refused row is kept in the session list");
+  assert.ok(secondText.includes("Denied."), `the refused verdict is shown: ${secondText}`);
+  assert.ok(secondText.includes("Could not check the latest status."), "a failed re-read is stated, not glossed over");
+  assert.ok(pendingTimers.size > 0);
   await flush(() => second.root.unmount());
+  assert.equal(pendingTimers.size, 0, 'leaving early cancels the decision timers');
 
   // ---- a refusal for a row the queue no longer lists --------------------
   const third = await mount({ pending: [ROW_C], rows: [ROW_C], getFails: false });
   await click(byText("button", "Needs you"));
   await click(byText("button", "Open conversation"));
-  await click(byText("button", "Reject"));
+  await click(byText("button", "Deny"));
   const inline = panel().textContent;
-  assert.ok(inline.includes("approval_foreign"), "the refusal is typed and shown");
+  assert.ok(inline.includes("belongs to another owner"), "the refusal is typed and shown");
   // The row leaves the server's pending page (decided elsewhere / expired) while
   // this window still holds the refusal it got for it.
   third.state.pending = [];
   third.calls.length = 0;
-  await click(byText("button", "Reload"));
+  await click(panel().querySelector(".panel-header button"));
   assert.ok(third.calls.some((c) => c.cmd === "portal_approvals"), "Reload re-reads the pending page");
-  assert.ok(!pendingRowText().includes("appr-3"), "the refused row is no longer in the pending page");
+  assert.ok(!pendingRowText().includes("delete file"), "the refused row is no longer in the pending page");
   const refusalText = sessionSection() ? sessionSection().textContent : "";
-  assert.ok(refusalText.includes("appr-3"), `a refusal for a row no longer listed must still be visible: ${panel().textContent}`);
-  assert.ok(refusalText.includes("approval_foreign"), "the typed refusal code is kept");
-  assert.ok(refusalText.includes("belongs to another owner"), "the server detail is kept verbatim");
+  assert.ok(refusalText.includes("belongs to another owner"), `a refusal for a row no longer listed must still be visible: ${panel().textContent}`);
+  assert.doesNotMatch(refusalText, /approval_foreign|appr-3/, "internal names stay out of the verdict");
+  assert.equal(sessionSection().querySelectorAll('[role="alert"]').length, 1, "one refusal remains");
   await flush(() => third.root.unmount());
 
   console.log(

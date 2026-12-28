@@ -23,10 +23,10 @@ async def request(operation, token, body):
 @pytest.mark.parametrize('kind', ['portal', 'human', 'agent'])
 async def test_native_pc_transport_passes_real_middleware_only_for_portal(monkeypatch, mode, kind):
     monkeypatch.setattr(config, 'AGENT_INNER_GATES', mode)
-    scope = {'may_touch': ['/family/luna/**']}
-    token = (auth.create_portal_token('luna', scope) if kind == 'portal' else
-             auth.create_agent_token('luna', scope=scope) if kind == 'agent' else
-             auth.create_access_token('luna'))
+    scope = {'may_touch': ['/family/robin/**']}
+    token = (auth.create_portal_token('robin', scope) if kind == 'portal' else
+             auth.create_agent_token('robin', scope=scope) if kind == 'agent' else
+             auth.create_access_token('robin'))
     proxy = AsyncMock(return_value=web.json_response({'requests': []}))
     monkeypatch.setattr(pc, 'proxy', proxy)
     req = await request('pending', token, {'contract_version': 2})
@@ -41,7 +41,7 @@ async def test_native_pc_transport_passes_real_middleware_only_for_portal(monkey
 async def test_native_transport_does_not_create_an_approval_route(monkeypatch):
     proxy = AsyncMock()
     monkeypatch.setattr(pc, 'proxy', proxy)
-    req = await request('approve', auth.create_portal_token('luna', {'may_touch': ['/family/luna/**']}),
+    req = await request('approve', auth.create_portal_token('robin', {'may_touch': ['/family/robin/**']}),
                         {'contract_version': 2, 'decision': 'allow'})
     assert (await auth.auth_middleware(req, pc.command)).status == 403
     proxy.assert_not_awaited()
@@ -51,6 +51,6 @@ async def test_native_transport_does_not_create_an_approval_route(monkeypatch):
 async def test_native_transport_requires_explicit_v2_after_middleware(monkeypatch, body):
     proxy = AsyncMock()
     monkeypatch.setattr(pc, 'proxy', proxy)
-    req = await request('pending', auth.create_portal_token('luna', {'may_touch': ['/family/luna/**']}), body)
+    req = await request('pending', auth.create_portal_token('robin', {'may_touch': ['/family/robin/**']}), body)
     assert (await auth.auth_middleware(req, pc.command)).status == 422
     proxy.assert_not_awaited()

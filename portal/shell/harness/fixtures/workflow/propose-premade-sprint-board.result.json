@@ -1,0 +1,273 @@
+{
+  "proposal": {
+    "id": "00000000-0000-0000-0000-000000000009",
+    "revision": 1,
+    "state": "proposed",
+    "expires_at": "2026-11-16T12:15:00+00:00",
+    "planned_run_id": "00000000-0000-0000-0000-00000000000a",
+    "definition_ref": {
+      "id": "premade-sprint-board",
+      "revision": 1
+    },
+    "definition_digest": "91b93e59ad4e650c5d49a0a50848389259d8b8a6e7ffbb01a82c9734c59e0e6f",
+    "coverage": {
+      "definition": {
+        "schema": "workflow/v1",
+        "name": "Sprint board (unattended run)",
+        "summary": "Plan dependency-ordered units; build, review, fix and check each; stop at your final gate.",
+        "agents": {
+          "planner": {
+            "face_id": "orchestrator",
+            "binding_id": null
+          },
+          "builder": {
+            "face_id": "builder",
+            "binding_id": null
+          },
+          "reviewer": {
+            "face_id": "reviewer",
+            "binding_id": null
+          }
+        },
+        "inputs": {
+          "task": {
+            "type": "string",
+            "required": true
+          },
+          "evidence_ids": {
+            "type": "evidence_ids",
+            "required": false
+          },
+          "acceptance": {
+            "type": "string",
+            "required": false
+          }
+        },
+        "workspace": {
+          "required": true
+        },
+        "authority": {
+          "workspace_ops": [
+            "read",
+            "write",
+            "edit",
+            "check"
+          ],
+          "checks": []
+        },
+        "budget": {
+          "calls": 2000,
+          "active_seconds": 86400,
+          "job_seconds": 72000,
+          "max_job_attempts": 2000
+        },
+        "review_policy": "different_model",
+        "stages": [
+          {
+            "id": "board",
+            "kind": "agent",
+            "depends_on": [],
+            "inputs": {
+              "task": {
+                "input": "task"
+              },
+              "evidence": {
+                "input": "evidence_ids"
+              },
+              "acceptance": {
+                "input": "acceptance"
+              }
+            },
+            "agent": "planner",
+            "access": "read",
+            "brief": "Return units JSON, at most 16 units, dependency ordered, each with a bounded brief and acceptance. Preserve original evidence and stop on real design questions.",
+            "output": "units",
+            "skills": []
+          },
+          {
+            "id": "units",
+            "kind": "foreach",
+            "depends_on": [
+              "board"
+            ],
+            "source": {
+              "stage": "board",
+              "output": "units"
+            },
+            "max_units": 16,
+            "width": 2,
+            "body": [
+              {
+                "id": "work",
+                "kind": "repair",
+                "depends_on": [],
+                "inputs": {
+                  "unit": {
+                    "item": true
+                  },
+                  "acceptance": {
+                    "input": "acceptance"
+                  }
+                },
+                "build": {
+                  "agent": "builder",
+                  "brief": "Build this unit only; preserve prior accepted units and their tests.",
+                  "skills": []
+                },
+                "review": {
+                  "agent": "reviewer",
+                  "brief": "Review this unit's frozen diff and cumulative snapshot against its acceptance and predecessor receipts; return verdict JSON.",
+                  "skills": []
+                },
+                "fix": {
+                  "agent": "builder",
+                  "brief": "Fix only evidenced unit findings/check failures, preserving accepted predecessors.",
+                  "skills": []
+                },
+                "check_ids": [],
+                "max_fixes": 3
+              }
+            ]
+          },
+          {
+            "id": "owner",
+            "kind": "gate",
+            "depends_on": [
+              "units"
+            ],
+            "prompt": "Review every unit verdict and the composed check receipts. Approve completion? This does not merge or publish."
+          },
+          {
+            "id": "report",
+            "kind": "report",
+            "depends_on": [
+              "owner"
+            ]
+          }
+        ]
+      },
+      "inputs": {
+        "task": "Build a bounded fixture"
+      },
+      "evidence_digests": {},
+      "bindings": {
+        "builder": {
+          "binding_id": "two",
+          "backend": "fixture",
+          "model": "two",
+          "model_identity": "two",
+          "family": "two",
+          "face_ids": [
+            "assistant",
+            "orchestrator",
+            "builder",
+            "reviewer"
+          ],
+          "tool_capable": true,
+          "runnable": true,
+          "reasons": []
+        },
+        "planner": {
+          "binding_id": "one",
+          "backend": "fixture",
+          "model": "one",
+          "model_identity": "one",
+          "family": "one",
+          "face_ids": [
+            "assistant",
+            "orchestrator",
+            "builder",
+            "reviewer"
+          ],
+          "tool_capable": true,
+          "runnable": true,
+          "reasons": []
+        },
+        "reviewer": {
+          "binding_id": "three",
+          "backend": "fixture",
+          "model": "three",
+          "model_identity": "three",
+          "family": "three",
+          "face_ids": [
+            "assistant",
+            "orchestrator",
+            "builder",
+            "reviewer"
+          ],
+          "tool_capable": true,
+          "runnable": true,
+          "reasons": []
+        }
+      },
+      "project_id": "00000000-0000-0000-0000-000000000008",
+      "workspace": {
+        "registration_digest": "ca0420eb97185b478d13ad36dad19736c97c44809524f25d5e4ecef018b16e3e",
+        "path_label": "Fixture workspace"
+      },
+      "authority": {
+        "workspace_ops": [
+          "read",
+          "write",
+          "edit",
+          "check"
+        ],
+        "checks": []
+      },
+      "budget": {
+        "calls": 2000,
+        "active_seconds": 86400,
+        "job_seconds": 72000,
+        "max_job_attempts": 2000
+      },
+      "grant_expires_at": "2026-11-17T12:00:00Z",
+      "run_mode": "auto",
+      "run_modes": [
+        {
+          "id": "auto",
+          "label": "Work without asking in this workspace",
+          "default": true
+        },
+        {
+          "id": "approve",
+          "label": "Ask before each change",
+          "default": false
+        }
+      ],
+      "checks": [],
+      "checks_notice": "No deterministic checks will run.",
+      "review": {
+        "policy": "different_model",
+        "policy_met": true,
+        "violations": [],
+        "same_model_choice_required": false
+      },
+      "expanded_max": 131,
+      "skills": {},
+      "faces": {
+        "fixture": "c83eb670299aadfd7991f825bd0992d21f3bce845fcbde49dcf3319257446301"
+      },
+      "assistant_summary_calls": 0,
+      "limits": {
+        "run_controller_limit": 2,
+        "workflow_parallelism": 2,
+        "workflow_turn_seconds": 1800,
+        "workflow_tool_rounds": 100,
+        "effective_worker_slots": 1,
+        "snapshot_max_files": 2048,
+        "snapshot_max_bytes": 33554432,
+        "snapshot_max_file_bytes": 4194304,
+        "max_calls": 100000,
+        "max_active_seconds": 604800,
+        "max_job_seconds": 604800,
+        "max_job_attempts": 10000,
+        "max_grant_seconds": 604800,
+        "max_expanded_leaves": 4096
+      }
+    },
+    "runnable": true,
+    "reasons": [],
+    "run_id": null,
+    "digest": "a903e9f1e34855421207107a8c1042f404e3d54a4e06ce625b8446d2b3cbc7c0"
+  }
+}

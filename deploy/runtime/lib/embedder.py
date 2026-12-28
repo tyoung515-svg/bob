@@ -225,6 +225,56 @@ def loaded_alias(model):
         return False
 
 
+# External embedder (server installs): an embedding server already running on the host at
+# 127.0.0.1:58081 (host networking) serves the selected model. The packaged unit stays off
+# (ConditionPathExistsGlob in bob-embedder.service) and health probes the server instead.
+EXTERNAL = CONFIG / 'embedder-external'
+
+
+def external():
+    return EXTERNAL.is_file()
+
+
+def probe_external(model):
+    """True only when 58081 answers /health ok and embeds with the selected model's dimension."""
+    try:
+        if http_json('/health', port=58081).get('status') != 'ok':
+            return False
+        body = json.dumps({'model': model['alias'], 'input': 'bob embedder probe'}).encode()
+        from urllib.request import Request
+        request = Request('http://127.0.0.1:58081/v1/embeddings', data=body,
+                          headers={'Content-Type': 'application/json'})
+        with build_opener(ProxyHandler({})).open(request, timeout=10) as response:
+            vector = json.loads(response.read(4 * 1024 * 1024))['data'][0]['embedding']
+        return isinstance(vector, list) and len(vector) == model['dimension']
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return False
+
+
+def set_external(enabled):
+    model = selection()
+    if enabled:
+        if not probe_external(model):
+            raise SetupError(f'No embedding server answers on 127.0.0.1:58081 with {model["alias"]} '
+                             f'({model["dimension"]} dimensions); start it on the host first.')
+        EXTERNAL.write_text(json.dumps({'endpoint': 'http://127.0.0.1:58081', 'model': model['model']}) + '\n')
+        os.chmod(EXTERNAL, 0o644)
+        run('systemctl', 'stop', 'bob-embedder.service')
+    elif EXTERNAL.exists():
+        EXTERNAL.unlink()
+    return external_status(model) if enabled else status(verify=False)
+
+
+def external_status(model):
+    ready = probe_external(model)
+    return dict(selected_model=model['model'], model_path=None, alias=model['alias'],
+                embedding_dimension=model['dimension'], external=True,
+                endpoint='http://127.0.0.1:58081', ready=ready, model_loaded=ready,
+                service_active=False, configured=True, setup=None, file_present=False, sha_ok=False,
+                health={'status': 'ok'} if ready else None, ram_gb=total_ram_gb(),
+                recommended_model=model['model'], installed_models=[], options=[])
+
+
 def refuse_existing_vectors():
     try:
         rows = http_json('/collections')['result']['collections']
@@ -302,6 +352,8 @@ def total_ram_gb():
 
 def status(*, verify=True):
     model = selection()
+    if external():
+        return external_status(model)
     path = Path(model['path'])
     active = run('systemctl', 'is-active', 'bob-embedder.service').stdout.strip()
     health = None
@@ -580,6 +632,8 @@ def main():
     for name in ('fetch', 'select'):
         command = sub.add_parser(name)
         command.add_argument('--model', choices=MODELS, default=None, required=name == 'select')
+    command = sub.add_parser('external')
+    command.add_argument('state', choices=['on', 'off'])
     command = sub.add_parser('settings')
     command.add_argument('operation', choices=['embedder.status', 'embedder.install'])
     command.add_argument('--model', choices=MODELS)
@@ -589,6 +643,10 @@ def main():
     try:
         if args.command == 'status':
             result = status()
+        elif args.command == 'external':
+            result = set_external(args.state == 'on')
+        elif external() and not (args.command == 'settings' and args.operation == 'embedder.status'):
+            raise SetupError('An external embedder is in use (bob-embedder external off first).')
         elif args.command == 'settings':
             result = settings_operation(args.operation, args.model)
         else:

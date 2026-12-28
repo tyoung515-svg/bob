@@ -50,7 +50,7 @@ async def cli():
     argv = sys.argv[1:]
     config = json.loads(argv[argv.index('--mcp-config')+1])['mcpServers']['bob']
     request = json.loads(sys.stdin.readline())
-    history = json.loads(request['message']['content'].split('\n', 1)[1])
+    history = [json.loads(b['text']) for b in request['message']['content'][1:]]
     # Test fixtures supply the operations as the final user content.
     operations = json.loads(history[-1]['content'])
     process = await asyncio.create_subprocess_exec(config['command'], *config['args'],

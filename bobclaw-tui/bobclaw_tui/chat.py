@@ -365,13 +365,19 @@ class ChatClient:
                 self._turn_ws = ws
                 try:
                     await ws.send_json(frame)
+                    received_text = False
                     async for msg in ws:
                         if not _is_text(msg):
                             break
                         data = json.loads(msg.data)
                         kind = data.get("type")
                         if kind in ("chunk", "token"):
+                            received_text |= bool((data.get("content") or "").strip())
                             on_chunk(data.get("content", ""))
+                        elif kind in ("message_complete", "error") and (problem := data.get("failure")):
+                            if problem["partial"] or not received_text:
+                                on_error(problem["text"])
+                            break
                         elif kind == "approval_request":
                             if on_approval is not None:
                                 on_approval(data)

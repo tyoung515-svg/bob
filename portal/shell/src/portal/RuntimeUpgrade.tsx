@@ -1,6 +1,7 @@
+import { Protected } from './look/Protected';
 import { useEffect, useRef, useState } from 'react';
 import type { NativeInvoke } from '../workbench/workbench-client';
-import { toPortalError } from './portal-protocol';
+import { portalMessage } from './portal-protocol';
 
 export type RuntimeUpgradeStatus = {
   installed: { build_id: string }; bundled: { build_id: string };
@@ -8,14 +9,14 @@ export type RuntimeUpgradeStatus = {
   upgrade: { id: string; phase: string; outcome: string; reason?: string } | null;
 };
 const phases: Record<string, string> = {
-  preflight: 'Checking the update', backup: 'Backing up runtime and database', stop: 'Stopping BoB services',
+  preflight: 'Checking the update', backup: 'Backing up runtime and database', stop: 'Stopping Bob services',
   swap: 'Installing runtime files', units: 'Registering services', migrations: 'Updating the database',
-  'refresh-env': 'Refreshing lane configuration', hooks: 'Updating runtime profiles', start: 'Starting BoB',
-  health: 'Checking BoB health', publish: 'Saving the new version', done: 'Update complete',
+  'refresh-env': 'Refreshing lane configuration', hooks: 'Updating runtime profiles', start: 'Starting Bob',
+  health: 'Checking Bob health', publish: 'Saving the new version', done: 'Update complete',
   rollback: 'Restoring the previous runtime and database', rolled_back: 'Previous runtime restored',
 };
 export const UPGRADE_REASONS: Record<string, string> = {
-  runtime_too_old: 'This runtime is too old to update in place. Back up your data, remove the old runtime and set up BoB again.',
+  runtime_too_old: 'This runtime is too old to update in place. Back up your data, remove the old runtime and set up Bob again.',
   runtime_unhealthy: 'The runtime health check did not pass.',
   insufficient_space: 'There is not enough free space to update the runtime.',
   unsupported_layout: 'This runtime has a layout that this update does not support.',
@@ -71,7 +72,7 @@ export function RuntimeUpgrade({ invoke, scope, onReconnect, reconnecting = fals
         if (next.running) timer = setTimeout(() => void poll(), 1000);
       } catch (reason) {
         // Remote connections and older installers have no local upgrade surface.
-        if (active && current === revision && seen.current) setError(toPortalError(reason).detail);
+        if (active && current === revision && seen.current) setError(portalMessage(reason));
       }
     };
     setStatus(null); setError(''); setStarting(false);
@@ -91,7 +92,7 @@ export function RuntimeUpgrade({ invoke, scope, onReconnect, reconnecting = fals
     try {
       const next = await invoke<RuntimeUpgradeStatus>('runtime_upgrade_start');
       if (alive.current && current === generation.current) { observe(next, stale); setStatus(next); pollNow.current(); }
-    } catch (reason) { if (alive.current && current === generation.current) setError(toPortalError(reason).detail); }
+    } catch (reason) { if (alive.current && current === generation.current) setError(portalMessage(reason)); }
     finally { busy.current = false; if (alive.current && current === generation.current) setStarting(false); }
   }
   if (!status) return null;
@@ -105,21 +106,21 @@ export function RuntimeUpgrade({ invoke, scope, onReconnect, reconnecting = fals
   if (!blocked && !status.available && !status.running && !journal) return null;
   const reason = upgradeReason(journal?.reason);
   const outcome = journal?.outcome, working = starting || status.running;
-  return <section className="set-card runtime-upgrade" aria-label="Runtime update">
-    <h2>{status.available ? 'BoB update available' : 'BoB runtime update'}</h2>
+  return <Protected label="Review Bob update" when={!blocked && (status.available || resumable(status))}><section className="set-card runtime-upgrade" aria-label="Runtime update">
+    <h2>{status.available ? 'Bob update available' : 'Bob runtime update'}</h2>
     <p>Installed: {status.installed.build_id}. Bundled: {status.bundled.build_id}.</p>
-    {status.available && !blocked && <p>Upgrade briefly stops BoB services and backs up the runtime and database. Your lanes, projects, memory, models, and credentials are retained.</p>}
-    {blocked && <p role="alert">This runtime is too old to update in place. Nothing was changed. To move to this version, back up your data, remove the old runtime and set up BoB again.</p>}
+    {status.available && !blocked && <p>Upgrade briefly stops Bob services and backs up the runtime and database. Your lanes, projects, memory, models, and credentials are retained.</p>}
+    {blocked && <p role="alert">This runtime is too old to update in place. Nothing was changed. To move to this version, back up your data, remove the old runtime and set up Bob again.</p>}
     {journal && <p role="status" aria-live="polite">{phases[journal.phase] ?? journal.phase}</p>}
-    {outcome === 'completed' && !working && <><p role="status">BoB updated successfully. Reconnect to continue.</p>
+    {outcome === 'completed' && !working && <><p role="status">Bob updated successfully. Reconnect to continue.</p>
       {onReconnect && <button type="button" className="primary" disabled={reconnecting} onClick={onReconnect}>Reconnect</button>}</>}
     {outcome === 'rolled_back' && !working && !blocked && <p role="alert">{reason ?? 'The update failed.'} The previous runtime was restored.</p>}
-    {outcome === 'failed' && !working && !blocked && <p role="alert">{reason ?? 'The update could not be prepared.'} BoB services were preserved.{!reason && ' Retry the upgrade.'}</p>}
+    {outcome === 'failed' && !working && !blocked && <p role="alert">{reason ?? 'The update could not be prepared.'} Bob services were preserved.{!reason && ' Retry the upgrade.'}</p>}
     {outcome === 'rollback_failed' && <p role="alert">Rollback needs attention. As root, run bob-runtime upgrade --rollback {journal?.id}. Services may be stopped.</p>}
     {!working && (outcome === 'running' || outcome === 'rolling_back') && <p role="alert">The update was interrupted. Upgrade resumes its saved journal.</p>}
     {working && <><p role="status">{starting ? 'Copying update… Keep this window open until copying finishes.' : 'Update in progress. You can close this window and return later.'}</p><progress aria-label="Runtime upgrade progress" /></>}
     {error && <p role="alert">{error}</p>}
     {!blocked && (status.available || resumable(status)) && <button className="primary" disabled={working} onClick={() => void upgrade()}>Upgrade</button>}
     <button disabled={starting} onClick={() => pollNow.current()}>Refresh update status</button>
-  </section>;
+  </section></Protected>;
 }

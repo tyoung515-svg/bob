@@ -28,10 +28,10 @@ def model(tmp_path, monkeypatch):
         monkeypatch.setattr(module, 'FAMILY', tmp_path / 'family')
         monkeypatch.setattr(module.pwd, 'getpwnam', lambda name: SimpleNamespace(
             pw_uid=os.getuid(), pw_gid=os.getgid()))
-        root = tmp_path / 'family/luna/bob-memory'
+        root = tmp_path / 'family/robin/bob-memory'
         root.mkdir(parents=True)
-        (root / 'lane.env').write_text('BOB_DEFAULT_OWNER="luna"\n')
-        monkeypatch.setattr(module, 'visible_openai_models', lambda root, **kwargs: ['stub-account-default'])
+        (root / 'lane.env').write_text('BOB_DEFAULT_OWNER="robin"\n')
+        monkeypatch.setattr(module, 'visible_openai_models', lambda root, **kwargs: [{'slug': 'stub-account-default'}])
         monkeypatch.setattr(sys.modules['lane'], 'LOCK_PATH', str(tmp_path / 'allocation.lock'))
         monkeypatch.setattr(module, 'MODEL_LOCK', str(tmp_path / 'model-{}.lock'))
         monkeypatch.setattr(module, 'SIGNIN_LOCK', str(tmp_path / 'signin-{}.lock'))
@@ -76,7 +76,7 @@ else:
 
 
 def test_status_exact_fresh_and_default_without_credential(model):
-    assert model.status('luna') == {'lane': 'luna', 'providers': {
+    assert model.status('robin') == {'lane': 'robin', 'providers': {
         'openai_signin': False, 'openai_key': False, 'anthropic_key': False,
         'deepseek_key': False, 'google_key': False, 'glm_key': False,
         'kimi_key': False, 'qwen_key': False}, 'default_backend': None, 'ready': False,
@@ -86,8 +86,8 @@ def test_status_exact_fresh_and_default_without_credential(model):
         'chatgpt': {'signed_in': False, 'selected_model': None, 'last_refresh': None,
                     'model_selection_required': False}}
     with pytest.raises(ValueError, match='needs provider'):
-        model.set_default(model.lane_root('luna'), 'gemini_flash')
-    assert model.status('luna')['ready'] is False
+        model.set_default(model.lane_root('robin'), 'gemini_flash')
+    assert model.status('robin')['ready'] is False
 
 
 @pytest.mark.parametrize('provider,backend', [('anthropic', 'claude_api'),
@@ -95,30 +95,30 @@ def test_status_exact_fresh_and_default_without_credential(model):
     ('glm', 'glm_5_3'), ('kimi', 'kimi_code'), ('qwen', 'qwen_cloud')])
 def test_set_key_is_private_lane_scoped_and_ready(model, provider, backend, capsys):
     key = 'stub-key-$HOME-"quoted"-\\-end'
-    result = model.set_key('luna', provider, key)
+    result = model.set_key('robin', provider, key)
     assert result == {'ok': True, 'default_backend': backend}
-    state = model.status('luna')
+    state = model.status('robin')
     assert state['ready'] and state['providers'][provider + '_key']
-    root = model.lane_root('luna')
+    root = model.lane_root('robin')
     path = root / ('codex-home/auth.json' if provider == 'openai' else 'providers.env')
     assert path.stat().st_mode & 0o777 == 0o600
     assert path.stat().st_uid == os.getuid()
     assert model.read_env(root / 'lane.env')['CODEX_HOME'] == str(root / 'codex-home')
-    assert model.restarts == [('restart', 'bob-core@luna.service')]
+    assert model.restarts == [('restart', 'bob-core@robin.service')]
     assert not (root / 'providers.env').exists() if provider == 'openai' else True
     captured = capsys.readouterr()
     assert key not in captured.out + captured.err
 
 
 def test_second_key_keeps_default_and_existing_keys(model):
-    model.set_key('luna', 'deepseek', 'stub-one')
-    model.set_key('luna', 'google', 'stub-two')
-    state = model.status('luna')
+    model.set_key('robin', 'deepseek', 'stub-one')
+    model.set_key('robin', 'google', 'stub-two')
+    state = model.status('robin')
     assert state['default_backend'] == 'deepseek_v4_flash'
     assert state['providers']['google_key'] and state['providers']['deepseek_key']
     with pytest.raises(ValueError, match='needs provider'):
-        model.set_default(model.lane_root('luna'), 'claude')
-    assert model.status('luna')['ready']
+        model.set_default(model.lane_root('robin'), 'claude')
+    assert model.status('robin')['ready']
 
 
 @pytest.mark.parametrize('raw,expected', [('key\n', 'key'), ('key\r\n', 'key'),
@@ -149,48 +149,48 @@ def test_device_login_streams_code_before_auth_saved(model, monkeypatch):
     def receive(event):
         events.append(event)
         if event['event'] == 'device_code':
-            assert not (model.lane_root('luna') / 'codex-home/auth.json').exists()
+            assert not (model.lane_root('robin') / 'codex-home/auth.json').exists()
     monkeypatch.setattr(model, 'emit', receive)
-    assert model.openai_login('luna')
+    assert model.openai_login('robin')
     assert events == [{'event': 'device_code', 'url': 'https://auth.openai.com/codex/device',
                        'code': 'ABCD-EFGHI'}, {'event': 'done', 'ok': True,
                        'chatgpt': {'signed_in': True, 'selected_model': 'stub-account-default',
                                    'last_refresh': None, 'model_selection_required': False}}]
-    assert model.status('luna')['providers']['openai_signin']
-    assert model.status('luna')['default_backend'] == 'openai_codex'
-    assert model.status('luna')['ready']
+    assert model.status('robin')['providers']['openai_signin']
+    assert model.status('robin')['default_backend'] == 'openai_codex'
+    assert model.status('robin')['ready']
 
 
 def test_device_login_failure_and_timeout(model, monkeypatch):
     events = []
     monkeypatch.setattr(model, 'emit', events.append)
     monkeypatch.setattr(model, 'CODEX', '/missing-codex-stub')
-    assert not model.openai_login('luna')
+    assert not model.openai_login('robin')
     assert events[-1]['event'] == 'error'
-    assert model.status('luna')['default_backend'] is None
+    assert model.status('robin')['default_backend'] is None
 
 
 def test_login_deadline_kills_child(model, monkeypatch):
     events = []
     monkeypatch.setattr(model, 'emit', events.append)
     monkeypatch.setattr(model, 'LOGIN_TIMEOUT', 0.01)
-    assert not model.openai_login('luna')
+    assert not model.openai_login('robin')
     assert events[-1]['event'] == 'error'
     assert 'timed out' in events[-1]['detail']
-    assert not model.status('luna')['ready']
+    assert not model.status('robin')['ready']
 
 
 def test_openai_reject_does_not_print_key_or_change_default(model, capsys):
     with pytest.raises(ValueError, match='output withheld'):
-        model.set_key('luna', 'openai', 'reject-key')
-    assert model.status('luna')['default_backend'] is None
+        model.set_key('robin', 'openai', 'reject-key')
+    assert model.status('robin')['default_backend'] is None
     assert model.restarts == []
     output = capsys.readouterr()
     assert 'reject-key' not in output.out + output.err
 
 
 def test_child_runs_as_bob_without_inheriting_provider_secrets(model):
-    options = model.real_codex_options(model.lane_root('luna'))
+    options = model.real_codex_options(model.lane_root('robin'))
     assert options['user'] == os.getuid() and options['group'] == os.getgid()
     assert options['extra_groups'] == [] and options['umask'] == 0o077
     assert set(options['env']) == {'PATH', 'HOME', 'CODEX_HOME'}
@@ -205,21 +205,21 @@ def test_invalid_or_unknown_lane(model, name):
 def test_status_ignores_other_lane_and_host_credentials(model, monkeypatch):
     monkeypatch.setenv('ANTHROPIC_API_KEY', 'host-must-not-count')
     monkeypatch.setenv('CODEX_HOME', '/some/other/lane')
-    assert not model.status('luna')['providers']['anthropic_key']
-    assert not model.status('luna')['providers']['openai_signin']
+    assert not model.status('robin')['providers']['anthropic_key']
+    assert not model.status('robin')['providers']['openai_signin']
 
 
 def test_set_default_accepts_core_names_but_does_not_invent_credentials(model):
     from core.config import KNOWN_BACKENDS
     assert KNOWN_BACKENDS <= model.SUPPORTED_BACKENDS
-    root = model.lane_root('luna')
+    root = model.lane_root('robin')
     with pytest.raises(ValueError, match='needs provider'):
         model.set_default(root, 'minimax')
-    assert not model.status('luna')['ready']
+    assert not model.status('robin')['ready']
     model.save_env(root / 'providers.env', {'MINIMAX_API_KEY': 'stub-key'})
     model.save_env(root / 'lane.env', {'BOB_LANE_BACKENDS': 'minimax', 'MINIMAX_MODEL': 'test-model'})
     model.set_default(root, 'minimax')
-    assert model.status('luna')['ready']
+    assert model.status('robin')['ready']
     with pytest.raises(ValueError, match='unsupported'):
         model.set_default(root, 'not-a-backend')
 

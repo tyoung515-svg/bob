@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import os
 import secrets
+import subprocess
 import time
 from datetime import datetime, timezone
 
@@ -201,3 +202,9 @@ def finish(cfg, fd, cfd, receipt, *, publish_portal):
         from lane import rotate_token
         rotate_token(cfg['lane'])
         receipt['portal_published'] = True
+        # Renewal takes the lane lock. Queue it without waiting for the job.
+        try:
+            subprocess.run(['/usr/bin/systemctl', '--no-block', 'start', 'bob-token-renew.service'],
+                           timeout=5, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired):
+            pass  # The daily timer also retries. Portal publication is complete.

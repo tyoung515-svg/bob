@@ -21,6 +21,8 @@ struct Term {
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     child: Box<dyn portable_pty::Child + Send + Sync>,
+    /// Dropped at the first size from the window: only then does the window hear the shell.
+    held: Option<std::sync::mpsc::Sender<()>>,
 }
 
 #[derive(Default)]
@@ -288,14 +290,17 @@ pub fn ide_term_open(window: tauri::WebviewWindow, app: AppHandle, state: State<
     drop(pair.slave);
     let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
     let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+    let (hold, heard) = std::sync::mpsc::channel::<()>();
     let id = uuid::Uuid::new_v4().simple().to_string();
     state
         .terms
         .lock()
         .map_err(|_| "terminal table poisoned")?
-        .insert(id.clone(), Term { master: pair.master, writer, child });
+        .insert(id.clone(), Term { master: pair.master, writer, child, held: Some(hold) });
     let tid = id.clone();
     std::thread::spawn(move || {
+        // Output sent before the window listens is lost, and a shell may wait for an answer to it.
+        let _ = heard.recv_timeout(std::time::Duration::from_secs(5));
         let mut buf = [0u8; 8192];
         // Bytes of a UTF-8 sequence split across reads wait for the next read.
         let mut carry: Vec<u8> = Vec::new();
@@ -332,8 +337,9 @@ pub fn ide_term_write(window: tauri::WebviewWindow, state: State<IdeState>, id: 
 #[tauri::command]
 pub fn ide_term_resize(window: tauri::WebviewWindow, state: State<IdeState>, id: String, cols: u16, rows: u16) -> Result<(), String> {
     crate::runtime::main_window(&window)?;
-    let terms = state.terms.lock().map_err(|_| "terminal table poisoned")?;
-    let term = terms.get(&id).ok_or("terminal is closed")?;
+    let mut terms = state.terms.lock().map_err(|_| "terminal table poisoned")?;
+    let term = terms.get_mut(&id).ok_or("terminal is closed")?;
+    term.held = None;
     term.master
         .resize(PtySize { rows: rows.max(2), cols: cols.max(10), pixel_width: 0, pixel_height: 0 })
         .map_err(|e| e.to_string())

@@ -1,3 +1,4 @@
+import { recordText } from './portal-protocol';
 import type { RunDetail, RunEvent, RunReceipt } from './portal-protocol';
 import type { CheckRun, CheckedReceipt, Proposal, StepKind } from './workspace-v2-protocol';
 import { record, STEP_KINDS, validCheckedManifest, validCheckedReceipt } from './checked-edits';
@@ -9,7 +10,7 @@ export function CheckReceipts({ runs }: { runs: CheckRun[] }) {
       <strong>{r.check_id}</strong>: {r.passed ? 'passed' : 'failed'} · outcome {r.outcome} · exit {r.exit_status ?? 'unknown'}
       <p>Snapshot <code>{r.snapshot_digest}</code> · input <code>{r.input_digest}</code></p>
       <p>Cleanup: {r.cleanup} · timed out: {String(r.timed_out)} · truncated: {String(r.truncated)} · {r.assertion_summary}</p>
-      <details><summary>Check receipt evidence</summary><pre>{JSON.stringify(r, null, 2)}</pre></details>
+      <details><summary>Check receipt evidence</summary><pre>{recordText(r)}</pre></details>
     </li> : <li key={i}><strong>{r.check_id}</strong>: {r.ok ? 'passed' : 'failed'} · exit {r.exit_code} · snapshot {r.snapshot_sha256 ?? 'not reported'}</li>)}</ul>
   </section>;
 }
@@ -69,7 +70,7 @@ export function CheckedRunEvidence({ detail, proposal }: { detail: RunDetail; pr
     <CheckReceipts runs={checks} />
     {/preimage|stale/.test(run.pause_reason ?? run.reason ?? '') && <p role="alert">Stale preimage refused: source bytes changed; the edit batch was refused without fuzzy application.</p>}
     {['cancelling','cancelled'].includes(run.status) && <p>Build cancellation: {run.status}. Cleanup is established only by the worker receipt or cancellation event.</p>}
-    {detail.events.filter(e => e.kind === 'cancelled' || e.kind === 'cancelling').map(e => <p key={e.seq}>Cancellation cleanup: {JSON.stringify(e.detail)}</p>)}
+    {detail.events.filter(e => e.kind === 'cancelled' || e.kind === 'cancelling').map(e => <p key={e.seq}>Cancellation cleanup: {recordText(e.detail)}</p>)}
     <h4>Accepted output</h4>
     {!run.accepted_outputs?.length && <p>No accepted output yet.</p>}
     {run.accepted_outputs?.map(o => {
@@ -80,7 +81,7 @@ export function CheckedRunEvidence({ detail, proposal }: { detail: RunDetail; pr
         <p>Manifest <code>{manifest.digest}</code> · base <code>{manifest.base_digest}</code> · output <code>{manifest.output_digest}</code></p>
         {files ? <ul aria-label="Accepted files">{files.map(f => <li key={f.path}>{f.operation} · {f.path} · {f.bytes} bytes</li>)}</ul> : <p>Read the associated job proposal below for its file manifest.</p>}
         <CheckReceipts runs={manifest.checks} />
-        <details><summary>Accepted-output manifest</summary><pre>{JSON.stringify(manifest, null, 2)}</pre></details>
+        <details><summary>Accepted-output manifest</summary><pre>{recordText(manifest)}</pre></details>
       </article>;
     })}
   </section>;

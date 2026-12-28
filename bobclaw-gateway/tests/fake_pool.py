@@ -343,11 +343,12 @@ class InMemoryPostgresPool:
             return rows
 
         if "from messages" in normalized and "limit $2" in normalized:
-            conversation_id, limit = args
+            conversation_id, limit, exclude_id = (*args, None)[:3]
             rows = [
                 message
                 for message in self.messages
                 if message["conversation_id"] == conversation_id
+                and (exclude_id is None or str(message["id"]) != str(exclude_id))
             ]
             rows.sort(key=lambda item: (item["created_at"], item["id"]), reverse=True)
             return rows[:limit]

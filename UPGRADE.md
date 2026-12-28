@@ -1,19 +1,24 @@
 # Upgrade BoB
 
-Upgrade between pinned release tags. Read the target CHANGELOG.md and retain a
+**Going to 0.99.2.** This release is source only. The installer on the Releases page is
+still 0.99.1, so section 1 has nothing newer to install yet. Sections 2 and 3 apply to
+installs from source. If you built the packaged runtime yourself, see section 4.
+
+Upgrade between published releases. Read the target CHANGELOG.md and retain a
 tested backup of databases, lane files, credentials and application state before
 changing code or dependencies. A source checkout rollback does not reverse SQL
 migrations or restore data.
 
-## 1. Windows desktop installer — recommended
+## 1. Windows desktop installer
 
 1. Close BoB. Download the installer for the target release from
    [the release assets](https://github.com/tyoung515-svg/bob/releases) and run it over
    the version you have. If it shows a page headed **Already Installed**, choose **Do
    not uninstall**. Never uninstall first with "Delete the application data" ticked:
    that removes the folder that holds your runtime.
-2. Open BoB. A card headed **BoB update available** shows the installed and the bundled
-   runtime version. Press **Upgrade** once and keep the window open.
+2. Open BoB. A card headed **Bob update available** (**BoB update available** in 0.99.1)
+   shows the installed and the bundled runtime version. Press **Upgrade** once and keep
+   the window open.
 3. BoB saves a backup of the runtime, copies the new one in, stops its services, updates
    the files and the database, and starts again. Allow several minutes, and have free
    disk space of about twice the size of your runtime. When it says **BoB updated
@@ -50,12 +55,13 @@ root `docker-compose.yml`. They do not describe upgrading the full runtime image
    Qdrant/Redis live under compose in this route. For a cold volume backup, stop
    the three datastore containers first, copy their persistent volumes, then
    restart them. Never remove volumes to perform an upgrade.
-4. Check out the target tag in `/opt/bob-source`. For example:
+4. Check out the target release in `/opt/bob-source`. 0.99.2 is on `main`:
 
    ```bash
    cd /opt/bob-source
-   sudo git fetch --tags
-   sudo git checkout v0.99.1
+   sudo git fetch origin
+   sudo git checkout main
+   sudo git pull --ff-only
    sudo .venv/bin/python -m pip install -r bobclaw-core/requirements.txt \
      -r bobclaw-gateway/requirements.txt 'textual>=0.80,<2'
    sudo docker compose --env-file .secrets/bobclaw.env -f docker-compose.yml \
@@ -73,7 +79,9 @@ root `docker-compose.yml`. They do not describe upgrading the full runtime image
      /opt/bob-source/scripts/source-lane.py migrate
    ```
 
-   Run it again to confirm unchanged files are skipped. It applies `init.sql` and
+   From 0.99.1 to 0.99.2 this adds 15 migrations; that step was tested on an empty native
+   install (section 3). Run it again to confirm unchanged files
+   are skipped. It applies `init.sql` and
    every sorted migration, recording filename/hash in `bob_runtime_migrations`.
    Do not manually insert journal rows or rewrite an applied SQL file.
 6. Start and verify:
@@ -141,12 +149,49 @@ layout/ownership differences explicitly. The migration journal can adopt an old
 schema only when the existing SQL is compatible; take a backup first and stop
 on any error rather than marking it applied.
 
+## 4. The packaged runtime, built from source
+
+The runtime updates itself from a file made by `deploy/runtime/build.sh`
+([AGENTS-SETUP.md, section 4](AGENTS-SETUP.md#4-the-packaged-runtime-from-source)). Make a full
+copy of the runtime first and check that you can restore it: `wsl --export` on Windows; for
+a container, stop it and use `docker export` or copy its storage.
+
+For the container `bob` from that section, with the new version in `dist/`:
+
+```bash
+VERSION=0.99.2-local
+HASH=$(cut -d' ' -f1 "dist/bob-runtime-$VERSION.tar.gz.sha256")
+sudo docker cp "dist/bob-runtime-$VERSION.tar.gz" bob:/root/bob-runtime.tar.gz
+sudo docker exec bob chown root:root /root/bob-runtime.tar.gz
+sudo docker exec bob bob-runtime upgrade \
+  --payload /root/bob-runtime.tar.gz --expected-sha256 "$HASH"
+sudo docker exec bob bob-runtime upgrade --status
+sudo docker exec bob bob-health
+sudo docker exec bob rm /root/bob-runtime.tar.gz
+```
+
+The status says `"outcome": "completed"` when it worked. The update takes a few minutes, stops
+the services while it runs, and keeps lanes and memory. It refuses a file that was built
+earlier than the version you have.
+
+To go back to the version before, run `bob-runtime upgrade --rollback <id>` with the ID from the
+status. Do this soon after the update: we have not checked what happens to work that was done
+in between. An update that was cut off can be continued with `--resume <id>`, which has not been
+tested for 0.99.2.
+
+After the update each lane has its phone link. Open **Settings → Phones** to add a phone.
+
+The update from 0.99.1 to 0.99.2 and the way back were tested in a container, on a new lane
+without conversations. **The update inside the Windows app has not been tested for 0.99.2.**
+
+## 5. The desktop app
+
 The old Kotlin desktop command is obsolete. Build `portal/shell` and select
 **Connect to a Bob server**, or use `bobclaw-tui`. The desktop needs SSH and a Python
 broker launcher selecting the correct loopback gateway and private portal token.
 See AGENTS-SETUP.md for the launcher, token renewal and source feature limitations.
 
-### Rollback
+## 6. Rollback
 
 Stop application services. Restore the previous code/dependency environment and a
 matching consistent backup of Postgres, Qdrant and lane/private state, including

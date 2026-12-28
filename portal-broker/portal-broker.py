@@ -6,7 +6,7 @@ Wire (CONTRACT.md §2, frozen):
   reply    {"id":<uint>,"ok":true,"value":{...}} | {"id":<uint>,"ok":false,"error":{"code":..,"detail":..}}
   event    {"event":"<name>","data":{...}}         (no id; asynchronous, chat-scoped)
 
-One UTF-8 JSON object per line. Request line <=256 KiB, reply line <=8 MiB
+One UTF-8 JSON object per line. Request line <=4 MiB, reply line <=8 MiB
 (including base64 encoding for a Builder preview of up to 5 MiB).
 
 Python 3 standard library only. The agent bearer is read once from a 0600 file,
@@ -60,12 +60,13 @@ VERSION = "1.3.0"
 # ---------------------------------------------------------------------------
 # Bounds (CONTRACT §2 / brief "Bounds")
 # ---------------------------------------------------------------------------
-MAX_REQUEST_BYTES = 256 * 1024
+MAX_REQUEST_BYTES = 4 * 1024 * 1024
 # 5 MiB Builder previews expand to about 7 MiB in base64 plus JSON framing.
 MAX_REPLY_BYTES = 8 * 1024 * 1024
 CHUNK_TEXT_BYTES = 64 * 1024
-MAX_CHAT_CONTENT_BYTES = 128 * 1024
-MAX_PAGE_TEXT_BYTES = 512 * 1024
+MAX_CHAT_CONTENT_BYTES = 1024 * 1024
+MAX_ANSWER_BYTES = 128 * 1024
+MAX_PAGE_TEXT_BYTES = 2 * 1024 * 1024
 MAX_MESSAGE_METADATA_BYTES = 8 * 1024   # per row: larger metadata is replaced by a marker
 MAX_MEMORY_CHARS = 12000
 MAX_SEARCH_QUERY_BYTES = 4000          # gateway allows 1000 chars; refuse before it
@@ -82,8 +83,24 @@ MAX_TASK_BYTES = 60000                 # gateway: agent-services task <=60000
 # separately, excluding bounded operator-question and approval waits.
 FANOUT_SECONDS = 20.0                  # projects.list per-project enrichment
 CATALOG_SECONDS = 25.0                 # catalog's four component calls
-STREAM_SECONDS = 300.0                 # active work per turn, terminal stream_deadline
+# The limits registry states this default. The broker also has to start where it is
+# installed as one file (a Bob server reached over SSH), so it carries the same
+# number, and a test keeps the two equal.
+STREAM_SECONDS = 1800.0                # active work per turn, terminal stream_deadline
+try:
+    import importlib.util as _limits_import
+    _limits_spec = _limits_import.spec_from_file_location('bob_limits', Path(__file__).resolve().parents[1] / 'bobclaw-core/core/execution/limits.py')
+    _limits = _limits_import.module_from_spec(_limits_spec)
+    _limits_spec.loader.exec_module(_limits)
+    STREAM_SECONDS = float(_limits.value('portal.chat_active'))
+except Exception:
+    _limits = None
 QUESTION_WAIT_SECONDS = 600.0          # core.tools.ask.DEFAULT_TIMEOUT_S
+# Sanity bound on an owner session the gateway reports. The gateway sets the
+# length (limits registry owner.session_seconds, 12 hours by default since WF1);
+# this only refuses absurd values. It was 301 s, which threw away every owner
+# confirmation once sessions became 12 hours.
+OWNER_SESSION_MAX_SECONDS = 7 * 24 * 3600
 
 # Ownership scope mechanisms reported to the client (CONTRACT §4, S-1).
 SCOPE_GATEWAY_ACCOUNT = "gateway_account_scope"   # gateway SQL scopes; rows carry no owner
@@ -128,6 +145,7 @@ MAX_JOB_TASK_BYTES = 16384             # core tool-job task cap (FILE_CAP)
 FATAL_CHAT_CODES = frozenset({
     "invalid_message", "invalid_conversation", "not_found", "face_forbidden",
     "concurrency_limit", "forbidden", "unsupported_message", "invalid_pin",
+    "turn_scope_changed", "stream_deadline", "question_unanswered", "approval_expired",
 })
 
 GAPS = [
@@ -186,6 +204,78 @@ def scrub(text):
 RATE_LIMIT_MESSAGE = "Bob is handling a lot of requests right now, so this wasn't sent."
 
 
+# A broker may be installed on its own, without the core package. In that
+# case use conservative descriptions made only from structured fields.
+try:
+    from core.execution.attention import describe as _describe_request
+except ImportError:
+    def _describe_request(kind, row):
+        titles = {'gate': 'Let the workflow continue?', 'proposal': 'Start this workflow?',
+                  'job': 'Approve these proposed file changes?', 'grant': 'Allow this work?'}
+        reasons = {'gate': 'Check the previous step before continuing.',
+                   'proposal': 'This can use paid model calls and change workspace files.',
+                   'grant': 'This can spend money or increase the spending limit.',
+                   'job': 'This can change existing files.'}
+        facts = []
+        files = row.get('files')
+        low = kind == 'job' and isinstance(files, list) and bool(files) and all(
+            isinstance(f, dict) and f.get('operation') == 'create' and
+            not re.search(r'(?i)secret|key|token|credential|password|auth|\.env|\.ssh', str(f.get('path'))) for f in files)
+        if kind == 'job' and isinstance(files, list):
+            facts.append({'label': 'Files', 'value': str(len(files))})
+        if kind == 'gate':
+            prompt = row.get('prompt')
+            if isinstance(prompt, str) and prompt.strip():
+                titles[kind] = prompt.strip()
+            changes = row.get('file_changes')
+            if isinstance(changes, dict):
+                groups = {key.lower(): value for key, value in changes.items() if isinstance(key, str)}
+                for key in ('changed', 'added', 'deleted'):
+                    paths = groups.get(key)
+                    if isinstance(paths, str):
+                        # gate_facts already uses listed(), including its 'and N more'.
+                        paths = paths.strip().split(', ')
+                    if isinstance(paths, list):
+                        names = [path for path in paths if isinstance(path, str) and path.strip()]
+                        if names:
+                            more = f' and {len(names) - 5} more' if len(names) > 5 else ''
+                            facts.append({'label': key.title(), 'value': ', '.join(names[:5]) + more})
+        if kind == 'grant':
+            facts.append({'label': 'Scope', 'value': 'Matching tasks in this project' if row.get('coverage_kind') == 'project' else 'This task'})
+        return {'v': 1, 'title': titles[kind], 'facts': facts, 'risk': 'low' if low else 'risky',
+                'risk_reason': 'The proposal only adds new files.' if low else reasons[kind], 'raw': True}
+
+
+def _desktop_descriptions(op, result):
+    if not isinstance(result, dict):
+        return
+    def attach(kind, row):
+        if isinstance(row, dict) and 'about' not in row:
+            row['about'] = _describe_request(kind, row)
+    items = result.get('items')
+    rows = items if isinstance(items, list) else []
+    if op.startswith('workflows.'):
+        if op in ('workflows.proposals', 'workflows.propose', 'workflows.proposal', 'workflows.propose_again'):
+            for row in rows + [result.get('proposal')]:
+                attach('proposal', row)
+        for run in rows + [result.get('run')]:
+            if isinstance(run, dict) and isinstance(run.get('needs_you'), list):
+                for wait in run['needs_you']:
+                    if isinstance(wait, dict) and wait.get('kind') == 'gate':
+                        attach('gate', wait)
+    elif op == 'jobs.proposal':
+        attach('job', result)
+    elif op == 'jobs.audit':
+        attach('job', result.get('proposal'))
+    elif op == 'work.preparation':
+        attach('grant', result.get('proposal'))
+    elif op == 'grants.prepare':
+        attach('grant', result)
+    elif op in ('grants.list', 'grants.get', 'grants.issue'):
+        for row in rows + [result.get('grant')]:
+            attach('grant', row)
+
+
 class BrokerError(Exception):
     """Typed failure. `code` is a stable slug; `detail` is short and scrubbed."""
 
@@ -213,7 +303,9 @@ def _rate_limit_fields(exc):
 
 
 def _error_frame(rid, exc):
-    payload = {"code": exc.code, **_rate_limit_fields(exc)}
+    payload = {"code": exc.code, **_rate_limit_fields(exc), **getattr(exc, "work_fields", {})}
+    if exc.code == "look_conflict" and type(getattr(exc, "revision", None)) is int:
+        payload["revision"] = exc.revision
     if exc.detail:
         payload["detail"] = exc.detail
     if exc.retry_after is not None:
@@ -325,8 +417,18 @@ def metadata_within(metadata, limit=MAX_MESSAGE_METADATA_BYTES):
         return {"truncated": True, "bytes": None, "reason": "unserialisable"}, 0
     if len(raw) <= limit:
         return metadata, len(raw)
-    return ({"truncated": True, "bytes": len(raw),
-             "reason": "metadata exceeded %d bytes" % limit}, 0)
+    marker = {"truncated": True, "bytes": len(raw),
+              "reason": "metadata exceeded %d bytes" % limit}
+    size = len(json.dumps(marker, separators=(",", ":")).encode("utf-8"))
+    if isinstance(metadata, dict):
+        for key in ("request_id", "kind", "stopped_reason", "failure", "not_answered", "turn_origin"):
+            if key not in metadata:
+                continue
+            field = json.dumps({key: metadata[key]}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            if len(field) <= 1024 and size + len(field) - 1 <= limit:
+                marker[key] = metadata[key]
+                size += len(field) - 1  # replace braces with a comma
+    return marker, size
 
 
 def _remaining(deadline):
@@ -395,7 +497,7 @@ def _str_arg(args, key, *, required=False, max_bytes=200, empty_ok=False):
     return value
 
 
-def _text_arg(args, key, *, required=True, max_bytes=MAX_CHAT_CONTENT_BYTES):
+def _text_arg(args, key, *, required=True, max_bytes=MAX_ANSWER_BYTES):
     value = _str_arg(args, key, required=required, max_bytes=max_bytes, empty_ok=True)
     if value is None:
         return None
@@ -485,16 +587,20 @@ def _error_detail(exc, raw=None):
     return text[:200]
 
 
-def _http_error(exc):
+def _http_error(exc, *, agent_models=False):
     code = int(getattr(exc, "code", 0) or 0)
     retry = exc.headers.get("Retry-After", "") if exc.headers else ""
     retry = int(retry) if retry.isdecimal() and len(retry) <= 5 else None
+    shared, cap = False, 4096
     try:
-        raw = exc.read(4097)
+        path = urllib.parse.urlsplit(getattr(exc, "geturl", lambda: "")() or "").path
+        shared = bool(re.fullmatch(r"/(?:(?:tasks|calendar|library)(?:/[^/]+(?:/picture|/run)?)?|today|decided|work/(?:undo|import)|projects/[^/]+/board|api/builder/preview|approvals/[^/]+/decide)", path))
+        cap = MAX_REPLY_BYTES if shared else 4096
+        raw = exc.read(cap + 1)
     except Exception:  # noqa: BLE001 - preserve the HTTP status even without a body
         raw = b""
     try:
-        body = json.loads(raw) if len(raw) <= 4096 else None
+        body = json.loads(raw) if len(raw) <= cap else None
     except (ValueError, UnicodeDecodeError):
         body = None
     # Only our pre-handler middleware's top-level signature proves non-application.
@@ -505,6 +611,44 @@ def _http_error(exc):
         if type(seconds) is int and 1 <= seconds <= 86400:
             retry = seconds
         return GatewayRateLimited(retry_after=retry)
+    if shared and isinstance(body, dict) and isinstance(body.get("error"), dict):
+        error = body["error"]
+        if error.get("code") in {"changed", "nothing_to_undo", "id_taken", "not_found", "invalid_args",
+                                 "cannot_run", "needs_pc", "too_large", "channel_not_allowed", "unavailable"}:
+            problem = BrokerError(error["code"], error.get("detail") or "Check this item.", retry)
+            problem.work_fields = {k: body[k] for k in ("fields", "item", "field") if k in body}
+            return problem
+    if code == 409 and isinstance(body, dict) and isinstance(body.get("error"), dict):
+        error = body["error"]
+        path = urllib.parse.urlsplit(exc.geturl() or "").path
+        if (path == "/look" or path.startswith("/approvals/")) and error.get("code") == "look_conflict":
+            conflict = BrokerError("look_conflict", "The look has changed since this was proposed.")
+            conflict.revision = error.get("revision")
+            return conflict
+    if isinstance(body, dict) and isinstance(body.get("error"), dict):
+        path = urllib.parse.urlsplit(exc.geturl() or "").path
+        if re.fullmatch(r"/conversations/[^/]+/(?:queued(?:/[^/]+)?|seen)", path):
+            error = body["error"]
+            if error.get("code") in {"invalid_args", "already_started", "not_found", "channel_not_allowed", "forbidden"}:
+                return BrokerError(error["code"], str(error.get("detail") or "Check this message."), retry)
+    if agent_models and isinstance(body, dict) and isinstance(body.get('error'), dict):
+        error = body['error']
+        if error.get('code') in {'invalid_args','revision_conflict','request_key_used','unknown_agent',
+                'model_unavailable','agent_models_unavailable','configured_lane_required','owner_required',
+                'authorization_revoked','execution_core_unavailable','owner_epoch_unavailable'}:
+            return BrokerError(error['code'], str(error.get('detail') or error['code']), retry)
+    if code == 404:
+        path = urllib.parse.urlsplit(exc.geturl() or "").path
+        if path in ("/commands", "/commands/run"):
+            error = body.get("error") if isinstance(body, dict) else None
+            if path == "/commands/run" and isinstance(error, dict) and error.get("code") == "conversation_not_found":
+                return BrokerError("conversation_not_found", "This conversation is no longer available.")
+            return BrokerError("operation_unavailable", "This Bob service does not offer app commands.")
+    if code in (400, 409) and urllib.parse.urlsplit(exc.geturl() or "").path.endswith("/preferences"):
+        error = body.get("error") if isinstance(body, dict) else None
+        allowed = ("invalid_effort", "invalid_pin", "invalid_preferences") if code == 400 else ("preferences_changed",)
+        if isinstance(error, dict) and error.get("code") in allowed and isinstance(error.get("detail"), str):
+            return BrokerError(error["code"], error["detail"])
     return BrokerError("gateway_http_%d" % code, _error_detail(exc, raw[:4096]), retry)
 
 
@@ -565,7 +709,7 @@ class LiveTransport:
             with opener.open(request, timeout=budget) as response:
                 raw = response.read(MAX_REPLY_BYTES + 1)
         except urllib.error.HTTPError as exc:
-            raise _http_error(exc) from None
+            raise _http_error(exc, agent_models=path.startswith('/agents/models')) from None
         except (urllib.error.URLError, OSError, TimeoutError) as exc:
             raise BrokerError("transport_unavailable", type(exc).__name__) from None
         if len(raw) > MAX_REPLY_BYTES:
@@ -781,11 +925,16 @@ class RawWebSocket:
 # ---------------------------------------------------------------------------
 class JsonLineSink:
     """Serialises frames to one JSON line each, scrubbing the bearer and enforcing
-    the 1 MiB reply bound."""
+    the 8 MiB reply bound."""
 
     def __init__(self, stream):
         self.stream = stream
         self.lock = threading.Lock()
+
+    def detach(self):
+        # Also fences chat / watch events and slow calls already in progress.
+        with self.lock:
+            self.stream = None
 
     def _write(self, obj):
         # Surrogates are substituted first (R7-R1): an escaped surrogate would be
@@ -801,8 +950,12 @@ class JsonLineSink:
         if len(data) > MAX_REPLY_BYTES:
             raise BrokerError("response_oversize", "reply exceeded %d bytes" % MAX_REPLY_BYTES)
         with self.lock:
-            self.stream.write(data)
-            self.stream.flush()
+            if self.stream is not None:
+                try:
+                    self.stream.write(data)
+                    self.stream.flush()
+                except OSError:
+                    self.stream = None
 
     def reply(self, frame):
         self._write(frame)
@@ -824,9 +977,163 @@ class HandlerResult:
 
 
 # ---------------------------------------------------------------------------
-# Chat job: one WebSocket per chat.send
+# Gateway chat sockets
 # ---------------------------------------------------------------------------
+class WakeListener:
+    """One authenticated receive socket for this broker's signed-in owner."""
+
+    frames = {"chunk", "tool_activity", "model_observation", "model_usage", "message_complete", "error"}
+
+    def __init__(self, broker):
+        self.broker = broker
+        self.closed = threading.Event()
+        self.lock = threading.Lock()
+        self.ws = None
+        self.active = {}
+        self.pending_stops = []
+        self.chats = []
+
+    def follow(self, chats):
+        with self.lock:
+            self.chats = chats
+            if self.ws is not None:
+                self.ws.send_json({"type": "follow", "chats": chats})
+
+    def close(self):
+        self.closed.set()
+        with self.lock:
+            if self.ws is not None:
+                self.ws.close()
+
+    def stop_turn(self, conversation_id):
+        with self.lock:
+            request_id = self.active.get(conversation_id)
+            if self.ws is None or request_id is None:
+                return False
+            if (conversation_id, request_id) not in self.pending_stops:
+                self.ws.send_json({"type": "stop_generation", "conversation_id": conversation_id,
+                                   **({"request_id": request_id} if self.broker.offers else {})})
+                self.pending_stops.append((conversation_id, request_id))
+            return True
+
+    def run(self):
+        delay = 0.5
+        while not self.closed.is_set():
+            ws = None
+            try:
+                ws = self.broker.transport.ws_connect("/ws/chat", idle=90)
+                with self.lock:
+                    if self.closed.is_set():
+                        return
+                    self.ws = ws
+                    if self.broker.offers:
+                        ws.send_json({"type": "follow", "chats": self.chats})
+                self.broker.emit("wake_listener", {"connected": True})
+                while not self.closed.is_set():
+                    kind, payload, _ = ws.recv()
+                    if kind == "close":
+                        break
+                    if kind == "text":
+                        delay = 0.5
+                        self.receive(payload)
+            except BrokerError:
+                pass
+            finally:
+                if ws is not None:
+                    with self.lock:
+                        self.ws = None
+                        self.active.clear()
+                        self.pending_stops.clear()
+                    ws.close()
+                    if not self.closed.is_set():
+                        self.broker.emit("wake_listener", {"connected": False})
+            self.closed.wait(delay)
+            delay = min(4, delay * 2)
+
+    def receive(self, payload):
+        try:
+            frame = json.loads(payload)
+        except (ValueError, UnicodeError):
+            return
+        if not isinstance(frame, dict) or self.closed.is_set():
+            return
+        kind = frame.get("type")
+        if self.broker.offers and kind != "look_changed":
+            if any(frame.get(k, self.broker.sub) != self.broker.sub for k in ("user_id", "owner")):
+                return
+            if kind in ("following", "waiting_changed", "work_changed", "reply_suggestion"):
+                self.broker.emit(kind, frame)
+            elif kind in self.frames | {"reply_so_far", "generation_stopped", "question", "approval_request", "builder_wait"}:
+                cid, rid = frame.get("conversation_id"), frame.get("request_id")
+                if not all(isinstance(v, str) and _ID_RE.fullmatch(v) for v in (cid, rid)):
+                    return
+                with self.lock:
+                    if kind == "reply_so_far":
+                        self.active[cid] = rid
+                    if frame.get("final") and self.active.get(cid) == rid:
+                        self.active.pop(cid)
+                    if ((cid, rid) in self.pending_stops
+                            and (frame.get("final") or frame.get("code") in {"stopped", "no_active_generation"})):
+                        self.pending_stops.remove((cid, rid))
+                self.broker.emit("wake_turn", frame)
+            return
+        if kind == "look_changed":
+            fields = ("type", "revision", "author", "author_kind", "summary", "note")
+            if (type(frame.get("revision")) is int and frame["revision"] > 0
+                    and all(isinstance(frame.get(k), str) for k in fields if k != "revision")
+                    and all(frame.get(k, self.broker.sub) == self.broker.sub for k in ("user_id", "owner"))):
+                self.broker.emit(kind, {k: frame[k] for k in fields})
+            return
+        conversation_id = frame.get("conversation_id")
+        request_id = frame.get("request_id")
+        # stop_generation responds on the sending socket with an untagged ack.
+        if not (conversation_id or request_id or frame.get("turn_origin")):
+            if kind == "generation_stopped" or (kind == "error" and frame.get("code") in ("no_active_generation", "not_found")):
+                with self.lock:
+                    if not self.pending_stops:
+                        return
+                    conversation_id, request_id = self.pending_stops.pop(0)
+                frame = {"type": "stopped" if kind == "generation_stopped" else "error",
+                         "code": frame.get("code"), "turn_origin": "wake",
+                         "conversation_id": conversation_id, "request_id": request_id}
+            else:
+                return
+        elif (frame.get("turn_origin") != "wake" or not isinstance(kind, str) or kind not in self.frames
+              or not isinstance(conversation_id, str) or not _ID_RE.fullmatch(conversation_id)
+              or not isinstance(request_id, str) or not _ID_RE.fullmatch(request_id)
+              or any(frame.get(field, self.broker.sub) != self.broker.sub for field in ("user_id", "owner"))):
+            return
+        with self.lock:
+            known = self.active.get(conversation_id)
+        if known != request_id:
+            # The gateway authenticates the socket and fans out by owner. Check
+            # the single-conversation route as a second scope check on new turns.
+            try:
+                row = self.broker._conversation_row(conversation_id)
+                if row.get("id") != conversation_id or row.get("user_id") != self.broker.sub:
+                    return
+            except BrokerError:
+                return
+        with self.lock:
+            if self.closed.is_set():
+                return
+            if frame["type"] in {"message_complete", "error", "stopped"}:
+                if self.active.get(conversation_id) == request_id:
+                    self.active.pop(conversation_id)
+            else:
+                self.active[conversation_id] = request_id
+        if frame["type"] == "chunk":
+            content = frame.get("content")
+            if isinstance(content, str):
+                for piece in split_utf8(content, CHUNK_TEXT_BYTES):
+                    self.broker.emit("wake_turn", {**frame, "content": piece})
+        else:
+            self.broker.emit("wake_turn", frame)
+
+
 class ChatJob:
+    """One sending socket for each chat.send."""
+
     def __init__(self, broker, request_id, conversation_id, content, pins, research):
         self.broker = broker
         self.request_id = request_id
@@ -835,10 +1142,13 @@ class ChatJob:
         self.requested = pins
         self.research = research
         self.ws = None
+        self.sent = threading.Event()
         self.gate = threading.Event()
         self.finished = threading.Event()
         self.deadline = None
         self.budget = 0.0
+        self.queued = False
+        self.live = False
         self.stop_requested = False
         self.waiting_until = None
         self.question_until = None
@@ -871,7 +1181,7 @@ class ChatJob:
                 raise BrokerError("transport_unavailable",
                                   "socket closed during pin switch (code %s)" % close_code)
             event = self._decode(payload)
-            if event is None:
+            if event is None or not self._for_job(event):
                 continue
             kind_name = event.get("type")
             if kind_name == expected:
@@ -880,6 +1190,12 @@ class ChatJob:
                 raise BrokerError(str(event.get("code") or "pin_rejected"),
                                   str(event.get("message") or "pin rejected"))
         raise BrokerError("pin_ack_missing", "no %s acknowledgment" % expected)
+
+    def _for_job(self, event):
+        origin = event.get("turn_origin")
+        return not origin or (origin in ("owner", "owner_fold")
+                              and event.get("conversation_id") == self.conversation_id
+                              and event.get("request_id") == self.request_id)
 
     # -- stop ---------------------------------------------------------------
     def request_stop(self):
@@ -896,7 +1212,8 @@ class ChatJob:
                 return True
             try:
                 self.ws.send_json({"type": "stop_generation",
-                                    "conversation_id": self.conversation_id})
+                                    "conversation_id": self.conversation_id,
+                                    **({"request_id": self.request_id} if self.live else {})})
             except BrokerError:
                 # The flag still ends the turn before the message frame.
                 return True
@@ -915,6 +1232,7 @@ class ChatJob:
             self._terminal("internal_error")
             _ = exc
         finally:
+            self.sent.set()
             self.finished.set()
             if self.ws is not None:
                 self.ws.close()
@@ -977,11 +1295,14 @@ class ChatJob:
         # matched to it (an answer split by a question is several rows).
         if self.request_id:
             frame["request_id"] = str(self.request_id)
+        if self.live:
+            self._send({"type": "follow", "chats": [self.conversation_id]})
+            if self.when_busy:
+                frame["when_busy"] = self.when_busy
         if self.research:
             frame["research"] = True
         # Check and send under the stop lock: a stop landing between the two
         # would otherwise be accepted and then ignored (R7-R2).
-        dispatched = False
         with self._stop_lock:
             if self.stop_requested:
                 stop_now = True
@@ -989,12 +1310,33 @@ class ChatJob:
                 stop_now = False
                 # Deliberately no `backend` key: the backend is the server-side pin above.
                 self._send(frame)
-                dispatched = True
+                self.sent.set()
         if stop_now:
             self._terminal("stop_requested")
             return
-        _ = dispatched
-        self._read_loop()
+        if not self.live:
+            self._read_loop()
+            return
+
+        # A blocked recv may be part way through a frame. Retry independently
+        # on the same socket, using exactly the same id and message.
+        def retry():
+            with self._stop_lock:
+                if self.stop_requested or self.finished.is_set() or self.taken:
+                    return
+                try:
+                    self._send(frame)
+                except BrokerError:
+                    pass  # The reader reports disconnects.
+
+        self.taken = False
+        timer = threading.Timer(10, retry)
+        timer.daemon = True
+        timer.start()
+        try:
+            self._read_loop()
+        finally:
+            timer.cancel()
 
     def _advance_clock(self):
         tick = time.monotonic()
@@ -1008,8 +1350,11 @@ class ChatJob:
                 self._terminal(code)
                 return False
         if self.deadline is not None and tick >= self.deadline:
-            self.request_stop()
-            self._terminal("stream_deadline")
+            # A server with live replies has the same limit, pauses it while someone
+            # is asked, and says so itself. A Stop from here would blame the person.
+            if not self.queued and not self.live:
+                self.request_stop()
+            self._terminal("queue_observation_deadline" if self.queued else "stream_deadline")
             return False
         return True
 
@@ -1033,9 +1378,36 @@ class ChatJob:
                 self._terminal("connection_closed")
                 return
             event = self._decode(payload)
-            if event is None:
+            if event is None or not self._for_job(event):
                 continue
             frame_type = event.get("type")
+            if self.live:
+                if (event.get("request_id") != self.request_id or event.get("conversation_id") != self.conversation_id):
+                    continue
+                if frame_type in {"queued", "reply_so_far", "message_complete", "error"}:
+                    with self._stop_lock:
+                        self.taken = True
+                if frame_type == "queued":
+                    self._emit("queued", event)
+                    return
+                self._emit("wake_turn", event)
+                if event.get("final") or (frame_type == "error" and not event.get("seq")):
+                    return
+                continue
+            if frame_type == "queued":
+                if (not self.queued and event.get("code") == "turn_queued"
+                        and event.get("conversation_id") == self.conversation_id
+                        and event.get("request_id") == self.request_id):
+                    self.queued = True
+                    self.deadline = time.monotonic() + float(self.broker.chat_idle)
+                    self._emit("queued", {"code": "turn_queued", "message": str(event.get("message") or "")[:500]})
+                continue
+            if self.queued and frame_type in {
+                "builder_wait", "chunk", "question", "tool_activity", "approval_request",
+                "error", "message_complete", "generation_stopped",
+            }:
+                self.queued = False
+                self.deadline = time.monotonic() + self.budget
             if frame_type == "builder_wait":
                 expiry = event.get("expires_at")
                 if event.get("waiting") is True and isinstance(expiry,(int,float)) and not isinstance(expiry,bool):
@@ -1087,6 +1459,7 @@ class ChatJob:
             elif frame_type == "approval_request":
                 self._emit("approval_request", {"approval_id": event.get("approval_id"),
                                                  "action": event.get("action"),
+                                                 "about": event.get("about"),
                                                  "details": event.get("details")})
             elif frame_type == "error":
                 code = str(event.get("code") or "upstream_error")
@@ -1094,7 +1467,8 @@ class ChatJob:
                 if code == "concurrency_limit":
                     reason = "too_many_active_conversations"
                 self._emit("error", {"message": str(event.get("message") or "")[:500],
-                                     "code": code, **({"reason": reason} if reason else {})})
+                                     "code": code, **({"reason": reason} if reason else {}),
+                                     **({"failure": event["failure"]} if event.get("failure") else {})})
                 if code in FATAL_CHAT_CODES:
                     self._terminal(code, reason=reason)
                     return
@@ -1106,7 +1480,7 @@ class ChatJob:
                     "tokens_out": event.get("tokens_out"),
                     "elapsed_ms": event.get("elapsed_ms"),
                     **{key: event[key] for key in ("pre_question_message_ids", "stopped_reason", "step_extensions",
-                                                             "model", "backend", "requested_model", "provider_reported_model", "model_usage")
+                                                             "model", "backend", "requested_model", "provider_reported_model", "model_usage", "failure")
                        if event.get(key) or (key == "step_extensions" and key in event)},
                 })
                 return
@@ -1445,17 +1819,60 @@ class RunLedger:
 
 
 WORKFLOW_FIELDS = {
-    'catalog':(), 'list':('cursor','limit'), 'get':('id','revision'),
+    'catalog':('view',), 'list':('cursor','limit'), 'get':('id','revision'),
     'save':('id','definition','expected_revision','request_key'),
     'copy':('id','revision','name','request_key'), 'delete':('id','expected_revision','request_key'),
     'propose':('definition_ref','definition','inputs','bindings','project_id','workspace','origin_conversation_id','expires_at','run_mode','request_key'),
     'proposal':('proposal_id',), 'proposals':('cursor','limit','include_expired'),
     'propose_again':('proposal_id',), 'grant_start':('proposal_id','proposal_revision','proposal_digest','allow_same_model_review','request_key'),
-    'runs':('cursor','limit','project_id','status'), 'run':('run_id','stage_cursor'),
+    'runs':('cursor','limit','project_id','status'), 'run':('run_id','stage_cursor','child_cursor','child_limit'),
     'events':('run_id','after_seq','limit','wait'), 'pause':('run_id','expected_revision','request_key'),
     'resume':('run_id','expected_revision','wait_id','request_key'), 'stop':('run_id','request_key'),
     'message':('run_id','stage_key','text','request_key'), 'gate':('run_id','wait_id','decision','expected_revision','request_key'),
     'artifact':('run_id','artifact_id','offset','max_bytes'),
+}
+
+
+PHONE_OPERATIONS = {
+    "phones.list": ("GET", "/phones", ()),
+    "phones.invite": ("POST", "/phones/invite", ("role",)),
+    "phones.allow": ("POST", "/phones/{id}/allow", ("id",)),
+    "phones.update": ("PATCH", "/phones/{id}", ("id", "name", "role")),
+    "phones.remove": ("DELETE", "/phones/{id}", ("id",)),
+}
+
+SHARED_OPERATIONS = {
+    "projects.board": ("PATCH", "/projects/{id}/board", "column before_id"),
+    "tasks.list": ("GET", "/tasks", "q project_id done limit offset known"),
+    "calendar.list": ("GET", "/calendar", "from to zone kind limit offset known"),
+    "calendar.run": ("POST", "/calendar/{id}/run", "date run_id"),
+    "today": ("GET", "/today", "date zone week_from known"),
+    "library.list": ("GET", "/library", "kind q limit offset known"),
+    "library.picture": ("GET", "/library/{id}/picture", ""),
+    "library.picture_set": ("PUT", "/library/{id}/picture", "mime sha256 bytes_b64"),
+    "decided.list": ("GET", "/decided", "date zone limit offset known"),
+    "decided.open": ("GET", "/decided", "id known"),
+    "work.undo": ("POST", "/work/undo", "change_id"),
+    "work.import": ("POST", "/work/import", "device zone calendar board library"),
+}
+for _collection, _fields in (
+    ("tasks", "project_id conversation_id title notes due done before_id"),
+    ("calendar", "project_id conversation_id title notes start zone who agent minutes repeat every until remind"),
+    ("library", "name kind status summary icon project_id has_command used_at"),
+):
+    SHARED_OPERATIONS[_collection+".create"] = ("POST", "/"+_collection, _fields)
+    SHARED_OPERATIONS[_collection+".change"] = ("PATCH", "/"+_collection+"/{id}", _fields+" revision")
+    SHARED_OPERATIONS[_collection+".delete"] = ("DELETE", "/"+_collection+"/{id}", "")
+
+LOOK_OPERATIONS = {
+    "look.get": ("GET", "/look", ()),
+    "look.update": ("PATCH", "/look", ("base_revision", "patch", "note")),
+    "look.undo": ("POST", "/look/undo", ("revision",)),
+    "look.history": ("GET", "/look/history", ()),
+    "look.restore": ("POST", "/look/restore", ("revision",)),
+    "look.reset": ("POST", "/look/reset", ()),
+    "look.save": ("POST", "/look/save", ("name",)),
+    "look.catalog": ("GET", "/look/catalog", ()),
 }
 
 
@@ -1483,21 +1900,43 @@ class Broker:
         self._workflow_watch_lock = threading.Lock()
         self._jobs = {}
         self._jobs_lock = threading.Lock()
+        self._wake_listener = None
+        self.offers = []
         self.ledger = RunLedger(self.sub)
         self._handlers = {
             "hello": self.op_hello,
             "ping": self.op_ping,
             "catalog": self.op_catalog,
+            "commands.list": self.op_commands_list,
+            "commands.run": self.op_commands_run,
+            **{op: (lambda args, op=op: self.op_phones(op, args)) for op in PHONE_OPERATIONS},
+            **{op: (lambda args, op=op: self.op_look(op, args)) for op in LOOK_OPERATIONS},
+            "agents.models.get": lambda args: self.op_agent_models('get', args),
+            "agents.models.set": lambda args: self.op_agent_models('set', args),
+            "agents.models.clear": lambda args: self.op_agent_models('clear', args),
+            "chat.follow": self.op_chat_follow,
+            "conversations.seen": self.op_conversations_seen,
+            "queue.list": self.op_queue_list,
+            "queue.change": self.op_queue_change,
+            "queue.remove": self.op_queue_remove,
+            **{op: (lambda args, op=op: self.op_shared(op, args)) for op in SHARED_OPERATIONS},
+            "projects.get": self.op_projects_get,
             "conversations.list": self.op_conversations_list,
             "conversations.create": self.op_conversations_create,
             "conversations.get": self.op_conversations_get,
             "conversations.rename": self.op_conversations_rename,
+            "conversations.preferences.get": self.op_conversations_preferences_get,
+            "conversations.preferences.update": self.op_conversations_preferences_update,
+            "conversations.waking.get": self.op_conversations_waking_get,
+            "conversations.waking.update": self.op_conversations_waking_update,
+            "conversations.waking.timer.cancel": self.op_conversations_timer_cancel,
             "conversations.assign_project": self.op_conversations_assign_project,
             "messages.page": self.op_messages_page,
             "chat.send": self.op_chat_send,
             "chat.stop": self.op_chat_stop,
             "chat.answer": self.op_chat_answer,
             "chat.pins": self.op_chat_pins,
+            "parked.list": self.op_parked_list,
             "approvals.list": self.op_approvals_list,
             "approvals.get": self.op_approvals_get,
             "approvals.decide": self.op_approvals_decide,
@@ -1505,6 +1944,7 @@ class Broker:
             "projects.create": self.op_projects_create,
             "projects.update": self.op_projects_update,
             "projects.delete": self.op_projects_delete,
+            "projects.restore": self.op_projects_restore,
             "memory.list": self.op_memory_list,
             "files.roots": self.op_files_roots,
             "files.list": self.op_files_list,
@@ -1582,7 +2022,7 @@ class Broker:
     def _active_job(self, conversation_id):
         with self._jobs_lock:
             for job in reversed(self._jobs.get(conversation_id) or []):
-                if not job.finished.is_set():
+                if not job.queued and not job.finished.is_set():
                     return job
         return None
 
@@ -1591,6 +2031,8 @@ class Broker:
             self._jobs.setdefault(job.conversation_id, []).append(job)
 
     def shutdown(self):
+        if self._wake_listener is not None:
+            self._wake_listener.close()
         with self._workflow_watch_lock:
             for stop in self._workflow_watches.values(): stop.set()
             self._workflow_watches.clear()
@@ -1625,6 +2067,7 @@ class Broker:
         result = handler(args)
         if isinstance(result, HandlerResult):
             return result
+        _desktop_descriptions(op.strip(), result)
         return HandlerResult(result)
 
     def _start(self, job):
@@ -1638,7 +2081,12 @@ class Broker:
             runner()
             return None
         self._spawn(runner)
-        return job.gate.set
+        def release():
+            job.gate.set()
+            # The next send may start after the message goes on the wire.
+            # A full streaming reply never holds the conversation queue.
+            job.sent.wait()
+        return release
 
     # -- REST helpers -------------------------------------------------------
     def _rest(self, method, path, params=None, body=None, timeout=None, headers=None):
@@ -1690,13 +2138,49 @@ class Broker:
             gaps.append(dict(APPROVAL_GUARD_GAP))
         gaps.append(dict(LOCAL_TOKEN_GAP))
         operations = {}
+        wakes = None
         try:
             capabilities = self._rest("GET", "/capabilities", params={"operations": "1", "contract_version": "2"})
             advertised = capabilities.get("operations", {}) if isinstance(capabilities, dict) else {}
             operations = {k: v for k, v in advertised.items() if (k in self._handlers) and isinstance(v, dict)}
+            flags = capabilities.get("capabilities") if isinstance(capabilities, dict) else None
+            wakes = isinstance(flags, dict) and flags.get("conversation_wakes") is True
+            self.offers = sorted({name for name in _as_list(flags.get("offers"))
+                                  if isinstance(name, str) and name in self._handlers}) if (
+                isinstance(flags, dict) and self.identity.get("token_type") == "portal") else []
+            for name in self.offers:
+                operations.setdefault(name, {"version": 1, "contract_versions": [1], "implemented": True, "available": True})
         except BrokerError as exc:
             if isinstance(exc, GatewayRateLimited):
                 raise
+            if exc.code == "transport_unavailable" or exc.code.startswith("gateway_http_5"):
+                raise BrokerError("transport_unavailable", "Bob is still starting.") from None
+        # These gateway routes are part of the chat API, outside its operations registry.
+        for op in ("conversations.preferences.get", "conversations.preferences.update"):
+            operations.setdefault(op, {"version": 1, "contract_versions": [1], "implemented": True, "available": True})
+        for op in PHONE_OPERATIONS if self.identity.get("token_type") else ():
+            operations[op] = {"version": 1, "contract_versions": [1], "implemented": True,
+                              "available": self.identity.get("token_type") == "portal"}
+        for op in LOOK_OPERATIONS:
+            operations[op] = {"version": 1, "contract_versions": [1], "implemented": True,
+                              "available": self.identity.get("token_type") in {"portal", "human"}}
+        for op in ("commands.list", "commands.run"):
+            operations[op] = {"version": 1, "contract_versions": [1], "implemented": True,
+                              "available": self.identity.get("token_type") == "portal"}
+        operations["chat.queued"] = {"version": 1, "contract_versions": [1], "implemented": True, "available": True}
+        wake_ops = ("conversations.waking.get", "conversations.waking.update", "conversations.waking.timer.cancel")
+        for op in wake_ops:
+            operations.pop(op, None)
+        if self.identity.get("token_type") != "portal" or wakes is False:
+            if self._wake_listener is not None:
+                self._wake_listener.close()
+                self._wake_listener = None
+        if wakes and self.identity.get("token_type") == "portal" and self._wake_listener is None:
+            self._wake_listener = WakeListener(self)
+            _thread_spawn(self._wake_listener.run)
+        if self._wake_listener is not None:
+            for op in wake_ops:
+                operations[op] = {"version": 1, "contract_versions": [1], "implemented": True, "available": True}
         # Capabilities describe the installation, not the caller's subject. A
         # bounded summary-only challenge verifies portal owner eligibility; it
         # grants no authority and requests no factors. Begin creates a durable
@@ -1714,6 +2198,7 @@ class Broker:
                     self._owner_eligible = False
             identity["owner_controls_eligible"] = self._owner_eligible is True
         return {"identity": identity, "server": dict(self.server), "gaps": gaps, "operations": operations,
+                "offers": self.offers,
                 "owner_session": self.op_owner_status({})["owner_session"]}
 
     def op_ping(self, args):
@@ -1851,21 +2336,89 @@ class Broker:
                       "scope": scope_note(SCOPE_ROW_OWNER_FILTER, True, excluded, unattributed)}
 
     # -- conversations ------------------------------------------------------
+    def op_chat_follow(self, args):
+        _only(args, ("chats",))
+        chats = args.get("chats")
+        if not self.offers or not self._wake_listener:
+            raise BrokerError("operation_unavailable", "Live replies are unavailable.")
+        if not isinstance(chats, list) or len(chats) > 10 or not all(
+                isinstance(cid, str) and _ID_RE.fullmatch(cid) for cid in chats):
+            raise BrokerError("invalid_args", "Choose up to ten chats.")
+        self._wake_listener.follow(chats)
+        return {"chats": chats}
+
+    def op_conversations_seen(self, args):
+        _only(args, ("id", "message_id"))
+        if "message_id" not in args:
+            raise BrokerError("invalid_args", "Choose a reply.")
+        return self._rest("PUT", "/conversations/%s/seen" % _id_arg(args, "id"),
+                          body={"message_id": _id_arg(args, "message_id", required=False)})
+
+    def op_queue_list(self, args):
+        _only(args, ("id", "limit", "offset", "known"))
+        return self._rest("GET", "/conversations/%s/queued" % _id_arg(args, "id"),
+                          params={k: v for k, v in args.items() if k != "id"})
+
+    def op_queue_change(self, args):
+        _only(args, ("id", "request_id", "content", "now"))
+        path = "/conversations/%s/queued/%s" % (_id_arg(args, "id"), _id_arg(args, "request_id"))
+        if args.get("now") is True and "content" not in args:
+            return self._rest("PATCH", path, body={"now": True})
+        if "now" in args:
+            raise BrokerError("invalid_args", "Choose Send now or change the message.")
+        return self._rest("PATCH", path, body={"content": _text_arg(args, "content", max_bytes=MAX_CHAT_CONTENT_BYTES)})
+
+    def op_queue_remove(self, args):
+        _only(args, ("id", "request_id"))
+        return self._rest("DELETE", "/conversations/%s/queued/%s" % (_id_arg(args, "id"), _id_arg(args, "request_id")))
+
+    def op_shared(self, operation, args):
+        if self.identity.get("token_type") != "portal":
+            raise BrokerError("owner_required", "Open this from your signed-in app.")
+        method, path, fields = SHARED_OPERATIONS[operation]
+        needs_id = "{id}" in path or operation.endswith(".create")
+        _only(args, fields.split() + (["id"] if needs_id else []))
+        values = dict(args)
+        identifier = args.get("id")
+        if needs_id and (not isinstance(identifier, str) or not 1 <= len(identifier) <= 80):
+            raise BrokerError("invalid_args", "Choose an item.")
+        if "{id}" in path:
+            if identifier in (".", ".."):
+                raise BrokerError("invalid_args", "Choose an item.")
+            path = path.format(id=urllib.parse.quote(values.pop("id"), safe=""))
+        if method == "GET":
+            return self._rest(method, path, params=values or None)
+        return self._rest(method, path, body=values or None)
+
+    def op_projects_get(self, args):
+        _only(args, ("id", "full", "known"))
+        params = {k: v for k, v in args.items() if k != "id"}
+        if params.get("full") is True:
+            params["full"] = 1
+        return self._owned(self._rest("GET", "/projects/" + _id_arg(args, "id"), params=params or None), "project")
+
     def op_conversations_list(self, args):
-        _only(args, ("limit", "offset"))
-        limit = _limit_arg(args, "limit", default=20, maximum=LIMIT_CONVERSATIONS)
+        _only(args, ("limit", "offset", "known", "q", "face_id", "project_id", "running", "needs_you", "unread"))
+        limit = _limit_arg(args, "limit", default=50, maximum=100)
         offset = _int_arg(args, "offset", default=0, minimum=0, maximum=10 ** 6)
-        payload = self._rest("GET", "/conversations", {"limit": limit, "offset": offset})
+        payload = self._rest("GET", "/conversations", dict(args, limit=limit, offset=offset))
+        if payload.get("unchanged"):
+            return payload
         rows = _as_list(payload.get("items") if isinstance(payload, dict) else None)
         items, scope = self._scope_list(rows)
         reply = {"items": items, "limit": limit, "offset": offset}
         reply.update(scope)
+        for field in ("agents", "stamp", "total"):
+            if field in payload:
+                reply[field] = payload[field]
         return reply
 
     def op_conversations_create(self, args):
-        _only(args, ("title", "face_id", "model_preference", "project_id"))
+        _only(args, ("id", "title", "face_id", "model_preference", "project_id"))
         title = _str_arg(args, "title", required=False, max_bytes=300) or "New Conversation"
         body = {"title": title}
+        if args.get("id"):
+            body["id"] = _id_arg(args, "id")
         face = _id_arg(args, "face_id", required=False)
         model = _str_arg(args, "model_preference", required=False, max_bytes=200)
         project = _id_arg(args, "project_id", required=False)
@@ -1887,8 +2440,12 @@ class Broker:
         return {"conversation": self._owned(row, "conversation")}
 
     def op_conversations_get(self, args):
-        _only(args, ("id",))
+        _only(args, ("id", "full", "known"))
         conversation_id = _id_arg(args, "id")
+        if args.get("full"):
+            row = self._rest("GET", "/conversations/" + conversation_id,
+                             params={"full": 1, "known": args.get("known")})
+            return row if row.get("unchanged") else self._owned(row, "conversation")
         return {"conversation": self._conversation_row(conversation_id)}
 
     def op_conversations_rename(self, args):
@@ -1898,6 +2455,76 @@ class Broker:
         row = self._rest("POST", "/conversations/%s/rename" % urllib.parse.quote(conversation_id, safe=""),
                          body={"title": title})
         return {"conversation": self._owned(row, "conversation")}
+
+    def _require_command_credential(self):
+        if self.identity.get("token_type") != "portal":
+            raise BrokerError("operation_unavailable", "App commands require a portal sign-in.")
+
+    def op_commands_list(self, args):
+        _only(args, ("surface",))
+        self._require_command_credential()
+        return self._rest("GET", "/commands", params={"surface": "app"})
+
+    def op_commands_run(self, args):
+        _only(args, ("text", "conversation_id", "surface"))
+        self._require_command_credential()
+        text = args.get("text")
+        if not isinstance(text, str) or not 1 <= len(text) <= 4000 or not text.startswith("/"):
+            raise BrokerError("invalid_args", "text must start with / and contain 1 to 4000 characters.")
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError:
+            raise BrokerError("invalid_args", "text must be valid Unicode.") from None
+        conversation_id = _id_arg(args, "conversation_id", required=False)
+        return self._rest("POST", "/commands/run", body={
+            "text": text, "conversation_id": conversation_id, "surface": "app",
+        })
+
+    def _conversation_preferences(self, method, args, body=None):
+        conversation_id = _id_arg(args, "id")
+        face_id = _id_arg(args, "face_id", required=False)
+        allowed_faces = self.identity.get("faces") or []
+        if face_id and allowed_faces and face_id not in allowed_faces:
+            raise BrokerError("face_forbidden", "This agent is not available to this portal token.")
+        path = "/conversations/%s/preferences" % urllib.parse.quote(conversation_id, safe="")
+        return self._rest(method, path, params={"face_id": face_id} if face_id else None, body=body)
+
+    def op_conversations_preferences_get(self, args):
+        _only(args, ("id", "face_id"))
+        return self._conversation_preferences("GET", args)
+
+    def op_conversations_preferences_update(self, args):
+        _only(args, ("id", "face_id", "patch"))
+        patch = args.get("patch")
+        if not isinstance(patch, dict) or set(patch) not in ({"effort"}, {"model"}):
+            raise BrokerError("invalid_args", "Choose one model or effort setting.")
+        return self._conversation_preferences("PATCH", args, body=patch)
+
+    def _waking_path(self, args):
+        if self._wake_listener is None:
+            raise BrokerError("operation_unavailable", "Conversation waking is unavailable for this sign-in.")
+        return "/conversations/%s/waking" % _id_arg(args, "id")
+
+    def op_conversations_waking_get(self, args):
+        _only(args, ("id",))
+        return self._rest("GET", self._waking_path(args))
+
+    def op_conversations_waking_update(self, args):
+        _only(args, ("id", "waking", "expected_revision"))
+        path = self._waking_path(args)
+        waking = args.get("waking")
+        if waking not in ("on", "off"):
+            raise BrokerError("invalid_args", "waking must be on or off")
+        body = {"waking": waking}
+        if "expected_revision" in args:
+            body["expected_revision"] = _int_arg(args, "expected_revision", maximum=2**53 - 1)
+            if body["expected_revision"] is None:
+                raise BrokerError("invalid_args", "expected_revision must be a nonnegative integer")
+        return self._rest("POST", path, body=body)
+
+    def op_conversations_timer_cancel(self, args):
+        _only(args, ("id", "timer_id"))
+        return self._rest("DELETE", self._waking_path(args) + "/timers/" + _id_arg(args, "timer_id"))
 
     def op_conversations_assign_project(self, args):
         _only(args, ("id", "project_id"))
@@ -1935,8 +2562,8 @@ class Broker:
                              params)
         rows = _as_list(payload.get("items") if isinstance(payload, dict) else None)
         items, used, omitted = [], 0, 0
-        content_clamped, metadata_trimmed = 0, 0
-        for row in rows:
+        metadata_trimmed = 0
+        for index, row in enumerate(rows):
             if not isinstance(row, dict):
                 omitted += 1
                 continue
@@ -1946,32 +2573,16 @@ class Broker:
             content = item.get("content")
             content_bytes = len(content.encode("utf-8")) if isinstance(content, str) else 0
             metadata, metadata_bytes = metadata_within(item.get("metadata"))
+            size = content_bytes + metadata_bytes
+            # The next cursor is the oldest returned row. Never step past
+            # a gap, and always allow the first message through intact.
+            if items and used + size > MAX_PAGE_TEXT_BYTES:
+                omitted += len(rows) - index
+                break
             if metadata is not item.get("metadata"):
                 item["metadata"] = metadata
                 metadata_trimmed += 1
-            size = content_bytes + metadata_bytes
-            remaining = MAX_PAGE_TEXT_BYTES - used
-            if size > remaining:
-                if items:
-                    # Later rows are dropped whole; the page stays readable and says so.
-                    omitted += 1
-                    continue
-                # The first row is clamped rather than dropped, otherwise one oversized
-                # message would make the whole history unreadable. Truncation is marked.
-                if content_bytes > remaining:
-                    item["content"], truncated = clamp_text(content, remaining)
-                    if truncated:
-                        item["content_bytes"] = content_bytes
-                        item["content_truncated"] = True
-                        content_clamped += 1
-                if metadata_bytes > remaining:
-                    item["metadata"] = {"truncated": True, "bytes": metadata_bytes,
-                                        "reason": "page budget exhausted"}
-                    metadata_trimmed += 1
-                    metadata_bytes = 0
-                used = MAX_PAGE_TEXT_BYTES
-            else:
-                used += size
+            used += size
             items.append(item)
         has_more = bool(payload.get("has_more")) if isinstance(payload, dict) else False
         result = {"items": items, "has_more": has_more or bool(omitted),
@@ -1980,8 +2591,6 @@ class Broker:
                             "row_owner_attributable": False}}
         if omitted:
             result["omitted_by_size"] = omitted
-        if content_clamped:
-            result["content_truncated"] = content_clamped
         if metadata_trimmed:
             result["metadata_truncated"] = metadata_trimmed
         return result
@@ -1997,7 +2606,7 @@ class Broker:
 
     def op_chat_send(self, args):
         _only(args, ("conversation_id", "content", "face_id", "model", "backend",
-                     "profile", "locale", "research"))
+                     "profile", "locale", "research", "request_id", "when_busy"))
         conversation_id = _id_arg(args, "conversation_id")
         content = _text_arg(args, "content", max_bytes=MAX_CHAT_CONTENT_BYTES)
         face = _id_arg(args, "face_id", required=False)
@@ -2029,24 +2638,50 @@ class Broker:
                 raise BrokerError('invalid_pin', f'The model "{model}" is not offered by {row["provider_label"]}.')
             if not row['available']:
                 raise BrokerError('invalid_pin', f'{row["provider_label"]} is unavailable: {row["reason"] or "provider unavailable"}')
-        request_id = "req-" + uuid.uuid4().hex
+        request_id = _id_arg(args, "request_id", required=False) or "req-" + uuid.uuid4().hex
+        if args.get("when_busy") not in (None, "queue", "replace"):
+            raise BrokerError("invalid_args", "Choose whether to wait or send now.")
         pins = {"face_id": face, "backend": backend, "model": model,
                 "profile": profile, "locale": locale}
         job = ChatJob(self, request_id, conversation_id, content, pins, research)
+        if (args.get("request_id") or args.get("when_busy")) and getattr(self, "offers", None):
+            job.live = True
+            job.when_busy = args.get("when_busy")
         release = self._start(job)
         return HandlerResult({"request_id": request_id, "accepted": True}, release)
 
     def op_chat_stop(self, args):
-        _only(args, ("conversation_id",))
+        _only(args, ("conversation_id", "request_id"))
         conversation_id = _id_arg(args, "conversation_id")
-        job = self._active_job(conversation_id)
-        stopped = job.request_stop() if job is not None else False
+        rid = _id_arg(args, "request_id", required=False)
+        if not rid and self._wake_listener is not None and self._wake_listener.stop_turn(conversation_id):
+            # The gateway's stop_generation handler ends Builder sessions too.
+            return {"stopped": True, "code": "stop_requested"}
+        job = None if rid else self._active_job(conversation_id)
+        if job is None:
+            # A previous broker may have sent this turn. The gateway ends
+            # Builder sessions too, even when no generation is left to stop.
+            ws = self.transport.ws_connect("/ws/chat", idle=self.fanout_seconds)
+            try:
+                ws.read_deadline = time.monotonic() + self.fanout_seconds
+                ws.send_json({"type": "stop_generation", "conversation_id": conversation_id,
+                              **({"request_id": rid} if rid else {})})
+                while True:
+                    kind, payload, _ = ws.recv()
+                    if kind == "close":
+                        raise BrokerError("transport_unavailable", "Connection closed before Stop was confirmed.")
+                    event = ChatJob._decode(payload) if kind == "text" else None
+                    if not event or event.get("turn_origin") or event.get("request_id"):
+                        continue
+                    if event.get("type") in ("generation_stopped", "error"):
+                        return {"stopped": event["type"] == "generation_stopped", "code": event.get("code")}
+            finally:
+                ws.close()
+        stopped = job.request_stop()
         # Stop also ends task authority after a turn finished or a broker was
         # replaced. The server checks ownership; no mutation is replayed here.
         # Signal the stream first, even if scope revocation loses its reply.
         self._rest("POST","/api/builder/task.end",body={"contract_version":2,"conversation_id":conversation_id})
-        if job is None:
-            return {"stopped": False, "code": "no_active_stream_in_broker"}
         if not stopped:
             return {"stopped": False, "code": "stream_gone"}
         return {"stopped": True, "code": "stop_requested"}
@@ -2055,7 +2690,7 @@ class Broker:
         """Answer a paused mid-turn question (S2)."""
         _only(args, ("question_id", "answer"))
         question_id = _id_arg(args, "question_id")
-        answer = _text_arg(args, "answer", max_bytes=MAX_CHAT_CONTENT_BYTES)
+        answer = _text_arg(args, "answer", max_bytes=MAX_ANSWER_BYTES)
         response = self._rest(
             "POST",
             "/chat/questions/%s/answer" % urllib.parse.quote(question_id, safe=""),
@@ -2064,6 +2699,17 @@ class Broker:
         resolved = bool(isinstance(response, dict) and response.get("resolved"))
         return {"resolved": resolved, "question_id": question_id,
                 **({'delivered_to_turn':response['delivered_to_turn']} if isinstance(response,dict) and type(response.get('delivered_to_turn')) is bool else {})}
+
+    def op_parked_list(self, args):
+        """O1: what is parked and waiting for this owner (questions, approvals, PC requests)."""
+        _only(args, ())
+        payload = self._rest("GET", "/parked")
+        if not isinstance(payload, dict):
+            raise BrokerError("invalid_response", "parked waits were not returned")
+        items = [item for item in _as_list(payload.get("items")) if isinstance(item, dict)]
+        undelivered = [item for item in _as_list(payload.get("undelivered")) if isinstance(item, dict)]
+        return {"items": items[:300], "undelivered": undelivered[:100],
+                "park_seconds": payload.get("park_seconds"), "live_wait": payload.get("live_wait")}
 
     def op_chat_pins(self, args):
         _only(args, ("conversation_id",))
@@ -2110,7 +2756,7 @@ class Broker:
         decision = _str_arg(args, "decision", required=True, max_bytes=16)
         if decision not in ("approve", "reject"):
             raise BrokerError("invalid_args", "decision must be approve or reject")
-        edit = _text_arg(args, "edit_content", required=False, max_bytes=MAX_CHAT_CONTENT_BYTES)
+        edit = _text_arg(args, "edit_content", required=False, max_bytes=MAX_ANSWER_BYTES)
 
         # Read-only pre-checks give the UI a precise reason; nothing is written here.
         row = self._approval_row(approval_id)
@@ -2151,7 +2797,16 @@ class Broker:
 
     # -- projects -----------------------------------------------------------
     def op_projects_list(self, args):
-        _only(args, ("limit", "offset"))
+        _only(args, ("limit", "offset", "q", "known", "archived"))
+        archived = _bool_arg(args, "archived")
+        if "archived" in args:
+            args = {**args, "archived": str(archived).lower()}
+        if archived or "projects.board" in self.offers or "known" in args or "q" in args:
+            payload = self._rest("GET", "/projects", params=args)
+            if payload.get("unchanged"):
+                return payload
+            rows, scope = self._scope_list(_as_list(payload.get("items")))
+            return {**payload, **scope, "items": rows}
         limit = _limit_arg(args, "limit", default=20, maximum=LIMIT_CONVERSATIONS)
         offset = _int_arg(args, "offset", default=0, minimum=0, maximum=10 ** 6)
         payload = self._rest("GET", "/projects", {"limit": limit, "offset": offset})
@@ -2164,6 +2819,8 @@ class Broker:
         warnings, items, budget_warned = [], [], False
         for row in kept:
             project = {key: row.get(key) for key in PROJECT_FIELDS}
+            if row.get("is_archived") or row.get("status") == "archived":
+                project["is_archived"] = True
             if project.get("instructions") is None and len(items) < MAX_PROJECT_DETAIL_FETCH:
                 if time.monotonic() >= deadline:
                     if not budget_warned:
@@ -2198,9 +2855,9 @@ class Broker:
         return row.get("instructions")
 
     def op_projects_create(self, args):
-        _only(args, ("name", "description", "instructions"))
+        _only(args, ("id", "name", "description", "instructions", "default_face_id", "default_backend", "board_column"))
         name = _str_arg(args, "name", required=True, max_bytes=200)
-        body = {"name": name}
+        body = {"name": name, **{k: args[k] for k in ("id","default_face_id","default_backend","board_column") if k in args}}
         description = _str_arg(args, "description", required=False, max_bytes=4000, empty_ok=True)
         instructions = _str_arg(args, "instructions", required=False, max_bytes=16000, empty_ok=True)
         if description is not None:
@@ -2211,9 +2868,9 @@ class Broker:
         return {"project": self._owned(row, "project")}
 
     def op_projects_update(self, args):
-        _only(args, ("id", "name", "description", "instructions"))
+        _only(args, ("id", "name", "description", "instructions", "default_face_id", "default_backend"))
         project_id = _id_arg(args, "id")
-        body = {}
+        body = {k:args[k] for k in ("default_face_id","default_backend") if k in args}
         name = _str_arg(args, "name", required=False, max_bytes=200)
         description = _str_arg(args, "description", required=False, max_bytes=4000, empty_ok=True)
         instructions = _str_arg(args, "instructions", required=False, max_bytes=16000, empty_ok=True)
@@ -2226,6 +2883,14 @@ class Broker:
         if not body:
             raise BrokerError("invalid_args", "no updatable field supplied")
         row = self._rest("POST", "/projects/" + urllib.parse.quote(project_id, safe=""), body=body)
+        return {"project": self._owned(row, "project")}
+
+    def op_projects_restore(self, args):
+        if self.identity.get("token_type") not in ("portal", "human"):
+            raise BrokerError("owner_required", "Open this from your signed-in app.")
+        _only(args, ("id",))
+        project_id = _id_arg(args, "id")
+        row = self._rest("POST", "/projects/" + urllib.parse.quote(project_id, safe="") + "/restore", body={})
         return {"project": self._owned(row, "project")}
 
     def op_projects_delete(self, args):
@@ -2614,14 +3279,15 @@ class Broker:
         self._owner_session = {"active": False}
 
     def _owner_rest(self, method, path, **kwargs):
-        if (not self._owner_transport or not self._owner_session.get("active")
+        transport = self._owner_transport
+        if (not transport or not self._owner_session.get("active")
                 or self._owner_session.get("expires_at", 0) <= time.time()):
             self._forget_owner()
             raise BrokerError("owner_confirmation_required")
         try:
-            return self._owner_transport.rest(method, path, **kwargs)
+            return transport.rest(method, path, **kwargs)
         except BrokerError as exc:
-            if exc.code in {"gateway_http_401", "gateway_http_403", "owner_session_invalid"}:
+            if self._owner_transport is transport and exc.code in {"gateway_http_401", "gateway_http_403", "owner_session_invalid"}:
                 self._forget_owner()
             raise
 
@@ -2640,7 +3306,7 @@ class Broker:
                       "grants.list", "grants.get", "grants.revoke", "owner.status", "owner.lock", "owner.logout", "flags.resolve", "jobs.decide", "work.workspace.create", "work.publish", "builder.mode.set", "builder.approve", "builder.network.set", "workflows.grant_start", "workflows.resume", "workflows.gate"}
         if (not isinstance(value, dict) or value.get("owner") != self.sub or value.get("actor") != self.sub
                 or value.get("active") is not True or type(value.get("expires_at")) not in {int, float}
-                or not time.time() < value["expires_at"] <= time.time() + 301
+                or not time.time() < value["expires_at"] <= time.time() + OWNER_SESSION_MAX_SECONDS + 1
                 or type(value.get("credential_epoch")) is not int or value["credential_epoch"] < 1
                 or not isinstance(value.get("allowed_operations"), list)
                 or any(not isinstance(op, str) or op not in operations for op in value["allowed_operations"])
@@ -2740,7 +3406,7 @@ class Broker:
         return self._rest("POST", "/api/workspace/browse", body={**args, "contract_version": 2}, timeout=self.fanout_seconds)
 
     def op_pc(self,operation,args):
-        fields=() if operation=="pending" else ("conversation_id",) if operation=="end" else ("payload","signature")
+        fields=("mode_sync",) if operation=="pending" else ("conversation_id",) if operation=="end" else ("payload","signature")
         _only(args,("contract_version",*fields))
         if args.get("contract_version")!=2 or type(args.get("contract_version")) is not int:
             raise BrokerError("client_upgrade_required")
@@ -2754,7 +3420,7 @@ class Broker:
                   "mode.set": ("conversation_id", "mode", "expected_revision", "request_key", "yolo_acknowledged"),
                   "approval.get": ("approval_id",),
                   "approve": ("approval_id", "decision", "request_key"),
-                  "preview": ("conversation_id", "path"),
+                  "preview": ("library_id",) if "library_id" in args else ("conversation_id", "path"),
                   "network.set": ("project_id", "add", "remove", "expected_revision", "request_key"),
                   "network_log": ("conversation_id", "job_id")}[operation]
         _only(args, ("contract_version", *fields))
@@ -2794,7 +3460,9 @@ class Broker:
                 raise BrokerError("invalid_args", "nonempty disjoint domain changes required")
         if operation == "approve" and (not isinstance(args.get("decision"), str) or args["decision"] not in {"allow_once", "allow_session", "allow_project", "deny"}):
             raise BrokerError("invalid_args", "invalid builder decision")
-        if operation == "preview":
+        if operation == "preview" and "library_id" in args:
+            _str_arg(args, "library_id", required=True, max_bytes=320)
+        elif operation == "preview":
             _str_arg(args, "path", required=True, max_bytes=4096)
             path = args["path"]
             if (any(c in path for c in ("\\", ":")) or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in path)
@@ -2852,7 +3520,16 @@ class Broker:
             if type(a['wait']) not in (int, float) or not 0 <= a['wait'] <= 25:
                 raise BrokerError('invalid_args')
         timeout = max(self.fanout_seconds, 35) if operation == 'events' else self.fanout_seconds
-        return rest('GET' if read else 'POST',path,**({'params':payload} if read else {'body':payload}),timeout=timeout)
+        result = rest('GET' if read else 'POST',path,**({'params':payload} if read else {'body':payload}),timeout=timeout)
+        if operation == 'catalog' and _limits is not None and 'limits_registry' in result:
+            observations = _limits.process_observations('portal')
+            for name, current, default in (('portal.chat_active', self.stream_seconds, STREAM_SECONDS),
+                                           ('portal.read_fanout', self.fanout_seconds, FANOUT_SECONDS),
+                                           ('portal.catalog', self.catalog_seconds, CATALOG_SECONDS)):
+                observations[name] = (current, {'kind':'default' if current == default else 'explicit_setting',
+                                               'reference':'broker runtime arguments'})
+            _limits.observe(result['limits_registry'], observations)
+        return result
 
     def op_workflow_watch(self,args):
         _only(args,('contract_version','run_id','after_seq','watch'))
@@ -2886,9 +3563,20 @@ class Broker:
                     seq=int(event['seq'])
                     if seq<=after: continue
                     self.emit('workflow_event',event)
-                    if event['kind']=='chat':
-                        data=dict(event['payload']['data'])
-                        name=event['payload']['name']
+                    kind=event['kind']
+                    payload=event['payload']
+                    stage_complete=(kind=='stage_state' and payload.get('stage',{}).get('state')=='succeeded'
+                                    and event.get('conversation_id') and event.get('request_id'))
+                    if kind in {'chat','token'} or stage_complete:
+                        if kind=='chat':
+                            data=dict(payload['data'])
+                            name=payload['name']
+                        elif kind=='token':
+                            data=dict(payload)
+                            name='chunk'
+                        else:
+                            data={}
+                            name='complete'
                         if name=='message_complete': name='complete'
                         if not event.get('conversation_id') or not event.get('request_id'):
                             raise BrokerError('invalid_workflow_chat_identity')
@@ -3252,6 +3940,35 @@ class Broker:
             return safe
         except Exception:
             raise BrokerError('settings_receipt_unavailable', 'Safe receipt unavailable; credentials were not retried') from None
+
+    def op_phones(self, operation, args):
+        method, path, fields = PHONE_OPERATIONS[operation]
+        if self.identity.get("token_type") != "portal":
+            raise BrokerError("owner_required", "Only the signed-in owner can manage phones.")
+        if (set(args) != set(fields)
+                or ("id" in args and (type(args["id"]) is not int or not 0 < args["id"] < 2**53))
+                or ("role" in args and args["role"] not in ("approve", "chat"))
+                or ("name" in args and not isinstance(args["name"], str))):
+            raise BrokerError("invalid_args", "Check the phone details.")
+        body = {k: v for k, v in args.items() if k != "id"}
+        return self._rest(method, path.format(id=args.get("id")), body=body or None, timeout=self.fanout_seconds)
+
+    def op_look(self, operation, args):
+        method, path, fields = LOOK_OPERATIONS[operation]
+        if self.identity.get("token_type") not in {"portal", "human"}:
+            raise BrokerError("owner_required", "Only the signed-in owner can use these settings.")
+        if set(args) != set(fields):
+            raise BrokerError("invalid_args", "Check the look settings.")
+        return self._rest(method, path, body=None if method == "GET" else args, timeout=self.fanout_seconds)
+
+    def op_agent_models(self, operation, args):
+        fields = () if operation == 'get' else ('agent_id','expected_revision','request_key','backend','model') if operation == 'set' else ('agent_id','expected_revision','request_key')
+        _only(args, fields)
+        if self.identity.get('token_type') not in {'human','portal'}:
+            raise BrokerError('owner_required', 'Only the signed-in owner or the Assistant in the owner’s conversation can change agent models.')
+        return self._rest('GET' if operation == 'get' else 'POST',
+            '/agents/models' + ('' if operation == 'get' else '/' + operation),
+            **({} if operation == 'get' else {'body':args}), timeout=self.fanout_seconds)
 
     def op_policy_get(self, args):
         _only(args, ())
@@ -3680,7 +4397,7 @@ def read_request_line(stream, limit):
         if len(raw) - 1 > limit:
             raise _Oversize()
         return raw
-    if len(raw) >= limit + 2:
+    if len(raw) > limit:
         drained = 0
         while True:
             chunk = stream.readline(65536)
@@ -3710,7 +4427,84 @@ def _safe_reply(sink, frame, rid):
             pass
 
 
+def _request_key(frame):
+    # Serialize credentials, sends within one chat and decisions on one card.
+    # Other requests (especially Stop) have independent lifetimes.
+    if not isinstance(frame, dict) or not isinstance(frame.get("op"), str):
+        return object()
+    op = frame["op"].strip()
+    args = frame.get("args")
+    if op == "hello" or op.startswith(("owner.", "auth.", "settings.")):
+        return "session"
+    if op == "chat.follow":
+        return op  # The newest list of open chats has to arrive last.
+    ordered = {
+        "chat.send": ("send", "conversation_id"),
+        "builder.approve": ("card", "approval_id"),
+        "approvals.decide": ("card", "approval_id"),
+        "jobs.decide": ("job", "job_id"),
+    }
+    if op in ordered and isinstance(args, dict):
+        group, field = ordered[op]
+        if isinstance(args.get(field), str):
+            return group, args[field].strip()
+    return object()
+
+
 def serve(broker, sink, stream):
+    from collections import deque
+    lanes = {}
+    changed = threading.Condition()
+    closed = False
+
+    def handle(frame):
+        rid = frame.get("id") if isinstance(frame, dict) else None
+        safe_id = rid if (isinstance(rid, int) and not isinstance(rid, bool) and rid >= 0) else 0
+        try:
+            result = broker.handle(frame)
+        except BrokerError as exc:
+            _safe_reply(sink, _error_frame(safe_id, exc), safe_id)
+            return
+        except Exception as exc:  # noqa: BLE001 - never leak internals or die on one frame
+            _safe_reply(sink, _error_frame(safe_id, BrokerError("internal_error",
+                                                                type(exc).__name__)), safe_id)
+            return
+        _safe_reply(sink, {"id": safe_id, "ok": True, "value": result.value}, safe_id)
+        if result.release is not None:
+            result.release()
+
+    def work(key):
+        while True:
+            with changed:
+                if closed or not lanes[key]:
+                    del lanes[key]
+                    changed.notify_all()
+                    return
+                frame = lanes[key].popleft()
+            handle(frame)
+
+    def dispatch(frame):
+        key = _request_key(frame)
+        with changed:
+            if key in lanes:
+                lanes[key].append(frame)
+                return
+            lanes[key] = deque([frame])
+            threading.Thread(target=work, args=(key,), daemon=True).start()
+
+    try:
+        _read_requests(stream, sink, dispatch)
+    finally:
+        with changed:
+            # Drain quick replies for finite input. Never wait out a command
+            # on exit, or start queued changes once the link is closed.
+            changed.wait_for(lambda: not lanes, timeout=0.1)
+            closed = True
+        if isinstance(sink, JsonLineSink):
+            sink.detach()
+
+
+def _read_requests(stream, sink, dispatch):
     while True:
         try:
             raw = read_request_line(stream, MAX_REQUEST_BYTES)
@@ -3732,20 +4526,7 @@ def serve(broker, sink, stream):
         except ValueError:
             _safe_reply(sink, _error_frame(0, BrokerError("invalid_json", "request line is not JSON")), 0)
             continue
-        rid = frame.get("id") if isinstance(frame, dict) else None
-        safe_id = rid if (isinstance(rid, int) and not isinstance(rid, bool) and rid >= 0) else 0
-        try:
-            result = broker.handle(frame)
-        except BrokerError as exc:
-            _safe_reply(sink, _error_frame(safe_id, exc), safe_id)
-            continue
-        except Exception as exc:  # noqa: BLE001 - never leak internals or die on one frame
-            _safe_reply(sink, _error_frame(safe_id, BrokerError("internal_error",
-                                                                type(exc).__name__)), safe_id)
-            continue
-        _safe_reply(sink, {"id": safe_id, "ok": True, "value": result.value}, safe_id)
-        if result.release is not None:
-            result.release()
+        dispatch(frame)
 
 
 def _thread_spawn(target):
@@ -3781,7 +4562,7 @@ def _selftest():
     check(scope_note(SCOPE_GATEWAY_ACCOUNT, False, 0, 3)["row_owner_attributable"] is False, "scope note")
     check(clamp_text("é" * 10, 7) == ("ééé", True), "text clamp")
     marker, marker_bytes = metadata_within({"blob": "x" * 9000})
-    check(marker["truncated"] is True and marker_bytes == 0, "metadata trim")
+    check(marker["truncated"] is True and 0 < marker_bytes <= MAX_MESSAGE_METADATA_BYTES, "metadata trim")
     check(metadata_within({"a": 1})[1] == 7, "metadata size")
 
     check(_limit_arg({"limit": 999}, "limit", default=20, maximum=50) == 50, "limit clamp")

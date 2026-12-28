@@ -43,7 +43,8 @@ async def test_core_error_persists_text_and_metadata(monkeypatch, partial, legac
     if partial:
         assert text == 'partial answer'
     else:
-        assert metadata['turn_id'] in text
-    assert metadata['error'] == 'AttributeError'
-    assert metadata['error_type'] == ('state_error' if legacy else 'AttributeError')
+        assert text == 'Something went wrong inside Bob.'
+    assert metadata['error'] == metadata['error_type'] == 'internal_error'
+    assert metadata['failure']['partial'] == partial
+    assert metadata['failure'] == ws.send_json.call_args.args[0]['failure']
     assert metadata['turn_id']

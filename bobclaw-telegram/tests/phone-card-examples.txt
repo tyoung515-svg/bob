@@ -1,0 +1,82 @@
+Fix the phone (3f2a91c4)
+1. Agent work: Builder using GLM 5.3.
+2. Agent work: Reviewer using Kimi K3.
+Reviewer: Reviewer using Kimi K3. A different model must review the work.
+Budget: 10 model calls; active work: 10 minutes; checks: 2 minutes.
+Work will take place in phone workspace.
+Expires in 14 minutes.
+No deterministic checks will run.
+The full card is in the app.
+/start 3f2a91c4 to start; /reject 3f2a91c4 for Not now.
+
+---
+
+Approval a1b2c3d4: Send the drafted email.
+Why: Sending a message needs your approval.
+Your approval is needed before this work can proceed.
+/approve a1b2c3d4 or /reject a1b2c3d4.
+
+---
+
+Builder approval b1b2c3d4: Run the project checks.
+Run this command: python -m pytest tests -q
+Your approval is needed before this work can proceed.
+/approve b1b2c3d4 or /reject b1b2c3d4.
+Expires in 14 minutes.
+
+---
+
+Builder approval b2b3c4d5: Run the project checks.
+Approved.
+The approved work finished.
+All project checks passed.
+
+---
+
+Tool work c1b2c3d4: Review the proposed workspace changes.
+Change this file: phone.txt
+Proposed change:
+- Old wording
++ Clear wording
+Your review is needed to accept or reject these changes. This records a proposal decision.
+/approve c1b2c3d4 or /reject c1b2c3d4.
+
+---
+
+Your review d1b2c3d4: Review the draft before publishing.
+The workflow is waiting for your review before it continues.
+/approve d1b2c3d4 or /reject d1b2c3d4.
+
+---
+
+Question e1b2c3d4: Keep working?
+- Keep going
+- Stop
+/answer e1b2c3d4 your answer. Expires in 14 minutes.
+
+---
+
+Run needs attention f1b2c3d4: The worker stopped responding; inspect the work before retrying
+Mark inspected records that you checked the failure.
+Resume with guidance records your advice for recovery.
+Cancel records that you want the work ended. These choices record a decision; use the run controls to resume or stop it.
+/resolve f1b2c3d4 inspected|resume_with_guidance|cancel your guidance.
+
+---
+
+Fix the phone 3f2a91c4 is completed.
+The phone fixes passed their checks.
+
+---
+
+Fix the phone 4f2a91c4 is blocked.
+A planned item could not be finished.
+Review the failed check in the app, then resume with guidance.
+
+---
+
+The file was updated.
+
+---
+
+The work is ready for your review.

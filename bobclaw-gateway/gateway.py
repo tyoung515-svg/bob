@@ -5,6 +5,7 @@ Usage:
     python gateway.py [--port PORT] [--host HOST] [--no-tls] [--skip-validation]
 """
 import argparse
+import asyncio
 import logging
 import os
 import pathlib
@@ -13,6 +14,7 @@ import sys
 from typing import Any
 
 import aiohttp_cors
+import asyncpg
 from aiohttp import web
 
 from app_state import CONVERSATION_STATE_KEY, POSTGRES_POOL_KEY, SESSION_STATE_KEY
@@ -22,6 +24,7 @@ from rate_limit import make_rate_limit_middleware
 from security_headers import make_security_headers_middleware
 
 from config import config
+from conversation_turns import TURN_RUNTIME, TurnRuntime
 from db import close_postgres_pool, get_postgres_pool, init_db
 from redis_client import close_redis
 from routers.auth_routes import router as auth_router
@@ -33,6 +36,13 @@ from routers.capabilities import router as capabilities_router
 from routers.chat import router as chat_router
 from routers.approvals import router as approvals_router
 from routers.conversations import router as conversations_router
+try:
+    # The command list lives in the phone package beside this one. Slash commands are
+    # optional; a tree without that package must still get a working gateway.
+    from commands import SESSION_MENUS, router as commands_router
+except ImportError:
+    logging.getLogger(__name__).warning('Slash commands are unavailable in this install', exc_info=True)
+    SESSION_MENUS = commands_router = None
 from routers.faces import router as faces_router
 from routers.flights import router as flights_router
 from routers.ideas import router as ideas_router
@@ -60,19 +70,31 @@ logger = logging.getLogger(__name__)
 async def _on_startup(app: web.Application) -> None:
     """Initialise database connections on application startup."""
     await init_db()
-    if app.get(POSTGRES_POOL_KEY) is not None:
-        logger.info("Postgres pool already provided by caller; skipping init")
-        return
-    try:
-        app[POSTGRES_POOL_KEY] = await get_postgres_pool()
-        logger.info("Postgres connection pool initialised")
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Postgres pool init failed (non-fatal): %s", exc)
-        app[POSTGRES_POOL_KEY] = None
+    if app.get(POSTGRES_POOL_KEY) is None:
+        try:
+            app[POSTGRES_POOL_KEY] = await get_postgres_pool()
+            logger.info("Postgres connection pool initialised")
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Postgres pool init failed (non-fatal): %s", exc)
+            app[POSTGRES_POOL_KEY] = None
+    if isinstance(app.get(POSTGRES_POOL_KEY), asyncpg.Pool):
+        app[TURN_RUNTIME] = TurnRuntime(app[POSTGRES_POOL_KEY])
+        app[TURN_RUNTIME].start()
+
+
+async def _on_shutdown(app: web.Application) -> None:
+    runtime = app.get(TURN_RUNTIME)
+    if runtime is not None:
+        await runtime.stop()
+        # An idle app would otherwise hold up the restart until the server gives up on it.
+        sockets = {ws for owner in runtime.app_sockets.values() for ws in owner}
+        await asyncio.gather(*(ws.close(code=1001, message=b"restarting") for ws in sockets),
+                             return_exceptions=True)
 
 
 async def _on_cleanup(app: web.Application) -> None:
     """Release resources on application shutdown."""
+    await _on_shutdown(app)
     await close_postgres_pool()
     await close_redis()
     try:
@@ -120,7 +142,12 @@ def build_app(state_overrides: dict[web.AppKey, Any] | None = None) -> web.Appli
     app.router.add_routes(capabilities_router)
     app.router.add_routes(chat_router)
     app.router.add_routes(conversations_router)
+    if commands_router is not None:
+        app[SESSION_MENUS] = {}
+        app.router.add_routes(commands_router)
     app.router.add_routes(projects_router)
+    from routers.shared_work import router as shared_work_router
+    app.router.add_routes(shared_work_router)
     from routers.tool_jobs import router as tool_jobs_router
     app.router.add_routes(tool_jobs_router)
     from routers.work import router as work_router
@@ -136,7 +163,14 @@ def build_app(state_overrides: dict[web.AppKey, Any] | None = None) -> web.Appli
     app.router.add_routes(faces_router)
     app.router.add_routes(flights_router)
     app.router.add_routes(ideas_router)
+    from routers.look import router as look_router
+    app.router.add_routes(look_router)
+    from routers.phones import DOOR_CHECKS, router as phones_router
+    app[DOOR_CHECKS] = {}
+    app.router.add_routes(phones_router)
     app.router.add_routes(approvals_router)
+    from routers.channels import router as channels_router
+    app.router.add_routes(channels_router)
     app.router.add_routes(monitor_router)
     app.router.add_routes(models_router)
     app.router.add_routes(memory_router)
@@ -179,6 +213,7 @@ def build_app(state_overrides: dict[web.AppKey, Any] | None = None) -> web.Appli
 
     # Lifecycle hooks
     app.on_startup.append(_on_startup)
+    app.on_shutdown.append(_on_shutdown)
     app.on_cleanup.append(_on_cleanup)
 
     return app
@@ -187,6 +222,12 @@ def build_app(state_overrides: dict[web.AppKey, Any] | None = None) -> web.Appli
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
+
+
+def not_a_phone_poll(record):
+    # The phone link checks its list once a second. Keep only its failures.
+    return not (getattr(record, "response_status", None) == 200
+                and str(getattr(record, "first_request_line", "")).startswith("GET /channel/app/devices "))
 
 
 def main() -> None:
@@ -208,6 +249,7 @@ def main() -> None:
         level=getattr(logging, config.LOG_LEVEL.upper(), logging.INFO),
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
+    logging.getLogger("aiohttp.access").addFilter(not_a_phone_poll)
 
     if args.skip_validation:
         if os.getenv("BOBCLAW_ALLOW_UNSAFE") != "1":

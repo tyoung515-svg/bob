@@ -1,0 +1,354 @@
+{
+  "proposal": {
+    "id": "00000000-0000-0000-0000-000000000006",
+    "revision": 1,
+    "state": "proposed",
+    "expires_at": "2026-11-16T12:15:00+00:00",
+    "planned_run_id": "00000000-0000-0000-0000-000000000007",
+    "definition_ref": {
+      "id": "premade-council-build",
+      "revision": 1
+    },
+    "definition_digest": "72353fe2429a099679b331eb1c7ae6083a724389a89ec7a9673dc155bec6db03",
+    "coverage": {
+      "definition": {
+        "schema": "workflow/v1",
+        "name": "Council, then build",
+        "summary": "Two independent proposals, synthesis, then implementation and a separate model review.",
+        "agents": {
+          "architect": {
+            "face_id": "orchestrator",
+            "binding_id": null
+          },
+          "critic": {
+            "face_id": "reviewer",
+            "binding_id": null
+          },
+          "chair": {
+            "face_id": "orchestrator",
+            "binding_id": null
+          },
+          "builder": {
+            "face_id": "builder",
+            "binding_id": null
+          },
+          "reviewer": {
+            "face_id": "reviewer",
+            "binding_id": null
+          }
+        },
+        "inputs": {
+          "task": {
+            "type": "string",
+            "required": true
+          },
+          "evidence_ids": {
+            "type": "evidence_ids",
+            "required": false
+          },
+          "acceptance": {
+            "type": "string",
+            "required": false
+          }
+        },
+        "workspace": {
+          "required": true
+        },
+        "authority": {
+          "workspace_ops": [
+            "read",
+            "write",
+            "edit",
+            "check"
+          ],
+          "checks": []
+        },
+        "budget": {
+          "calls": 150,
+          "active_seconds": 10800,
+          "job_seconds": 5400,
+          "max_job_attempts": 150
+        },
+        "review_policy": "different_family",
+        "distinct_models": [
+          [
+            "architect",
+            "critic"
+          ]
+        ],
+        "stages": [
+          {
+            "id": "architecture",
+            "kind": "agent",
+            "depends_on": [],
+            "inputs": {
+              "task": {
+                "input": "task"
+              },
+              "evidence": {
+                "input": "evidence_ids"
+              },
+              "acceptance": {
+                "input": "acceptance"
+              }
+            },
+            "agent": "architect",
+            "access": "read",
+            "brief": "Independently propose an architecture with tradeoffs, acceptance and source IDs.",
+            "output": "text",
+            "skills": []
+          },
+          {
+            "id": "risks",
+            "kind": "agent",
+            "depends_on": [],
+            "inputs": {
+              "task": {
+                "input": "task"
+              },
+              "evidence": {
+                "input": "evidence_ids"
+              },
+              "acceptance": {
+                "input": "acceptance"
+              }
+            },
+            "agent": "critic",
+            "access": "read",
+            "brief": "Independently identify failure cases and cheaper alternatives, preserving source IDs.",
+            "output": "text",
+            "skills": []
+          },
+          {
+            "id": "decision",
+            "kind": "agent",
+            "depends_on": [
+              "architecture",
+              "risks"
+            ],
+            "inputs": {
+              "architecture": {
+                "stage": "architecture",
+                "output": "text"
+              },
+              "risks": {
+                "stage": "risks",
+                "output": "text"
+              },
+              "acceptance": {
+                "input": "acceptance"
+              }
+            },
+            "agent": "chair",
+            "access": "read",
+            "brief": "Synthesize one bounded plan; retain dissent and identify unresolved owner questions before building.",
+            "output": "text",
+            "skills": []
+          },
+          {
+            "id": "work",
+            "kind": "repair",
+            "depends_on": [
+              "decision"
+            ],
+            "inputs": {
+              "plan": {
+                "stage": "decision",
+                "output": "text"
+              },
+              "acceptance": {
+                "input": "acceptance"
+              }
+            },
+            "build": {
+              "agent": "builder",
+              "brief": "Implement the synthesized plan inside the granted workspace.",
+              "skills": []
+            },
+            "review": {
+              "agent": "reviewer",
+              "brief": "Review the frozen implementation against the decision and original criteria; return verdict JSON.",
+              "skills": []
+            },
+            "fix": {
+              "agent": "builder",
+              "brief": "Fix evidenced findings or failed checks without widening the plan.",
+              "skills": []
+            },
+            "check_ids": [],
+            "max_fixes": 3
+          },
+          {
+            "id": "owner",
+            "kind": "gate",
+            "depends_on": [
+              "work"
+            ],
+            "prompt": "Review council decisions, dissent, implementation and test receipts. Approve completion?"
+          },
+          {
+            "id": "report",
+            "kind": "report",
+            "depends_on": [
+              "owner"
+            ]
+          }
+        ]
+      },
+      "inputs": {
+        "task": "Build a bounded fixture"
+      },
+      "evidence_digests": {},
+      "bindings": {
+        "architect": {
+          "binding_id": "one",
+          "backend": "fixture",
+          "model": "one",
+          "model_identity": "one",
+          "family": "one",
+          "face_ids": [
+            "assistant",
+            "orchestrator",
+            "builder",
+            "reviewer"
+          ],
+          "tool_capable": true,
+          "runnable": true,
+          "reasons": []
+        },
+        "builder": {
+          "binding_id": "four",
+          "backend": "fixture",
+          "model": "four",
+          "model_identity": "four",
+          "family": "four",
+          "face_ids": [
+            "assistant",
+            "orchestrator",
+            "builder",
+            "reviewer"
+          ],
+          "tool_capable": true,
+          "runnable": true,
+          "reasons": []
+        },
+        "chair": {
+          "binding_id": "three",
+          "backend": "fixture",
+          "model": "three",
+          "model_identity": "three",
+          "family": "three",
+          "face_ids": [
+            "assistant",
+            "orchestrator",
+            "builder",
+            "reviewer"
+          ],
+          "tool_capable": true,
+          "runnable": true,
+          "reasons": []
+        },
+        "critic": {
+          "binding_id": "two",
+          "backend": "fixture",
+          "model": "two",
+          "model_identity": "two",
+          "family": "two",
+          "face_ids": [
+            "assistant",
+            "orchestrator",
+            "builder",
+            "reviewer"
+          ],
+          "tool_capable": true,
+          "runnable": true,
+          "reasons": []
+        },
+        "reviewer": {
+          "binding_id": "five",
+          "backend": "fixture",
+          "model": "five",
+          "model_identity": "five",
+          "family": "five",
+          "face_ids": [
+            "assistant",
+            "orchestrator",
+            "builder",
+            "reviewer"
+          ],
+          "tool_capable": true,
+          "runnable": true,
+          "reasons": []
+        }
+      },
+      "project_id": "00000000-0000-0000-0000-000000000005",
+      "workspace": {
+        "registration_digest": "ca0420eb97185b478d13ad36dad19736c97c44809524f25d5e4ecef018b16e3e",
+        "path_label": "Fixture workspace"
+      },
+      "authority": {
+        "workspace_ops": [
+          "read",
+          "write",
+          "edit",
+          "check"
+        ],
+        "checks": []
+      },
+      "budget": {
+        "calls": 150,
+        "active_seconds": 10800,
+        "job_seconds": 5400,
+        "max_job_attempts": 150
+      },
+      "grant_expires_at": "2026-11-17T12:00:00Z",
+      "run_mode": "auto",
+      "run_modes": [
+        {
+          "id": "auto",
+          "label": "Work without asking in this workspace",
+          "default": true
+        },
+        {
+          "id": "approve",
+          "label": "Ask before each change",
+          "default": false
+        }
+      ],
+      "checks": [],
+      "checks_notice": "No deterministic checks will run.",
+      "review": {
+        "policy": "different_family",
+        "policy_met": true,
+        "violations": [],
+        "same_model_choice_required": false
+      },
+      "expanded_max": 13,
+      "skills": {},
+      "faces": {
+        "fixture": "c83eb670299aadfd7991f825bd0992d21f3bce845fcbde49dcf3319257446301"
+      },
+      "assistant_summary_calls": 0,
+      "limits": {
+        "run_controller_limit": 2,
+        "workflow_parallelism": 2,
+        "workflow_turn_seconds": 1800,
+        "workflow_tool_rounds": 100,
+        "effective_worker_slots": 1,
+        "snapshot_max_files": 2048,
+        "snapshot_max_bytes": 33554432,
+        "snapshot_max_file_bytes": 4194304,
+        "max_calls": 100000,
+        "max_active_seconds": 604800,
+        "max_job_seconds": 604800,
+        "max_job_attempts": 10000,
+        "max_grant_seconds": 604800,
+        "max_expanded_leaves": 4096
+      }
+    },
+    "runnable": true,
+    "reasons": [],
+    "run_id": null,
+    "digest": "ae2bb10b3bbe14e6189a9b6f1e43ad78154b4e96727430981f3c0845490bbf28"
+  }
+}

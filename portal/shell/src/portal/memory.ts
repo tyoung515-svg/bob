@@ -264,10 +264,3 @@ export function buildGraph(items: MemItem[]): { nodes: GraphNode[]; links: Graph
   }
   return { nodes, links };
 }
-
-export const KIND_COLOR: Record<string, string> = {
-  family_memory: '#7fb3e6',
-  bob_event: '#8fd3a5',
-  bob_fact: '#e9cf95',
-  hub: '#c8dccd',
-};

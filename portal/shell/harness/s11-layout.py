@@ -14,7 +14,7 @@ css=(shell/'src/portal/portal.css').read_text(encoding='utf-8')
 fixture=evidence/'layout.html'
 fixture.write_text('''<!doctype html><meta charset="utf-8"><style>body{margin:0}'''+css+'''</style>
 <main class="portal"><nav class="portal-rail">BoB</nav><div class="portal-stage">
-<aside class="owner-session">Confirmed as owner · 5 min left · <button>Lock</button><button>Log out</button></aside>
+<aside class="work-lights"><button class="work-light">0</button><button class="work-light">0</button><button class="work-light">0</button><button class="work-light">0</button><button class="owner-trigger">Confirmed as owner</button></aside>
 <div class="portal-body panels-resizable"><aside class="portal-sidebar">Sessions</aside><section class="portal-main">
 <header class="conversation-header"><h1>Builder</h1><div class="row-actions"><button>Rename</button><button>Activity</button><button>Stop turn</button></div></header>
 <div class="transcript">Workspace</div><form class="composer">Message</form></section><aside class="portal-panel">Activity</aside></div></div></main>
@@ -22,9 +22,10 @@ fixture.write_text('''<!doctype html><meta charset="utf-8"><style>body{margin:0}
 const results=[];const body=document.querySelector('.portal-body');
 for(const surface of ['chat','workspace'])for(const left of [false,true])for(const right of [false,true]){
  body.className='portal-body '+(surface==='workspace'?'mode-workspace':'panels-resizable')+(left?' left-collapsed':'')+(right?' right-collapsed':'');
- const owner=document.querySelector('.owner-session').getBoundingClientRect();
+  document.querySelector('.portal-panel').hidden=surface==='chat'&&right;
+  const owner=document.querySelector('.work-lights').getBoundingClientRect();
  const controls=[...document.querySelectorAll('.row-actions button')].map(b=>b.getBoundingClientRect());
- results.push({surface,left,right,width:innerWidth,pass:controls.every(r=>r.top>=owner.bottom&&r.left>=0&&r.right<=innerWidth),ownerBottom:owner.bottom,controlTop:controls[0].top});
+  results.push({surface,left,right,width:innerWidth,pass:controls.every(r=>(r.top>=owner.bottom||r.right<=owner.left)&&r.left>=0&&r.right<=innerWidth),ownerBottom:owner.bottom,controlTop:controls[0].top});
 }
 document.body.dataset.results=JSON.stringify(results);
 </script>''',encoding='utf-8',newline='\n')

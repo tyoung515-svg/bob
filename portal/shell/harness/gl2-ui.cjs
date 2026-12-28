@@ -48,10 +48,10 @@ const cardProps={client,catalog:null,conversationId:'c',scope:'gl2',refreshKey:'
   assert.equal(document.querySelector('[role="note"]'),null);
   // A4: decided cards are compact and contain zero decision or save controls.
   await render(el(BuilderApprovalCard,{...cardProps,approvalId:'a'}));
-  assert.equal(document.querySelector('.builder-step-line > span').textContent,'Ran a check · passed');
+  assert.equal(document.querySelector('.builder-step-line > span').textContent,'Ran a command · passed');
   assert.equal(document.querySelector('.builder-step-line > details').open,false);
-  assert.equal(button('Allow once'),undefined);assert.equal(button('Deny'),undefined);assert.equal(button('Save to Library'),undefined);
-  assert.ok(button('Read server state').closest('details'));
+  assert.equal(button('Approve'),undefined);assert.equal(button('Deny'),undefined);assert.equal(button('Save to Library'),undefined);
+  assert.ok(button('Refresh').closest('details'));
   await render(el(BuilderApprovalCards,{...cardProps,content:records.map(r=>block(r.approval_id)).join('\n')}));
   assert.equal(document.querySelector('.builder-steps > summary').textContent,'3 steps · 1 did not pass');
   assert.equal(document.querySelectorAll('.builder-step').length,3);
@@ -59,7 +59,7 @@ const cardProps={client,catalog:null,conversationId:'c',scope:'gl2',refreshKey:'
   const pending={...base,state:'pending',execution_state:undefined,result:undefined};
   const pendingClient={builderModeGet:async()=>({...mode,approval_records:[pending]}),builderApprovalGet:async()=>pending};
   await render(el(BuilderApprovalCard,{...cardProps,client:pendingClient,approvalId:'a'}),'pro');
-  assert.ok(button('Allow once')&&!button('Allow once').disabled);assert.ok(button('Allow for session'));assert.ok(button('Deny'));
+  assert.ok(button('Approve')&&!button('Approve').disabled);assert.ok(button('Allow for session'));assert.ok(button('Deny'));
   assert.equal([...document.querySelectorAll('summary')].find(s=>s.textContent==='Show command'),undefined);
   assert.ok([...document.querySelectorAll('p')].find(p=>p.textContent==='Run: python -m pytest'&&!p.closest('details')));
   await render(el(BuilderApprovalCard,{...cardProps,client:pendingClient,approvalId:'a'}));
@@ -67,8 +67,10 @@ const cardProps={client,catalog:null,conversationId:'c',scope:'gl2',refreshKey:'
   assert.ok([...document.querySelectorAll('p')].find(p=>p.textContent==='Only this command is covered.'&&!p.closest('details')));
   // One finish strip has the state, Open result, Save in that order; saves stay user clicks.
   await render(el(BuilderFinishStrip,{...cardProps,store,projectId:'p',content:records.map(r=>block(r.approval_id)).join('\n')}));
+  assert.equal(document.querySelectorAll('.builder-finish').length,0,'no result after a failed final step');
+  await render(el(BuilderFinishStrip,{...cardProps,store,projectId:'p',content:block('b')}));
   assert.equal(document.querySelectorAll('.builder-finish').length,1);
-  assert.match(document.querySelector('.builder-finish strong').textContent,/did not pass/);
+  assert.equal(document.querySelector('.builder-finish strong').textContent,'Job done');
   assert.deepEqual([...document.querySelectorAll('.builder-finish button')].map(b=>b.textContent),['Open result','Save to Library']);
   assert.equal(apps.length,0);await click('Save to Library');assert.ok(button('Saved to Library').disabled);assert.equal(apps.length,1);
   // A5: same message, same original copy payload, Simple folded / Pro unchanged.

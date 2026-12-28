@@ -185,6 +185,7 @@ async def test_debate_cost_ceiling_fails_loud():
                                          council_round=0, cost=0.15,
                                          bounds={"max_usd": 0.2}))
     assert out["error"] and "ceiling" in out["error"].lower()
+    assert out["error_type"] == "budget_used"
     assert "council_round" not in out                       # converge
     assert len(w.calls) == 1                                # best answer committed once
 

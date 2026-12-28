@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 from dotenv import load_dotenv
+from core.execution.limits import value as limit_value, gateway_rate
 
 # Load env: check .secrets first, then local
 _SECURE_ENV = Path(__file__).parent.parent / ".secrets" / "bobclaw.env"
@@ -98,8 +99,8 @@ class BoBClawGatewayConfig:
     AGENT_INNER_GATES: str = os.getenv("BOB_AGENT_INNER_GATES", "strict").lower()
 
     # -- Rate limiting (in-memory; per-process) --
-    RATE_LIMIT_PER_MINUTE: int = int(os.getenv("RATE_LIMIT_PER_MINUTE", "60"))
-    RATE_LIMIT_BURST: int = int(os.getenv("RATE_LIMIT_BURST", "60"))
+    RATE_LIMIT_PER_MINUTE: int = gateway_rate('gateway.requests')
+    RATE_LIMIT_BURST: int = gateway_rate('gateway.burst')
 
     # -- CORS --
     ALLOWED_ORIGINS: list[str] = [
@@ -131,7 +132,7 @@ class BoBClawGatewayConfig:
     HISTORY_MAX_CHARS: int = int(os.getenv("BOBCLAW_HISTORY_MAX_CHARS", "6000000"))
 
     # -- Streaming concurrency (per-user cap on simultaneously live chat streams) --
-    MAX_CONCURRENT_STREAMS_PER_USER: int = int(os.getenv("BOBCLAW_MAX_CONCURRENT_STREAMS_PER_USER", "4"))
+    MAX_CONCURRENT_STREAMS_PER_USER: int = limit_value("gateway.chat_streams")
 
     # -- Audit logging --
     AUDIT_LOG_ENABLED: bool = os.getenv("AUDIT_LOG_ENABLED", "true").lower() == "true"

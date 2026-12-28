@@ -9,10 +9,14 @@ langchain-core>=0.3
 langchain-openai>=0.2
 httpx>=0.28,<1  # lane-owned ChatGPT Responses transport (no SDK auth discovery)
 langchain-mcp-adapters>=0.3
-mcp>=1.0
+mcp>=1.30.0  # streamable_http_client with an owner-supplied httpx transport
 PyJWT>=2.0    # MCP server (Neck Beard MODE) decodes the agent token's faces claim
 pydantic>=2.0
 pyyaml>=6.0
+sympy>=1.13,<2   # FB F7 calc: built from an ast whitelist, never sympify/eval
+pint>=0.24,<1    # FB F7 units
+python-dateutil>=2.8
+tzdata  # IANA zones where the OS has none (Windows)
 croniter>=2,<7    # P5 profile scheduler: cron expr parsing + next/prev fire times
 anthropic>=0.39
 redis>=5.0

@@ -49,13 +49,14 @@ async function type(node,value){const setter=Object.getOwnPropertyDescriptor(Obj
 async function emit(event,data){await flush(()=>{for(const fn of listeners)fn({payload:JSON.stringify({event,data})});});}
 async function timer(ms,advance=0){const item=[...timers].find(([id])=>id.ms===ms);assert.ok(item,'timer '+ms);timers.delete(item[0]);now+=advance;await flush(item[1]);}
 async function poll(){const delay=[...timers.keys()].find(id=>id.ms===5000 || id.ms===15000)?.ms;assert.ok(delay,'adaptive PC poll');await timer(delay);}
-async function send(){await type(document.getElementById('composer'),'Fixture turn '+(request+1));await click(button('Send to Bob'));return 'r'+request;}
+async function send(){await type(document.getElementById('composer'),'Fixture turn '+(request+1));await click(button('Send'));return 'r'+request;}
 async function mount(experience){
   localStorage.clear();timers.clear();calls=[];history=[];queue={requests:[],outcomes:{}};request=0;
   localStorage.setItem('bobportal.appearance',JSON.stringify({...DEFAULT_APPEARANCE,experience}));
   localStorage.setItem('bob:panels:v1:'+JSON.stringify(['fixture','gl10']),JSON.stringify({left:false,right:true}));
   root=createRoot(document.getElementById('root'));
   await flush(()=>root.render(React.createElement(PortalApp,{invoke,profiles:null,onProfiles:()=>{}})));
+  await click(document.querySelector('.portal-rail [data-id="agents"]'));
   await click(document.querySelector('.conversation-list button'));
 }
 async function unmount(){await flush(()=>root.unmount());root=null;}
@@ -85,15 +86,15 @@ function checkTerminal(line,text){
     assert.ok(panel().hidden);assert.ok(inline());
     assert.equal(document.activeElement,composer,'arrival preserves focus');
     assert.equal(transcript.scrollTop,1500,'a following reader sees the arriving card without another chunk');
-    assert.match(document.querySelector('.activity-attention').textContent,/2 items need your attention/,'background approval is visible in aggregate strip');
-    assert.match(document.querySelector('[aria-label^="Expand Activity"]').textContent,/\(2\)/,'window attention includes background conversations');
+    assert.equal(document.querySelector('.activity-attention'),null,'rail shows background approvals');
+    assert.equal(document.querySelector('.rail-badge').dataset.count,'2','window attention includes background conversations');
     assert.equal(document.querySelector('.conversation-header .chip').textContent,'Assistant needs your OK to use this PC');
-    assert.equal(document.querySelector('.working-line').textContent.trim(),'Assistant needs your OK to use this PC');
-    assert.ok(!document.querySelector('.streaming h2').textContent.includes('typing'));
+    assert.equal(document.querySelector('.working-line'),null,'no repeated header');
+    assert.equal(document.querySelector('.streaming h2'),null);
     assert.match(inline().textContent,/3 minutes left to decide/);
     const announcement=inline().querySelector('[role="status"]');assert.equal(announcement.getAttribute('aria-live'),'polite');
     assert.ok(!inline().querySelector('.set-card').hasAttribute('aria-live'),'countdown is outside the live region');
-    assert.ok(!button('Allow once on this PC',inline()).disabled,'native button remains keyboard reachable');
+    assert.ok(!button('Approve',inline()).disabled,'native button remains keyboard reachable');
     assert.ok(!calls.some(c=>c.cmd==='pc_decide'),'rendering grants nothing');
     await timer(1000,1000);assert.match(inline().textContent,/2 minutes left to decide/);
     assert.equal(inline().querySelector('[role="status"]'),announcement,'countdown does not replace announcement');
@@ -103,10 +104,10 @@ function checkTerminal(line,text){
     const activityCard=panel().querySelector('[aria-label="Native PC approval"]');assert.ok(activityCard);
     const labels=node=>[...node.querySelectorAll('button')].map(b=>b.textContent);
     assert.deepEqual(labels(inline()),labels(activityCard),'same PcCard actions');
-    await click(button('Allow once on this PC',inline()));assert.equal(inline(),null,'decision disappears via native refresh');
+    await click(button('Approve',inline()));assert.equal(inline(),null,'decision disappears via native refresh');
     assert.deepEqual(calls.filter(c=>c.cmd==='pc_decide').at(-1).args,{requestId:'a',decision:'allow_once',taskFolder:'C:\\task'});
     queue={requests:[card('activity')],outcomes:{}};await poll();
-    await click(button('Deny PC action',panel()));assert.equal(inline(),null,'Activity uses same decision/refresh path');
+    await click(button('Deny',panel()));assert.equal(inline(),null,'Activity uses same decision/refresh path');
     assert.deepEqual(calls.filter(c=>c.cmd==='pc_decide').at(-1).args,{requestId:'activity',decision:'deny',taskFolder:'C:\\task'});
     queue={requests:[{...card('running'),running:true}],outcomes:{}};await poll();assert.equal(inline(),null,'running requests disappear');
     queue={requests:[card('decided')],outcomes:{decided:{status:'denied',conversation_id:'c'}}};await poll();assert.equal(inline(),null,'decided native receipts cannot show as waiting');
@@ -115,7 +116,7 @@ function checkTerminal(line,text){
     await timer(1000,1000);assert.match(inline().textContent,/1 minute left to decide/);
     await timer(60000,60000);assert.equal(inline(),null,'expiry without another native poll removes card');
     queue={requests:[card('stop')],outcomes:{}};await poll();assert.ok(inline());
-    await click(button('Stop turn'));await emit('stopped',{request_id:rid,code:'stop_requested'});
+    await click(button('Stop'));await emit('stopped',{request_id:rid,code:'stop_requested'});
     assert.equal(inline(),null,'stop clears a still-stale native request');await poll();assert.equal(inline(),null);
     queue={requests:[],outcomes:{}};await poll();
     rid=await send();await emit('chunk',{request_id:rid,content:'An answer kept before timeout.'});
@@ -123,7 +124,7 @@ function checkTerminal(line,text){
     await emit('stopped',{request_id:rid,code:'stream_deadline'});
     checkTerminal(timeoutLine,'An answer kept before timeout.');
     assert.match(document.querySelector('.terminal details').textContent,/without a complete frame/);
-    assert.match(document.querySelector('.terminal details').textContent,/stream_deadline/);
+    assert.doesNotMatch(document.querySelector('.terminal details').textContent,/stream_deadline/);
     assert.equal(calls.filter(c=>c.cmd==='portal_send').length,sendsBefore,'no automatic retry');
     await emit('stopped',{request_id:rid,code:'stream_deadline'});checkTerminal(timeoutLine,'An answer kept before timeout.');
     rid=await send();await emit('chunk',{request_id:rid,content:'Before approval expired.'});

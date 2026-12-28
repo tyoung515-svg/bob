@@ -77,6 +77,12 @@ class SessionMap:
             ).fetchone()
         return row[0]
 
+    def new_conversation(self, chat_id: int, conversation_id: str) -> str:
+        with self._lock:
+            self._conn.execute('INSERT OR REPLACE INTO chats(chat_id,conversation_id) VALUES (?,?)', (chat_id, conversation_id))
+            self._conn.commit()
+        return conversation_id
+
     # ── update_id idempotency ───────────────────────────────────────────
 
     def last_update_id(self) -> int:

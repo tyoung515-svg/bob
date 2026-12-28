@@ -3,7 +3,7 @@
 Each plugin implements :class:`~core.testpipe.loader.BenchmarkPlugin`. The EvalPlus
 plugins import the ``evalplus`` package LAZILY (only inside ``load``), so importing
 this package never requires the dataset dependency — the INTERFACE is what MS5-P1
-proves; the live dataset load is the deferred live sweep (SPEC §10, Travis's)."""
+proves; the live dataset load is the deferred live sweep (SPEC §10, the owner's)."""
 from __future__ import annotations
 
 

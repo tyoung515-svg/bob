@@ -6,10 +6,11 @@ Identical interface to KimiClient for drop-in interchangeability.
 """
 from __future__ import annotations
 
-import json
 from typing import Any, AsyncGenerator, Optional
 
 import aiohttp
+
+from core.backends import provider_failure as failures
 
 from core.config import config
 
@@ -88,8 +89,7 @@ class DeepSeekClient:
                 json=payload,
                 headers={"Authorization": f"Bearer {self.api_key}"},
             ) as resp:
-                resp.raise_for_status()
-                return await resp.json(content_type=None)
+                return await failures.read_reply(resp)
 
     async def stream_chat(
         self,
@@ -111,18 +111,5 @@ class DeepSeekClient:
                 json=payload,
                 headers={"Authorization": f"Bearer {self.api_key}"},
             ) as resp:
-                resp.raise_for_status()
-                async for raw_line in resp.content:
-                    line = raw_line.decode("utf-8", errors="replace").strip()
-                    if not line.startswith("data:"):
-                        continue
-                    chunk = line[5:].strip()
-                    if chunk == "[DONE]":
-                        break
-                    try:
-                        obj = json.loads(chunk)
-                        delta = obj["choices"][0]["delta"].get("content", "")
-                        if delta:
-                            yield delta
-                    except Exception:
-                        continue
+                async for delta in failures.stream_reply(resp):
+                    yield delta

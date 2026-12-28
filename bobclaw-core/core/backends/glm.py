@@ -15,27 +15,19 @@ critic layer (``core/nodes/critic.py``) stands in a healthy backend when GLM rai
 from __future__ import annotations
 
 import asyncio
-import json
 from typing import Any, AsyncGenerator, Optional
 
 import aiohttp
 
+from core.backends import provider_failure as failures
+
 from core.config import config
 
 
-class GLMUnavailableError(RuntimeError):
+class GLMUnavailableError(failures.AdapterError):
     """GLM is unusable for this call (balance exhausted, or transient 429/5xx that
     exhausted the retry budget). Distinct from a generic HTTP error so callers — the
     critic stand-in, the health-walk — can route around GLM deterministically."""
-
-
-# Z.AI balance / quota markers (HTTP 429 body). Retrying these is pointless.
-_BALANCE_MARKERS = ("1113", "insufficient balance", "no resource package")
-
-
-def _is_balance_error(body: str) -> bool:
-    low = (body or "").lower()
-    return any(m in low for m in _BALANCE_MARKERS)
 
 
 # Bounded retry for genuinely transient failures (rate burst / 5xx).
@@ -129,7 +121,6 @@ class GLMClient:
             "stream": False,
             **{k: v for k, v in kwargs.items() if v is not None},
         }
-        last_err: Optional[str] = None
         for attempt in range(_MAX_RETRIES + 1):
             async with aiohttp.ClientSession(timeout=self._timeout) as s:
                 async with s.post(
@@ -141,21 +132,16 @@ class GLMClient:
                     # Real responses carry an int status; test mocks leave a MagicMock
                     # here — the isinstance guard keeps mocked success paths unchanged.
                     if isinstance(status, int) and (status == 429 or 500 <= status < 600):
-                        body = await resp.text()
-                        if status == 429 and _is_balance_error(body):
-                            raise GLMUnavailableError(
-                                "Z.AI GLM balance/resource exhausted (HTTP 429, code 1113 - "
-                                "recharge required; retry is futile): " + body[:200]
-                            )
-                        last_err = f"HTTP {status}: {body[:200]}"
+                        failure = await failures.http_failure(resp)
+                        if failure.code in {'model_usage_limit', 'model_auth_rejected'}:
+                            raise GLMUnavailableError("GLM balance or access unavailable", failure=failure)
                         retry_after = _parse_retry_after(resp.headers.get("Retry-After"))
                     else:
-                        resp.raise_for_status()
-                        return await resp.json(content_type=None)
+                        return await failures.read_reply(resp)
             # transient failure — back off and retry unless budget exhausted
             if attempt < _MAX_RETRIES:
                 await asyncio.sleep(retry_after if retry_after else _BACKOFF_BASE * (2 ** attempt))
-        raise GLMUnavailableError(f"Z.AI GLM transient failure, retries exhausted: {last_err}")
+        raise GLMUnavailableError("GLM retries exhausted", failure=failure)
 
     async def stream_chat(
         self,
@@ -175,31 +161,8 @@ class GLMClient:
                 json=payload,
                 headers={"Authorization": f"Bearer {self.api_key}"},
             ) as resp:
-                status = getattr(resp, "status", None)
-                # Surface a balance-exhausted 429 as a clear, distinct error before
-                # streaming begins (mocked tests leave a non-int status → unchanged).
-                if isinstance(status, int) and status == 429:
-                    body = await resp.text()
-                    if _is_balance_error(body):
-                        raise GLMUnavailableError(
-                            "Z.AI GLM balance/resource exhausted (HTTP 429, code 1113 — "
-                            "recharge required): " + body[:200]
-                        )
-                resp.raise_for_status()
-                async for raw_line in resp.content:
-                    line = raw_line.decode("utf-8", errors="replace").strip()
-                    if not line.startswith("data:"):
-                        continue
-                    chunk = line[5:].strip()
-                    if chunk == "[DONE]":
-                        break
-                    try:
-                        obj = json.loads(chunk)
-                        delta = obj["choices"][0]["delta"].get("content", "")
-                        if delta:
-                            yield delta
-                    except Exception:
-                        continue
+                async for delta in failures.stream_reply(resp):
+                    yield delta
 
 
 def _parse_retry_after(value: Optional[str]) -> Optional[float]:

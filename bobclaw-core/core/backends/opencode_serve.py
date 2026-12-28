@@ -32,6 +32,8 @@ from typing import Any, Optional
 
 import aiohttp
 
+from core.backends import provider_failure as failures
+
 from core.config import config
 
 logger = logging.getLogger(__name__)
@@ -87,8 +89,7 @@ class OpenCodeServeClient:
         """
         async with aiohttp.ClientSession(timeout=self._timeout) as s:
             async with s.post(f"{self.base_url}/session", json={}) as resp:
-                resp.raise_for_status()
-                data = await resp.json(content_type=None)
+                data = await failures.read_reply(resp)
                 return data["id"]
 
     async def delete_session(self, session_id: str) -> None:
@@ -123,8 +124,13 @@ class OpenCodeServeClient:
                 f"{self.base_url}/session/{session_id}/message",
                 json=body,
             ) as resp:
-                resp.raise_for_status()
-                data = await resp.json(content_type=None)
+                data = await failures.read_reply(resp)
+                info = data.get("info")
+                if isinstance(info, dict) and info.get("error"):
+                    error = info["error"]
+                    detail = error.get("data") if isinstance(error, dict) else None
+                    status = detail.get("statusCode") if isinstance(detail, dict) else None
+                    raise failures.ReplyError(failures.from_payload(info, status=status))
                 parts = data.get("parts") or []
                 # assistant answer = concat of text parts (skip reasoning/step parts).
                 return "\n".join(

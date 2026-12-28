@@ -6,6 +6,9 @@ export type ManagedOutcome = 'finished' | 'stopped' | 'ran_out_of_time' | 'appro
 export type ManagedRun = {
   id: string; origin: string; originFace?: 'assistant' | 'planner'; agent: string; name: string; title: string; session: Conversation;
   request: string; brief?: string; before?: string[]; state: 'working' | 'needs you' | 'interrupted' | ManagedOutcome;
+  stateAt?: number; stoppedByFault?: boolean;
+  // The Builder workspace request this run's Start click covered (one per run).
+  autoAllowed?: string;
   content: string; rows: Message[]; activity: ToolActivity[];
   report: 'pending' | 'sending' | 'sent' | 'uncertain'; reportText?: string; reportMark?: SendMark; reportDispatched?: boolean;
 };

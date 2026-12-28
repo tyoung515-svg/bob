@@ -1,0 +1,5414 @@
+[
+  {"name":"wake.pending_timers_per_conversation","default":128,"unit":"timers/conversation","type":"integer","env":"BOB_WAKE_PENDING_TIMERS_PER_CONVERSATION","enforcers":["execution/wake_store.py:create_timer"],"registry_backed":true},
+  {"name":"wake.autonomous_turns_per_hour","default":60,"unit":"starts/hour","type":"integer","env":"BOB_WAKE_AUTONOMOUS_TURNS_PER_HOUR","enforcers":["execution/wake_store.py:claim_ready","execution/wake_store.py:mark_dispatched"],"registry_backed":true},
+  {"name":"wake.autonomous_turns_per_owner_epoch","default":200,"unit":"starts/owner epoch","type":"integer","env":"BOB_WAKE_AUTONOMOUS_TURNS_PER_OWNER_EPOCH","enforcers":["execution/wake_store.py:claim_ready","execution/wake_store.py:mark_dispatched"],"registry_backed":true},
+  {"name":"wake.timer_note_bytes","default":2048,"unit":"bytes","type":"integer","env":"BOB_WAKE_TIMER_NOTE_BYTES","enforcers":["execution/wake_store.py:create_timer"],"registry_backed":true},
+  {"name":"wake.turn_note_bytes","default":12288,"unit":"bytes","type":"integer","env":"BOB_WAKE_TURN_NOTE_BYTES","enforcers":["execution/wake_store.py:claim_ready"],"registry_backed":true},
+  {"name":"wake.poll_seconds","default":1,"unit":"seconds","type":"integer","env":"BOB_WAKE_POLL_SECONDS","enforcers":["wake worker (WK3/WK4)"],"registry_backed":true},
+  {"name":"wake.coalesce_seconds","default":2,"unit":"seconds","type":"integer","env":"BOB_WAKE_COALESCE_SECONDS","enforcers":["execution/wake_store.py:claim_ready"],"registry_backed":true},
+  {"name":"wake.compose_lease_seconds","default":20,"unit":"seconds","type":"integer","env":"BOB_WAKE_COMPOSE_LEASE_SECONDS","enforcers":["composer lease (deferred by A3)"],"registry_backed":true},
+  {"name":"wake.retry_attempts","default":5,"unit":"attempts","type":"integer","env":"BOB_WAKE_RETRY_ATTEMPTS","enforcers":["wake dispatch retry (later round)"],"registry_backed":true},
+  {"name":"wake.retry_initial_seconds","default":30,"unit":"seconds","type":"integer","env":"BOB_WAKE_RETRY_INITIAL_SECONDS","enforcers":["wake dispatch retry (later round)"],"registry_backed":true},
+  {"name":"wake.retry_max_seconds","default":900,"unit":"seconds","type":"integer","env":"BOB_WAKE_RETRY_MAX_SECONDS","enforcers":["wake dispatch retry (later round)"],"registry_backed":true},
+  {"name":"wake.concurrent_turns_per_lane","default":8,"unit":"turns/lane","type":"integer","env":"BOB_WAKE_CONCURRENT_TURNS_PER_LANE","enforcers":["wake worker (WK3)"],"registry_backed":true},
+  {
+    "name": "auth.access",
+    "default": 15,
+    "old_default": 15,
+    "unit": "minutes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-gateway/config.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-gateway/config.py",
+      "name": "ACCESS_TOKEN_MINUTES"
+    },
+    "registry_backed": false,
+    "process": "gateway",
+    "authority_class": "security",
+    "env": "ACCESS_TOKEN_MINUTES"
+  },
+  {
+    "name": "auth.agent",
+    "default": 30,
+    "old_default": 30,
+    "unit": "days",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-gateway/config.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-gateway/config.py",
+      "name": "AGENT_TOKEN_DAYS"
+    },
+    "registry_backed": false,
+    "process": "gateway",
+    "authority_class": "security",
+    "env": "AGENT_TOKEN_DAYS"
+  },
+  {
+    "name": "auth.backoff",
+    "default": 300,
+    "old_default": 300,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-gateway/owner_sessions.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-gateway/owner_sessions.py",
+      "pattern": "                                 \"failures=MIN\\(failures\\+1,16\\),next_at=\\?\\+MIN\\(([0-9_]+(?:\\.[0-9]+)?),\\(1 << MIN\\(failures,8\\)\\)\\)\","
+    },
+    "registry_backed": false,
+    "process": "gateway",
+    "authority_class": "security"
+  },
+  {
+    "name": "auth.faces",
+    "default": 32,
+    "old_default": 32,
+    "unit": "faces",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-gateway/routers/auth_routes.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-gateway/routers/auth_routes.py",
+      "name": "_MAX_AGENT_FACES"
+    },
+    "registry_backed": false,
+    "process": "gateway",
+    "authority_class": "security"
+  },
+  {
+    "name": "auth.owner_challenge",
+    "default": 120,
+    "old_default": 120,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-gateway/owner_sessions.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-gateway/owner_sessions.py",
+      "pattern": "                          json\\.dumps\\(summary\\), now \\+ ([0-9_]+(?:\\.[0-9]+)?)\\)\\)"
+    },
+    "registry_backed": false,
+    "process": "gateway",
+    "authority_class": "security"
+  },
+  {
+    "name": "auth.portal",
+    "default": 30,
+    "old_default": 30,
+    "unit": "days",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-gateway/config.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-gateway/config.py",
+      "name": "PORTAL_TOKEN_DAYS"
+    },
+    "registry_backed": false,
+    "process": "gateway",
+    "authority_class": "security",
+    "env": "PORTAL_TOKEN_DAYS"
+  },
+  {
+    "name": "auth.refresh",
+    "default": 90,
+    "old_default": 90,
+    "unit": "days",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-gateway/config.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-gateway/config.py",
+      "name": "REFRESH_TOKEN_DAYS"
+    },
+    "registry_backed": false,
+    "process": "gateway",
+    "authority_class": "security",
+    "env": "REFRESH_TOKEN_DAYS"
+  },
+  {
+    "name": "backend.argv.agy_code.other",
+    "default": 2000000,
+    "old_default": 2000000,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/backends/agy_code.py"
+    ],
+    "binding": {
+      "kind": "conditional",
+      "path": "bobclaw-core/core/backends/agy_code.py",
+      "name": "_ARGV_BYTE_LIMIT",
+      "branch": "other"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "backend.argv.agy_code.windows",
+    "default": 32000,
+    "old_default": 32000,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/backends/agy_code.py"
+    ],
+    "binding": {
+      "kind": "conditional",
+      "path": "bobclaw-core/core/backends/agy_code.py",
+      "name": "_ARGV_BYTE_LIMIT",
+      "branch": "windows"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "backend.argv.claude_code.other",
+    "default": 2000000,
+    "old_default": 2000000,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/backends/claude_code.py"
+    ],
+    "binding": {
+      "kind": "conditional",
+      "path": "bobclaw-core/core/backends/claude_code.py",
+      "name": "_ARGV_BYTE_LIMIT",
+      "branch": "other"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "backend.argv.claude_code.windows",
+    "default": 32000,
+    "old_default": 32000,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/backends/claude_code.py"
+    ],
+    "binding": {
+      "kind": "conditional",
+      "path": "bobclaw-core/core/backends/claude_code.py",
+      "name": "_ARGV_BYTE_LIMIT",
+      "branch": "windows"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "backend.glm_retries",
+    "default": 2,
+    "old_default": 2,
+    "unit": "retries",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/backends/glm.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/backends/glm.py",
+      "name": "_MAX_RETRIES"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "backend.overload_retries",
+    "default": 2,
+    "old_default": 2,
+    "unit": "attempts",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/backends/claude_code.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/backends/claude_code.py",
+      "name": "_MAX_OVERLOAD_ATTEMPTS"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "backend.timeouts.agy_timeout_seconds",
+    "default": 300,
+    "old_default": 300,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "config.AGY_TIMEOUT_SECONDS"
+    },
+    "registry_backed": false,
+    "env": "AGY_TIMEOUT_SECONDS"
+  },
+  {
+    "name": "backend.timeouts.cc_timeout_seconds",
+    "default": 300,
+    "old_default": 300,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "config.CC_TIMEOUT_SECONDS"
+    },
+    "registry_backed": false,
+    "env": "CC_TIMEOUT_SECONDS"
+  },
+  {
+    "name": "backend.timeouts.codex_timeout_seconds",
+    "default": 300,
+    "old_default": 300,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "config.CODEX_TIMEOUT_SECONDS"
+    },
+    "registry_backed": false,
+    "env": "CODEX_TIMEOUT_SECONDS"
+  },
+  {
+    "name": "backend.timeouts.kimi_cli_timeout_seconds",
+    "default": 300,
+    "old_default": 300,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "config.KIMI_CLI_TIMEOUT_SECONDS"
+    },
+    "registry_backed": false,
+    "env": "KIMI_CLI_TIMEOUT_SECONDS"
+  },
+  {
+    "name": "backend.timeouts.opencode_default_timeout_s",
+    "default": 300,
+    "old_default": 300,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "config.OPENCODE_DEFAULT_TIMEOUT_S"
+    },
+    "registry_backed": false,
+    "env": "OPENCODE_DEFAULT_TIMEOUT_S"
+  },
+  {
+    "name": "backend.timeouts.pi_timeout_seconds",
+    "default": 300,
+    "old_default": 300,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "config.PI_TIMEOUT_SECONDS"
+    },
+    "registry_backed": false,
+    "env": "PI_TIMEOUT_SECONDS"
+  },
+  {
+    "name": "backend.timeouts.qwen_research_timeout_s",
+    "default": 600,
+    "old_default": 600,
+    "unit": "seconds",
+    "type": "number",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "config.QWEN_RESEARCH_TIMEOUT_S"
+    },
+    "registry_backed": false,
+    "env": "QWEN_RESEARCH_TIMEOUT_S"
+  },
+  {
+    "name": "backend.timeouts.workflow_outer",
+    "default": 180,
+    "old_default": 180,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/agent_turn.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/agent_turn.py",
+      "pattern": "asyncio\\.timeout\\(min\\((180), budget\\)\\)"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "build.repair_units",
+    "default": 25,
+    "old_default": 25,
+    "unit": "units",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "BUILD_REPAIR_UNIT_CAP"
+    },
+    "registry_backed": false,
+    "env": "BUILD_REPAIR_UNIT_CAP"
+  },
+  {
+    "name": "build.repairs",
+    "default": 1,
+    "old_default": 1,
+    "unit": "passes",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "BUILD_REPAIR_BUDGET"
+    },
+    "registry_backed": false,
+    "env": "BUILD_REPAIR_BUDGET"
+  },
+  {
+    "name": "build.sandbox_cpus",
+    "default": "2",
+    "old_default": "2",
+    "unit": "CPUs",
+    "type": "string",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "BUILD_SANDBOX_CPUS"
+    },
+    "registry_backed": false,
+    "env": "BUILD_SANDBOX_CPUS"
+  },
+  {
+    "name": "build.sandbox_memory",
+    "default": "512m",
+    "old_default": "512m",
+    "unit": "systemd size",
+    "type": "string",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "BUILD_SANDBOX_MEMORY"
+    },
+    "registry_backed": false,
+    "env": "BUILD_SANDBOX_MEMORY"
+  },
+  {
+    "name": "build.sandbox_pids",
+    "default": 256,
+    "old_default": 256,
+    "unit": "processes",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "BUILD_SANDBOX_PIDS"
+    },
+    "registry_backed": false,
+    "env": "BUILD_SANDBOX_PIDS"
+  },
+  {
+    "name": "build.units",
+    "default": 10,
+    "old_default": 10,
+    "unit": "units",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "BUILD_DEFAULT_UNITS"
+    },
+    "registry_backed": false,
+    "env": "BUILD_DEFAULT_UNITS"
+  },
+  {
+    "name": "build.verify",
+    "default": 300,
+    "old_default": 300,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "BUILD_VERIFY_TIMEOUT"
+    },
+    "registry_backed": false,
+    "env": "BUILD_VERIFY_TIMEOUT"
+  },
+  {
+    "name": "builder.approval_readback_bytes",
+    "default": 2,
+    "old_default": 2,
+    "unit": "MiB",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/builder/service.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/builder/service.py",
+      "pattern": "            if len\\(canonical\\(records\\)\\.encode\\(\\)\\) > ([0-9_]+(?:\\.[0-9]+)?)\\*1024\\*1024:"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "builder.approval_readback_ids",
+    "default": 100,
+    "old_default": 100,
+    "unit": "IDs",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/builder/service.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/builder/service.py",
+      "pattern": "            if \\(not isinstance\\(ids, list\\) or len\\(ids\\) > ([0-9_]+(?:\\.[0-9]+)?) or"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "builder.approval_wait",
+    "default": 600,
+    "old_default": 600,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/builder/service.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/builder/service.py",
+      "name": "APPROVAL_WAIT"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "builder.change_detail",
+    "default": 350000,
+    "old_default": 350000,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/builder/service.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/builder/service.py",
+      "pattern": "            if len\\(canonical\\(detail\\)\\.encode\\(\\)\\) > ([0-9_]+(?:\\.[0-9]+)?):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "builder.command",
+    "default": 65536,
+    "old_default": 65536,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/builder/service.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/builder/service.py",
+      "pattern": "            if not isinstance\\(args\\.get\\('command'\\),str\\) or not args\\['command'\\]\\.strip\\(\\) or len\\(args\\['command'\\]\\.encode\\(\\)\\)>([0-9_]+(?:\\.[0-9]+)?):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "builder.command_default",
+    "default": 120,
+    "old_default": 120,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/builder/service.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/builder/service.py",
+      "name": "COMMAND_DEFAULT_TIMEOUT"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "builder.command_max",
+    "default": 600,
+    "old_default": 600,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/builder/service.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/builder/service.py",
+      "name": "COMMAND_MAX_TIMEOUT"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "builder.directory",
+    "default": 2048,
+    "old_default": 2048,
+    "unit": "entries",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/builder/files.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/builder/files.py",
+      "pattern": "        if len\\(names\\) > ([0-9_]+(?:\\.[0-9]+)?):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "builder.line",
+    "default": 500,
+    "old_default": 500,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/builder/files.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/builder/files.py",
+      "pattern": "                        match = \\{'path': child, 'line': number, 'text': line\\[:([0-9_]+(?:\\.[0-9]+)?)\\]\\}"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "builder.matches",
+    "default": 100,
+    "old_default": 100,
+    "unit": "matches",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/builder/files.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/builder/files.py",
+      "pattern": "                        if len\\(matches\\) >= ([0-9_]+(?:\\.[0-9]+)?):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "builder.output",
+    "default": 128,
+    "old_default": 128,
+    "unit": "KiB",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/builder/service.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/builder/service.py",
+      "pattern": "                            timeout=args\\.get\\('timeout_s',COMMAND_DEFAULT_TIMEOUT\\) if operation=='shell_run' else 30, output_limit=([0-9_]+(?:\\.[0-9]+)?)\\*1024\\)"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "builder.pattern",
+    "default": 512,
+    "old_default": 512,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/builder/files.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/builder/files.py",
+      "pattern": "    if len\\(pattern\\) > ([0-9_]+(?:\\.[0-9]+)?) or len\\(glob\\) > 512:"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "builder.preview",
+    "default": 5242880,
+    "old_default": 5242880,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/builder/files.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/builder/files.py",
+      "name": "PREVIEW_CAP"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "builder.read",
+    "default": 262144,
+    "old_default": 262144,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/builder/files.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/builder/files.py",
+      "name": "READ_CAP"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "builder.report",
+    "default": 6000,
+    "old_default": 6000,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/builder/service.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/builder/service.py",
+      "pattern": "            if report is not None and \\(not isinstance\\(report,str\\) or not report\\.strip\\(\\) or len\\(report\\)>([0-9_]+(?:\\.[0-9]+)?)\\):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "builder.request",
+    "default": 900000,
+    "old_default": 900000,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/builder/service.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/builder/service.py",
+      "pattern": "            if len\\(payload\\.encode\\(\\)\\) > ([0-9_]+(?:\\.[0-9]+)?):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "builder.search_visited",
+    "default": 2048,
+    "old_default": 2048,
+    "unit": "files",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/builder/files.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/builder/files.py",
+      "pattern": "                    if visited >= ([0-9_]+(?:\\.[0-9]+)?):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "chat.round_extensions",
+    "default": 3,
+    "old_default": 3,
+    "unit": "blocks",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/nodes/execute.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/nodes/execute.py",
+      "pattern": "                if workflow or writer is None or not allow_step_questions or step_extensions >= ([0-9_]+(?:\\.[0-9]+)?):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "context.backfill_steps",
+    "default": 60,
+    "old_default": 60,
+    "unit": "steps",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/backfill.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/context/backfill.py",
+      "name": "MAX_STEPS_PER_PASS"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "context.compactor_active",
+    "default": 2,
+    "old_default": 2,
+    "unit": "compactors",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/compactor.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/context/compactor.py",
+      "name": "_MAX_ACTIVE"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "context.compactor_claim",
+    "default": 600,
+    "old_default": 600,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/compactor.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/context/compactor.py",
+      "name": "MAX_CLAIM_CHARS"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "context.compactor_claims",
+    "default": 60,
+    "old_default": 60,
+    "unit": "claims",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/compactor.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/context/compactor.py",
+      "name": "DEFAULT_MAX_CLAIMS"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "context.compactor_cooldown",
+    "default": 300,
+    "old_default": 300,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/compactor.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/context/compactor.py",
+      "name": "_COOLDOWN_SECONDS"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "context.compactor_regions",
+    "default": 4,
+    "old_default": 4,
+    "unit": "regions",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/compactor.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/context/compactor.py",
+      "name": "MAX_REGIONS_PER_RUN"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "context.compactor_tokens",
+    "default": 12000,
+    "old_default": 12000,
+    "unit": "tokens",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/compactor.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/context/compactor.py",
+      "name": "DEFAULT_REGION_TOKENS"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "context.ingest_page",
+    "default": 100,
+    "old_default": 100,
+    "unit": "items",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/ingest.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/context/ingest.py",
+      "name": "PAGE_SIZE"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "context.inline",
+    "default": 6000,
+    "old_default": 6000,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/ingest.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/context/ingest.py",
+      "name": "INLINE_ROW_BYTES"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "context.wait",
+    "default": 3,
+    "old_default": 3,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/backfill.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/context/backfill.py",
+      "name": "IMPORT_WAIT_SECONDS"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "conversation.find",
+    "default": 8000,
+    "old_default": 8000,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/tools/conv_tools.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/tools/conv_tools.py",
+      "name": "MAX_FIND_CHARS"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "conversation.message",
+    "default": 20000,
+    "old_default": 20000,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/tools/conv_tools.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/tools/conv_tools.py",
+      "name": "MAX_CHARS_PER_MESSAGE"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "conversation.messages",
+    "default": 20,
+    "old_default": 20,
+    "unit": "messages",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/tools/conv_tools.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/tools/conv_tools.py",
+      "name": "MAX_MESSAGES_PER_CALL"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "conversation.total",
+    "default": 60000,
+    "old_default": 60000,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/tools/conv_tools.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/tools/conv_tools.py",
+      "name": "MAX_CHARS_PER_CALL"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "council.max_rounds",
+    "default": 10,
+    "old_default": 10,
+    "unit": "rounds",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "COUNCIL_MAX_ROUNDS_CEILING"
+    },
+    "registry_backed": false,
+    "env": "COUNCIL_MAX_ROUNDS_CEILING"
+  },
+  {
+    "name": "council.restarts",
+    "default": 2,
+    "old_default": 2,
+    "unit": "restarts",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "COUNCIL_RESTART_BUDGET"
+    },
+    "registry_backed": false,
+    "env": "COUNCIL_RESTART_BUDGET"
+  },
+  {
+    "name": "council.rounds",
+    "default": 3,
+    "old_default": 3,
+    "unit": "rounds",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "COUNCIL_MAX_ROUNDS"
+    },
+    "registry_backed": false,
+    "env": "COUNCIL_MAX_ROUNDS"
+  },
+  {
+    "name": "execution.acceptance",
+    "default": 30000,
+    "old_default": 30000,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/models.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/models.py",
+      "pattern": "            if len\\(canonical\\(value\\[\"acceptance\"\\]\\)\\) > ([0-9_]+(?:\\.[0-9]+)?):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "execution.allocation_depth",
+    "default": 5,
+    "old_default": 5,
+    "unit": "nodes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/budgets.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/budgets.py",
+      "pattern": "            if len\\(chain\\) >= ([0-9_]+(?:\\.[0-9]+)?):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "execution.criteria",
+    "default": 100,
+    "old_default": 100,
+    "unit": "criteria",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/planning.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/planning.py",
+      "pattern": "    if not isinstance\\(criteria, list\\) or not 1 <= len\\(criteria\\) <= ([0-9_]+(?:\\.[0-9]+)?):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "execution.owner_call_pools",
+    "default": null,
+    "old_default": null,
+    "unit": "calls",
+    "type": "integer",
+    "enforcers": [
+      "optional explicit pool in Postgres; scoped budget read required (budgets.py)"
+    ],
+    "binding": null,
+    "registry_backed": false,
+    "reason": "optional explicit pool in Postgres; scoped budget read required (budgets.py)"
+  },
+  {
+    "name": "execution.plan_sections",
+    "default": 32,
+    "old_default": 32,
+    "unit": "sections",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/planning.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/planning.py",
+      "pattern": "    if \\(not isinstance\\(sections, list\\) or len\\(sections\\) > ([0-9_]+(?:\\.[0-9]+)?)"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "execution.policy_rules",
+    "default": 100,
+    "old_default": 100,
+    "unit": "rules",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/policy.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/policy.py",
+      "pattern": "        if not isinstance\\(rules, list\\) or len\\(rules\\) > ([0-9_]+(?:\\.[0-9]+)?):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "execution.project_call_pools",
+    "default": null,
+    "old_default": null,
+    "unit": "calls",
+    "type": "integer",
+    "enforcers": [
+      "optional explicit pool in Postgres; scoped budget read required (budgets.py)"
+    ],
+    "binding": null,
+    "registry_backed": false,
+    "reason": "optional explicit pool in Postgres; scoped budget read required (budgets.py)"
+  },
+  {
+    "name": "execution.provider_attempts",
+    "default": 3,
+    "old_default": 3,
+    "unit": "attempts",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/provider_retry.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/execution/provider_retry.py",
+      "name": "MAX_ATTEMPTS"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "execution.receipt_items",
+    "default": 20,
+    "old_default": 20,
+    "unit": "items",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/chat_records.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/execution/chat_records.py",
+      "name": "RECEIPT_LIMIT"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "execution.receipt_payload",
+    "default": 8192,
+    "old_default": 8192,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/chat_records.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/execution/chat_records.py",
+      "name": "RECEIPT_PAYLOAD_BYTES"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "execution.receipt_read",
+    "default": 65536,
+    "old_default": 65536,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/chat_records.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/execution/chat_records.py",
+      "name": "RECEIPT_READ_BYTES"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "execution.retry_after",
+    "default": 60,
+    "old_default": 60,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/failure.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/execution/failure.py",
+      "name": "MAX_RETRY_AFTER"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "execution.retry_delay",
+    "default": 30,
+    "old_default": 30,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/provider_retry.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/execution/provider_retry.py",
+      "name": "MAX_DELAY"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "execution.start_threshold",
+    "default": 200,
+    "old_default": 200,
+    "unit": "calls",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/models.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/models.py",
+      "pattern": "    if calls > ([0-9_]+(?:\\.[0-9]+)?) and check_grant:"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "execution.task",
+    "default": 60000,
+    "old_default": 60000,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/models.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/models.py",
+      "pattern": "def text\\(value, maximum=([0-9_]+(?:\\.[0-9]+)?)\\):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "execution.tasks",
+    "default": 64,
+    "old_default": 64,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/planning.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/planning.py",
+      "pattern": "    if not isinstance\\(tasks, list\\) or not 1 <= len\\(tasks\\) <= ([0-9_]+(?:\\.[0-9]+)?):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "execution.unmatched",
+    "default": 16,
+    "old_default": 16,
+    "unit": "items",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/planning.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/planning.py",
+      "pattern": "    if len\\(by_id\\) - len\\(matched\\) > ([0-9_]+(?:\\.[0-9]+)?):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "execution.wave",
+    "default": 16,
+    "old_default": 16,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/planning.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/planning.py",
+      "pattern": "        if len\\(wave\\) > ([0-9_]+(?:\\.[0-9]+)?):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "forest.day_usd",
+    "default": 5,
+    "old_default": 5,
+    "unit": "USD",
+    "type": "number",
+    "enforcers": [
+      "bobclaw-core/core/forest/experiment.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/forest/experiment.py",
+      "name": "PER_DAY_FOREST_USD"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "forest.dry_passes",
+    "default": 2,
+    "old_default": 2,
+    "unit": "passes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/forest/epoch.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/forest/epoch.py",
+      "name": "HALT_DRY_PASSES"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "forest.epoch_usd",
+    "default": 3,
+    "old_default": 3,
+    "unit": "USD",
+    "type": "number",
+    "enforcers": [
+      "bobclaw-core/core/forest/epoch.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/forest/epoch.py",
+      "name": "PER_PASS_BUDGET_USD"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "forest.tree_usd",
+    "default": 2,
+    "old_default": 2,
+    "unit": "USD",
+    "type": "number",
+    "enforcers": [
+      "bobclaw-core/core/forest/experiment.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/forest/experiment.py",
+      "name": "PER_TREE_EPOCH_USD"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "gateway.generic.burst",
+    "default": 60,
+    "old_default": 60,
+    "unit": "requests",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-gateway/config.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/limits.py",
+      "pattern": "return (60)\\b"
+    },
+    "registry_backed": false,
+    "process": "gateway"
+  },
+  {
+    "name": "gateway.generic.requests",
+    "default": 60,
+    "old_default": 60,
+    "unit": "requests/minute",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-gateway/config.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/limits.py",
+      "pattern": "return (60)\\b"
+    },
+    "registry_backed": false,
+    "process": "gateway"
+  },
+  {
+    "name": "gateway.history_chars",
+    "default": 6000000,
+    "old_default": 6000000,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-gateway/config.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-gateway/config.py",
+      "name": "HISTORY_MAX_CHARS"
+    },
+    "registry_backed": false,
+    "process": "gateway",
+    "env": "BOBCLAW_HISTORY_MAX_CHARS"
+  },
+  {
+    "name": "gateway.history_messages",
+    "default": 5000,
+    "old_default": 5000,
+    "unit": "messages",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-gateway/config.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-gateway/config.py",
+      "name": "HISTORY_MESSAGE_COUNT"
+    },
+    "registry_backed": false,
+    "process": "gateway",
+    "env": "BOBCLAW_HISTORY_MESSAGES"
+  },
+  {
+    "name": "graph.backend_width.agy_code",
+    "default": 8,
+    "old_default": 8,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_FANOUT_WIDTH_BY_BACKEND.agy_code"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.backend_width.claude_alternate",
+    "default": 1,
+    "old_default": 1,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_FANOUT_WIDTH_BY_BACKEND.claude_alternate"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.backend_width.claude_api",
+    "default": 20,
+    "old_default": 20,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_FANOUT_WIDTH_BY_BACKEND.claude_api"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.backend_width.claude_code",
+    "default": 1,
+    "old_default": 1,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_FANOUT_WIDTH_BY_BACKEND.claude_code"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.backend_width.codex_code",
+    "default": 8,
+    "old_default": 8,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_FANOUT_WIDTH_BY_BACKEND.codex_code"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.backend_width.deepseek_v4",
+    "default": 10,
+    "old_default": 10,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_FANOUT_WIDTH_BY_BACKEND.deepseek_v4"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.backend_width.deepseek_v4_flash",
+    "default": 20,
+    "old_default": 20,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_FANOUT_WIDTH_BY_BACKEND.deepseek_v4_flash"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.backend_width.gemini_deep_research",
+    "default": 10,
+    "old_default": 10,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_FANOUT_WIDTH_BY_BACKEND.gemini_deep_research"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.backend_width.gemini_flash",
+    "default": 20,
+    "old_default": 20,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_FANOUT_WIDTH_BY_BACKEND.gemini_flash"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.backend_width.gemini_pro",
+    "default": 10,
+    "old_default": 10,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_FANOUT_WIDTH_BY_BACKEND.gemini_pro"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.backend_width.glm_5_3",
+    "default": 1,
+    "old_default": 1,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_FANOUT_WIDTH_BY_BACKEND.glm_5_3"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.backend_width.glm_5_3_flash_or",
+    "default": 8,
+    "old_default": 8,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_FANOUT_WIDTH_BY_BACKEND.glm_5_3_flash_or"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.backend_width.kimi_cli",
+    "default": 10,
+    "old_default": 10,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_FANOUT_WIDTH_BY_BACKEND.kimi_cli"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.backend_width.kimi_code",
+    "default": 10,
+    "old_default": 10,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_FANOUT_WIDTH_BY_BACKEND.kimi_code"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.backend_width.kimi_platform",
+    "default": 10,
+    "old_default": 10,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_FANOUT_WIDTH_BY_BACKEND.kimi_platform"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.backend_width.local",
+    "default": 1,
+    "old_default": 1,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_FANOUT_WIDTH_BY_BACKEND.local"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.backend_width.minimax",
+    "default": 10,
+    "old_default": 10,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_FANOUT_WIDTH_BY_BACKEND.minimax"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.backend_width.openai_codex",
+    "default": 8,
+    "old_default": 8,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_FANOUT_WIDTH_BY_BACKEND.openai_codex"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.backend_width.opencode_serve",
+    "default": 1,
+    "old_default": 1,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_FANOUT_WIDTH_BY_BACKEND.opencode_serve"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.backend_width.pi_code",
+    "default": 8,
+    "old_default": 8,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_FANOUT_WIDTH_BY_BACKEND.pi_code"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.backend_width.qwen_cloud",
+    "default": 1,
+    "old_default": 1,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_FANOUT_WIDTH_BY_BACKEND.qwen_cloud"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.critic",
+    "default": 60,
+    "old_default": 60,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "CRITIC_TIMEOUT_SECONDS"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.fanout_threshold",
+    "default": 5,
+    "old_default": 5,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "_FANOUT_THRESHOLD"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.global_width",
+    "default": 100,
+    "old_default": 100,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "MAX_FANOUT_WIDTH_GLOBAL"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.hierarchy_threshold",
+    "default": 10,
+    "old_default": 10,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "RESEARCH_HIER_THRESHOLD"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.recursion",
+    "default": 50,
+    "old_default": 50,
+    "unit": "steps",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "GRAPH_RECURSION_LIMIT"
+    },
+    "registry_backed": false,
+    "env": "GRAPH_RECURSION_LIMIT"
+  },
+  {
+    "name": "graph.section_size",
+    "default": 4,
+    "old_default": 4,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "MANAGER_SECTION_SIZE"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.sections",
+    "default": 8,
+    "old_default": 8,
+    "unit": "sections",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "MANAGER_MAX_SECTIONS"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.synthesis",
+    "default": 120,
+    "old_default": 120,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "COUNCIL_SYNTH_TIMEOUT_SECONDS"
+    },
+    "registry_backed": false,
+    "env": "COUNCIL_SYNTH_TIMEOUT_SECONDS"
+  },
+  {
+    "name": "graph.worker",
+    "default": 180,
+    "old_default": 180,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "WORKER_TIMEOUT_SECONDS"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.worker_usd_estimate.agy_code",
+    "default": 0,
+    "old_default": 0,
+    "unit": "USD estimate",
+    "type": "number",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_WORKER_USD_BY_BACKEND.agy_code"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.worker_usd_estimate.claude_alternate",
+    "default": 0.1,
+    "old_default": 0.1,
+    "unit": "USD estimate",
+    "type": "number",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_WORKER_USD_BY_BACKEND.claude_alternate"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.worker_usd_estimate.claude_api",
+    "default": 0.5,
+    "old_default": 0.5,
+    "unit": "USD estimate",
+    "type": "number",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_WORKER_USD_BY_BACKEND.claude_api"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.worker_usd_estimate.claude_code",
+    "default": 0,
+    "old_default": 0,
+    "unit": "USD estimate",
+    "type": "number",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_WORKER_USD_BY_BACKEND.claude_code"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.worker_usd_estimate.codex_code",
+    "default": 0,
+    "old_default": 0,
+    "unit": "USD estimate",
+    "type": "number",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_WORKER_USD_BY_BACKEND.codex_code"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.worker_usd_estimate.deepseek_v4",
+    "default": 0.02,
+    "old_default": 0.02,
+    "unit": "USD estimate",
+    "type": "number",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_WORKER_USD_BY_BACKEND.deepseek_v4"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.worker_usd_estimate.deepseek_v4_flash",
+    "default": 0.005,
+    "old_default": 0.005,
+    "unit": "USD estimate",
+    "type": "number",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_WORKER_USD_BY_BACKEND.deepseek_v4_flash"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.worker_usd_estimate.gemini_deep_research",
+    "default": 0.1,
+    "old_default": 0.1,
+    "unit": "USD estimate",
+    "type": "number",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_WORKER_USD_BY_BACKEND.gemini_deep_research"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.worker_usd_estimate.gemini_flash",
+    "default": 0.02,
+    "old_default": 0.02,
+    "unit": "USD estimate",
+    "type": "number",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_WORKER_USD_BY_BACKEND.gemini_flash"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.worker_usd_estimate.gemini_pro",
+    "default": 0.1,
+    "old_default": 0.1,
+    "unit": "USD estimate",
+    "type": "number",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_WORKER_USD_BY_BACKEND.gemini_pro"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.worker_usd_estimate.glm_5_3",
+    "default": 0.01,
+    "old_default": 0.01,
+    "unit": "USD estimate",
+    "type": "number",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_WORKER_USD_BY_BACKEND.glm_5_3"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.worker_usd_estimate.glm_5_3_flash_or",
+    "default": 0.005,
+    "old_default": 0.005,
+    "unit": "USD estimate",
+    "type": "number",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_WORKER_USD_BY_BACKEND.glm_5_3_flash_or"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.worker_usd_estimate.kimi_cli",
+    "default": 0.05,
+    "old_default": 0.05,
+    "unit": "USD estimate",
+    "type": "number",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_WORKER_USD_BY_BACKEND.kimi_cli"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.worker_usd_estimate.kimi_code",
+    "default": 0.05,
+    "old_default": 0.05,
+    "unit": "USD estimate",
+    "type": "number",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_WORKER_USD_BY_BACKEND.kimi_code"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.worker_usd_estimate.kimi_platform",
+    "default": 0.1,
+    "old_default": 0.1,
+    "unit": "USD estimate",
+    "type": "number",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_WORKER_USD_BY_BACKEND.kimi_platform"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.worker_usd_estimate.local",
+    "default": 0,
+    "old_default": 0,
+    "unit": "USD estimate",
+    "type": "number",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_WORKER_USD_BY_BACKEND.local"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.worker_usd_estimate.minimax",
+    "default": 0.05,
+    "old_default": 0.05,
+    "unit": "USD estimate",
+    "type": "number",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_WORKER_USD_BY_BACKEND.minimax"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.worker_usd_estimate.openai_codex",
+    "default": 0,
+    "old_default": 0,
+    "unit": "USD estimate",
+    "type": "number",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_WORKER_USD_BY_BACKEND.openai_codex"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.worker_usd_estimate.opencode_serve",
+    "default": 0,
+    "old_default": 0,
+    "unit": "USD estimate",
+    "type": "number",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_WORKER_USD_BY_BACKEND.opencode_serve"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.worker_usd_estimate.pi_code",
+    "default": 0.05,
+    "old_default": 0.05,
+    "unit": "USD estimate",
+    "type": "number",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_WORKER_USD_BY_BACKEND.pi_code"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "graph.worker_usd_estimate.qwen_cloud",
+    "default": 0.1,
+    "old_default": 0.1,
+    "unit": "USD estimate",
+    "type": "number",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.config",
+      "attribute": "MAX_WORKER_USD_BY_BACKEND.qwen_cloud"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "gui.absolute_steps",
+    "default": 10000,
+    "old_default": 10000,
+    "unit": "steps",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/gui/loop.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/gui/loop.py",
+      "name": "_ABSOLUTE_MAX_STEPS"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "inspection.chunk",
+    "default": 65536,
+    "old_default": 65536,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/portal_resources.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/portal_resources.py",
+      "name": "MAX_READ"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "inspection.file",
+    "default": 16777216,
+    "old_default": 16777216,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/portal_resources.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/portal_resources.py",
+      "name": "MAX_FILE"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "inspection.tool_read",
+    "default": 262144,
+    "old_default": 262144,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/builder/files.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/builder/files.py",
+      "name": "READ_CAP"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "linked_server.arguments",
+    "default": 65536,
+    "old_default": 65536,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/linked_server.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/linked_server.py",
+      "name": "MAX_ARGUMENT_BYTES"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "linked_server.call",
+    "default": 120,
+    "old_default": 120,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/linked_server.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/linked_server.py",
+      "name": "CALL_SECONDS"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "linked_server.catalog_tools",
+    "default": 4096,
+    "old_default": 4096,
+    "unit": "tools",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/linked_server.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/linked_server.py",
+      "pattern": "        if len\\(tools\\) > ([0-9_]+(?:\\.[0-9]+)?) or cursor and cursor in seen:"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "linked_server.connect",
+    "default": 10,
+    "old_default": 10,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/linked_server.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/linked_server.py",
+      "name": "CONNECT_SECONDS"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "linked_server.host_chars",
+    "default": 253,
+    "old_default": 253,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/linked_server.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/linked_server.py",
+      "pattern": "            if len\\(host\\) > ([0-9_]+(?:\\.[0-9]+)?) or any\\(not re\\.fullmatch\\(r'\\[A-Za-z0-9\\]\\(\\?:\\[A-Za-z0-9-\\]\\{0,61\\}\\[A-Za-z0-9\\]\\)\\?', x\\) for x in labels\\):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "linked_server.in_flight",
+    "default": 4,
+    "old_default": 4,
+    "unit": "calls",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/linked_server.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/linked_server.py",
+      "name": "MAX_IN_FLIGHT"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "linked_server.label_chars",
+    "default": 60,
+    "old_default": 60,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/linked_server.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/linked_server.py",
+      "pattern": "    if not isinstance\\(label, str\\) or not 1 <= len\\(label\\) <= ([0-9_]+(?:\\.[0-9]+)?) or not all\\(c\\.isprintable\\(\\) for c in label\\):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "linked_server.lane_name_suffix_chars",
+    "default": 31,
+    "old_default": 31,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/linked_server.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/linked_server.py",
+      "pattern": "LANE_NAME = re\\.compile\\(r'\\[a-z\\]\\[a-z0-9_-\\]\\{0,([0-9_]+(?:\\.[0-9]+)?)\\}'\\)"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "linked_server.result",
+    "default": 262144,
+    "old_default": 262144,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/linked_server.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/linked_server.py",
+      "name": "MAX_RESULT_BYTES"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "linked_server.snapshot_bytes",
+    "default": 4,
+    "old_default": 4,
+    "unit": "MiB",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/linked_server.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/linked_server.py",
+      "pattern": "    if len\\(canonical\\(value\\)\\.encode\\('utf-8'\\)\\) > ([0-9_]+(?:\\.[0-9]+)?) \\* 1024 \\* 1024:"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "linked_server.tool_name_chars",
+    "default": 46,
+    "old_default": 46,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/linked_server.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/linked_server.py",
+      "pattern": "TOOL_NAME = re\\.compile\\(r'\\[A-Za-z0-9_-\\]\\{1,([0-9_]+(?:\\.[0-9]+)?)\\}'\\)"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "linked_server.tools",
+    "default": 32,
+    "old_default": 32,
+    "unit": "tools",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/linked_server.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/linked_server.py",
+      "name": "MAX_TOOLS"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "linked_server.url_chars",
+    "default": 2048,
+    "old_default": 2048,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/linked_server.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/linked_server.py",
+      "pattern": "        if \\(not isinstance\\(value, str\\) or not value or len\\(value\\) > ([0-9_]+(?:\\.[0-9]+)?)"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "memory.content",
+    "default": 12000,
+    "old_default": 12000,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-gateway/routers/work_memory.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-gateway/routers/work_memory.py",
+      "name": "MAX_CONTENT"
+    },
+    "registry_backed": false,
+    "process": "gateway"
+  },
+  {
+    "name": "memory.prompt",
+    "default": 2000,
+    "old_default": 2000,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "config.MEMORY_CONTEXT_MAX_CHARS"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "memory.query",
+    "default": 1000,
+    "old_default": 1000,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-gateway/routers/work_memory.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-gateway/routers/work_memory.py",
+      "name": "MAX_QUERY"
+    },
+    "registry_backed": false,
+    "process": "gateway"
+  },
+  {
+    "name": "memory.read",
+    "default": 12000,
+    "old_default": 12000,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "portal-broker/portal-broker.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "portal-broker/portal-broker.py",
+      "name": "MAX_MEMORY_CHARS"
+    },
+    "registry_backed": false,
+    "process": "portal"
+  },
+  {
+    "name": "model.agy_code.max_prompt_chars",
+    "default": 100000,
+    "old_default": 100000,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "agy_code",
+      "key": "max_prompt_chars",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_MAX_PROMPT_CHARS_AGY_CODE",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "model.agy_code.window_tokens",
+    "default": 1048576,
+    "old_default": 1048576,
+    "unit": "tokens",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "agy_code",
+      "key": "window_tokens",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_WINDOW_AGY_CODE",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "model.claude_api.window_tokens",
+    "default": 200000,
+    "old_default": 200000,
+    "unit": "tokens",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "claude_api",
+      "key": "window_tokens",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_WINDOW_CLAUDE_API",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "model.claude_code.window_tokens",
+    "default": 1000000,
+    "old_default": 1000000,
+    "unit": "tokens",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "claude_code",
+      "key": "window_tokens",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_WINDOW_CLAUDE_CODE",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "model.codex_code.window_tokens",
+    "default": 1050000,
+    "old_default": 1050000,
+    "unit": "tokens",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "codex_code",
+      "key": "window_tokens",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_WINDOW_CODEX_CODE",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "model.deepseek_v4_flash.window_tokens",
+    "default": 1000000,
+    "old_default": 1000000,
+    "unit": "tokens",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "deepseek_v4_flash",
+      "key": "window_tokens",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_WINDOW_DEEPSEEK_V4_FLASH",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "model.deepseek_v4.window_tokens",
+    "default": 1000000,
+    "old_default": 1000000,
+    "unit": "tokens",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "deepseek_v4",
+      "key": "window_tokens",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_WINDOW_DEEPSEEK_V4",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "model.gemini_deep_research.window_tokens",
+    "default": 1048576,
+    "old_default": 1048576,
+    "unit": "tokens",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "gemini_deep_research",
+      "key": "window_tokens",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_WINDOW_GEMINI_DEEP_RESEARCH",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "model.gemini_flash.window_tokens",
+    "default": 1048576,
+    "old_default": 1048576,
+    "unit": "tokens",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "gemini_flash",
+      "key": "window_tokens",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_WINDOW_GEMINI_FLASH",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "model.gemini_pro.window_tokens",
+    "default": 1048576,
+    "old_default": 1048576,
+    "unit": "tokens",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "gemini_pro",
+      "key": "window_tokens",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_WINDOW_GEMINI_PRO",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "model.glm_5_3_flash_or.window_tokens",
+    "default": 1048576,
+    "old_default": 1048576,
+    "unit": "tokens",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "glm_5_3_flash_or",
+      "key": "window_tokens",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_WINDOW_GLM_5_3_FLASH_OR",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "model.glm_5_3.window_tokens",
+    "default": 1000000,
+    "old_default": 1000000,
+    "unit": "tokens",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "glm_5_3",
+      "key": "window_tokens",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_WINDOW_GLM_5_3",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "model.history_share",
+    "default": 0.5,
+    "old_default": 0.5,
+    "unit": "fraction",
+    "type": "number",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/context/windows.py",
+      "name": "DEFAULT_HISTORY_FRACTION"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "model.history_share_long",
+    "default": 0.75,
+    "old_default": 0.75,
+    "unit": "fraction",
+    "type": "number",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/context/windows.py",
+      "name": "LONG_PROFILE_HISTORY_FRACTION"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "model.kimi_cli.max_prompt_chars",
+    "default": 100000,
+    "old_default": 100000,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "kimi_cli",
+      "key": "max_prompt_chars",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_MAX_PROMPT_CHARS_KIMI_CLI",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "model.kimi_cli.window_tokens",
+    "default": 1048576,
+    "old_default": 1048576,
+    "unit": "tokens",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "kimi_cli",
+      "key": "window_tokens",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_WINDOW_KIMI_CLI",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "model.kimi_code.window_tokens",
+    "default": 1048576,
+    "old_default": 1048576,
+    "unit": "tokens",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "kimi_code",
+      "key": "window_tokens",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_WINDOW_KIMI_CODE",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "model.kimi_platform.window_tokens",
+    "default": 262144,
+    "old_default": 262144,
+    "unit": "tokens",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "kimi_platform",
+      "key": "window_tokens",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_WINDOW_KIMI_PLATFORM",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "model.local_strata.max_prompt_tokens",
+    "default": 124000,
+    "old_default": 124000,
+    "unit": "tokens",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "local_strata",
+      "key": "max_prompt_tokens",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_MAX_PROMPT_TOKENS_LOCAL_STRATA",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "model.local_strata.window_tokens",
+    "default": 131072,
+    "old_default": 131072,
+    "unit": "tokens",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "local_strata",
+      "key": "window_tokens",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_WINDOW_LOCAL_STRATA",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "model.local.max_prompt_tokens",
+    "default": 8000,
+    "old_default": 8000,
+    "unit": "tokens",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "local",
+      "key": "max_prompt_tokens",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_MAX_PROMPT_TOKENS_LOCAL",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "model.local.window_tokens",
+    "default": 32768,
+    "old_default": 32768,
+    "unit": "tokens",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "local",
+      "key": "window_tokens",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_WINDOW_LOCAL",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "model.minimax.window_tokens",
+    "default": 1048576,
+    "old_default": 1048576,
+    "unit": "tokens",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "minimax",
+      "key": "window_tokens",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_WINDOW_MINIMAX",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "model.openai_codex.window_tokens",
+    "default": 128000,
+    "old_default": 128000,
+    "unit": "tokens",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "openai_codex",
+      "key": "window_tokens",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_WINDOW_OPENAI_CODEX",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "model.opencode_serve.window_tokens",
+    "default": 200000,
+    "old_default": 200000,
+    "unit": "tokens",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "opencode_serve",
+      "key": "window_tokens",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_WINDOW_OPENCODE_SERVE",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "model.pi_code.max_prompt_chars",
+    "default": 100000,
+    "old_default": 100000,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "pi_code",
+      "key": "max_prompt_chars",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_MAX_PROMPT_CHARS_PI_CODE",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "model.pi_code.window_tokens",
+    "default": 1000000,
+    "old_default": 1000000,
+    "unit": "tokens",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "pi_code",
+      "key": "window_tokens",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_WINDOW_PI_CODE",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "model.qwen_cloud.window_tokens",
+    "default": 32768,
+    "old_default": 32768,
+    "unit": "tokens",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "qwen_cloud",
+      "key": "window_tokens",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_WINDOW_QWEN_CLOUD",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "model.qwen_research.max_prompt_tokens",
+    "default": 124000,
+    "old_default": 124000,
+    "unit": "tokens",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "qwen_research",
+      "key": "max_prompt_tokens",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_MAX_PROMPT_TOKENS_QWEN_RESEARCH",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "model.qwen_research.window_tokens",
+    "default": 131072,
+    "old_default": 131072,
+    "unit": "tokens",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "qwen_research",
+      "key": "window_tokens",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_WINDOW_QWEN_RESEARCH",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "model.unknown.window_tokens",
+    "default": 128000,
+    "old_default": 128000,
+    "unit": "tokens",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/context/windows.py:limits_for",
+      "bobclaw-core/core/context/budget.py"
+    ],
+    "binding": {
+      "kind": "context",
+      "backend": "unknown",
+      "key": "window_tokens",
+      "path": "bobclaw-core/core/context/windows.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_CTX_WINDOW_UNKNOWN",
+    "ceiling_source": "configured context capability; provider verification varies"
+  },
+  {
+    "name": "network.body_read",
+    "default": 30,
+    "old_default": 30,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/builder/egress_proxy.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/builder/egress_proxy.py",
+      "pattern": "                    data = await asyncio\\.wait_for\\(reader\\.read\\(min\\(size, 65536\\)\\), ([0-9_]+(?:\\.[0-9]+)?)\\)"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "network.connect",
+    "default": 10,
+    "old_default": 10,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/builder/egress_proxy.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/builder/egress_proxy.py",
+      "pattern": "            return await asyncio\\.wait_for\\(asyncio\\.open_connection\\(address\\[0\\], port, family=family\\), ([0-9_]+(?:\\.[0-9]+)?)\\)"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "network.header",
+    "default": 32768,
+    "old_default": 32768,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/builder/egress_proxy.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/builder/egress_proxy.py",
+      "name": "HEADER_LIMIT"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "network.header_wait",
+    "default": 10,
+    "old_default": 10,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/builder/egress_proxy.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/builder/egress_proxy.py",
+      "pattern": "    raw = await asyncio\\.wait_for\\(reader\\.readline\\(\\), ([0-9_]+(?:\\.[0-9]+)?)\\)"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "network.idle",
+    "default": 60,
+    "old_default": 60,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/builder/egress_proxy.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/builder/egress_proxy.py",
+      "pattern": "                        data = await asyncio\\.wait_for\\(source\\.read\\(65536\\), ([0-9_]+(?:\\.[0-9]+)?)\\)"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "network.lease_extra",
+    "default": 20,
+    "old_default": 20,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/builder/egress_proxy.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/builder/egress_proxy.py",
+      "pattern": "            limit = 900 if setup else 660 if profile == 'builder' else self\\.max_timeout \\+ ([0-9_]+(?:\\.[0-9]+)?)"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "network.transfer",
+    "default": 67108864,
+    "old_default": 67108864,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/builder/egress_proxy.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/builder/egress_proxy.py",
+      "name": "BYTE_LIMIT"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "pc.arg_chars",
+    "default": 8192,
+    "old_default": 8192,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/pc.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/pc.py",
+      "pattern": "                or any\\(not isinstance\\(s, str\\) or len\\(s\\) > ([0-9_]+(?:\\.[0-9]+)?) or '\\\\x00' in s for s in args\\['argv'\\]\\)"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "pc.argv",
+    "default": 64,
+    "old_default": 64,
+    "unit": "arguments",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/pc.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/pc.py",
+      "pattern": "                or not 1 <= len\\(args\\['argv'\\]\\) <= ([0-9_]+(?:\\.[0-9]+)?)"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "pc.path",
+    "default": 4096,
+    "old_default": 4096,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/pc.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/pc.py",
+      "pattern": "    if not isinstance\\(path, str\\) or not path\\.strip\\(\\) or len\\(path\\) > ([0-9_]+(?:\\.[0-9]+)?) or any\\(ord\\(c\\) < 32 for c in path\\):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "pc.pending_ttl",
+    "default": 600,
+    "old_default": 600,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/pc.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/pc.py",
+      "pattern": "            canonical\\(phone\\) if phone else None, sent\\+([0-9_]+(?:\\.[0-9]+)?)\\)"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "pc.result",
+    "default": 192,
+    "old_default": 192,
+    "unit": "KiB",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/pc.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/pc.py",
+      "pattern": "                    or len\\(canonical\\(result\\)\\.encode\\(\\)\\)>([0-9_]+(?:\\.[0-9]+)?)\\*1024\\):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "pc.seconds",
+    "default": 600,
+    "old_default": 600,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/pc.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/pc.py",
+      "pattern": "                or type\\(args\\.get\\('timeout_s'\\)\\) is not int or not 1 <= args\\['timeout_s'\\] <= ([0-9_]+(?:\\.[0-9]+)?)\\):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "pc.write",
+    "default": 128,
+    "old_default": 128,
+    "unit": "KiB",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/pc.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/pc.py",
+      "pattern": "        if not isinstance\\(args\\.get\\('content'\\), str\\) or len\\(args\\['content'\\]\\.encode\\(\\)\\) > ([0-9_]+(?:\\.[0-9]+)?) \\* 1024:"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "portal.catalog",
+    "default": 25,
+    "old_default": 25,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "portal-broker/portal-broker.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "portal-broker/portal-broker.py",
+      "name": "CATALOG_SECONDS"
+    },
+    "registry_backed": false,
+    "process": "portal"
+  },
+  {
+    "name": "portal.chat",
+    "default": 131072,
+    "old_default": 131072,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "portal-broker/portal-broker.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "portal-broker/portal-broker.py",
+      "name": "MAX_CHAT_CONTENT_BYTES"
+    },
+    "registry_backed": false,
+    "process": "portal"
+  },
+  {
+    "name": "portal.chunk",
+    "default": 65536,
+    "old_default": 65536,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "portal-broker/portal-broker.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "portal-broker/portal-broker.py",
+      "name": "CHUNK_TEXT_BYTES"
+    },
+    "registry_backed": false,
+    "process": "portal"
+  },
+  {
+    "name": "portal.idle",
+    "default": 900,
+    "old_default": 900,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "native client observation required; portal.rs contract"
+    ],
+    "binding": null,
+    "registry_backed": false,
+    "reason": "native client observation required; portal.rs contract",
+    "process": "native"
+  },
+  {
+    "name": "portal.in_flight",
+    "default": 8,
+    "old_default": 8,
+    "unit": "requests",
+    "type": "integer",
+    "enforcers": [
+      "native client observation required; portal.rs contract"
+    ],
+    "binding": null,
+    "registry_backed": false,
+    "reason": "native client observation required; portal.rs contract",
+    "process": "native"
+  },
+  {
+    "name": "portal.legacy_excerpt",
+    "default": 160,
+    "old_default": 160,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "portal-broker/portal-broker.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "portal-broker/portal-broker.py",
+      "name": "RUN_LEDGER_EXCERPT_BYTES"
+    },
+    "registry_backed": false,
+    "process": "portal"
+  },
+  {
+    "name": "portal.legacy_ledger_rows",
+    "default": 200,
+    "old_default": 200,
+    "unit": "rows",
+    "type": "integer",
+    "enforcers": [
+      "portal-broker/portal-broker.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "portal-broker/portal-broker.py",
+      "name": "RUN_LEDGER_MAX_ROWS"
+    },
+    "registry_backed": false,
+    "process": "portal"
+  },
+  {
+    "name": "portal.legacy_team_calls",
+    "default": 4,
+    "old_default": 4,
+    "unit": "calls",
+    "type": "integer",
+    "enforcers": [
+      "native client observation required; portal.rs contract"
+    ],
+    "binding": null,
+    "registry_backed": false,
+    "reason": "native client observation required; portal.rs contract",
+    "process": "native"
+  },
+  {
+    "name": "portal.legacy_team_seconds",
+    "default": 900,
+    "old_default": 900,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "native client observation required; portal.rs contract"
+    ],
+    "binding": null,
+    "registry_backed": false,
+    "reason": "native client observation required; portal.rs contract",
+    "process": "native"
+  },
+  {
+    "name": "portal.long_request",
+    "default": 145,
+    "old_default": 145,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "native client observation required; portal.rs contract"
+    ],
+    "binding": null,
+    "registry_backed": false,
+    "reason": "native client observation required; portal.rs contract",
+    "process": "native"
+  },
+  {
+    "name": "portal.metadata",
+    "default": 8192,
+    "old_default": 8192,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "portal-broker/portal-broker.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "portal-broker/portal-broker.py",
+      "name": "MAX_MESSAGE_METADATA_BYTES"
+    },
+    "registry_backed": false,
+    "process": "portal"
+  },
+  {
+    "name": "portal.page_text",
+    "default": 524288,
+    "old_default": 524288,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "portal-broker/portal-broker.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "portal-broker/portal-broker.py",
+      "name": "MAX_PAGE_TEXT_BYTES"
+    },
+    "registry_backed": false,
+    "process": "portal"
+  },
+  {
+    "name": "portal.pages.approvals",
+    "default": 50,
+    "old_default": 50,
+    "unit": "items",
+    "type": "integer",
+    "enforcers": [
+      "portal-broker/portal-broker.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "portal-broker/portal-broker.py",
+      "name": "LIMIT_APPROVALS"
+    },
+    "registry_backed": false,
+    "process": "portal"
+  },
+  {
+    "name": "portal.pages.conversations",
+    "default": 50,
+    "old_default": 50,
+    "unit": "items",
+    "type": "integer",
+    "enforcers": [
+      "portal-broker/portal-broker.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "portal-broker/portal-broker.py",
+      "name": "LIMIT_CONVERSATIONS"
+    },
+    "registry_backed": false,
+    "process": "portal"
+  },
+  {
+    "name": "portal.pages.memory_search",
+    "default": 50,
+    "old_default": 50,
+    "unit": "items",
+    "type": "integer",
+    "enforcers": [
+      "portal-broker/portal-broker.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "portal-broker/portal-broker.py",
+      "name": "LIMIT_MEMORY_SEARCH"
+    },
+    "registry_backed": false,
+    "process": "portal"
+  },
+  {
+    "name": "portal.pages.messages",
+    "default": 100,
+    "old_default": 100,
+    "unit": "items",
+    "type": "integer",
+    "enforcers": [
+      "portal-broker/portal-broker.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "portal-broker/portal-broker.py",
+      "name": "LIMIT_MESSAGES"
+    },
+    "registry_backed": false,
+    "process": "portal"
+  },
+  {
+    "name": "portal.pages.project_detail",
+    "default": 25,
+    "old_default": 25,
+    "unit": "items",
+    "type": "integer",
+    "enforcers": [
+      "portal-broker/portal-broker.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "portal-broker/portal-broker.py",
+      "name": "MAX_PROJECT_DETAIL_FETCH"
+    },
+    "registry_backed": false,
+    "process": "portal"
+  },
+  {
+    "name": "portal.question_wait",
+    "default": 600,
+    "old_default": 600,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "portal-broker/portal-broker.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "portal-broker/portal-broker.py",
+      "name": "QUESTION_WAIT_SECONDS"
+    },
+    "registry_backed": false,
+    "process": "portal"
+  },
+  {
+    "name": "portal.read_fanout",
+    "default": 20,
+    "old_default": 20,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "portal-broker/portal-broker.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "portal-broker/portal-broker.py",
+      "name": "FANOUT_SECONDS"
+    },
+    "registry_backed": false,
+    "process": "portal"
+  },
+  {
+    "name": "portal.reply",
+    "default": 8388608,
+    "old_default": 8388608,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "portal-broker/portal-broker.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "portal-broker/portal-broker.py",
+      "name": "MAX_REPLY_BYTES"
+    },
+    "registry_backed": false,
+    "process": "portal"
+  },
+  {
+    "name": "portal.request",
+    "default": 262144,
+    "old_default": 262144,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "portal-broker/portal-broker.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "portal-broker/portal-broker.py",
+      "name": "MAX_REQUEST_BYTES"
+    },
+    "registry_backed": false,
+    "process": "portal"
+  },
+  {
+    "name": "portal.request_seconds",
+    "default": 30,
+    "old_default": 30,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "native client observation required; portal.rs contract"
+    ],
+    "binding": null,
+    "registry_backed": false,
+    "reason": "native client observation required; portal.rs contract",
+    "process": "native"
+  },
+  {
+    "name": "portal.rest",
+    "default": 30,
+    "old_default": 30,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "native client observation required; portal.rs contract"
+    ],
+    "binding": null,
+    "registry_backed": false,
+    "reason": "native client observation required; portal.rs contract",
+    "process": "native"
+  },
+  {
+    "name": "question.choices",
+    "default": 4,
+    "old_default": 4,
+    "unit": "choices",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/tools/ask.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/tools/ask.py",
+      "name": "MAX_CHOICES"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "question.wait",
+    "default": 600,
+    "old_default": 600,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/tools/ask.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/tools/ask.py",
+      "name": "DEFAULT_TIMEOUT_S"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "research.claims",
+    "default": 8,
+    "old_default": 8,
+    "unit": "claims",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "RESEARCH_MAX_CLAIMS"
+    },
+    "registry_backed": false,
+    "env": "RESEARCH_MAX_CLAIMS"
+  },
+  {
+    "name": "research.converge_rounds",
+    "default": 3,
+    "old_default": 3,
+    "unit": "rounds",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "RESEARCH_CONVERGE_MAX_ROUNDS"
+    },
+    "registry_backed": false,
+    "env": "RESEARCH_CONVERGE_MAX_ROUNDS"
+  },
+  {
+    "name": "research.return",
+    "default": 2000,
+    "old_default": 2000,
+    "unit": "tokens",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "RESEARCH_RETURN_TOKEN_CEILING"
+    },
+    "registry_backed": false,
+    "env": "RESEARCH_RETURN_TOKEN_CEILING"
+  },
+  {
+    "name": "research.rounds",
+    "default": 3,
+    "old_default": 3,
+    "unit": "rounds",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "RESEARCH_MAX_ROUNDS"
+    },
+    "registry_backed": false,
+    "env": "RESEARCH_MAX_ROUNDS"
+  },
+  {
+    "name": "research.sources",
+    "default": 8,
+    "old_default": 8,
+    "unit": "sources",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "RESEARCH_MAX_SOURCES"
+    },
+    "registry_backed": false,
+    "env": "RESEARCH_MAX_SOURCES"
+  },
+  {
+    "name": "schedule.catchup",
+    "default": 120,
+    "old_default": 120,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "config.PROFILE_SCHEDULE_CATCHUP_SECONDS"
+    },
+    "registry_backed": false,
+    "env": "PROFILE_SCHEDULE_CATCHUP_SECONDS"
+  },
+  {
+    "name": "schedule.concurrent",
+    "default": 4,
+    "old_default": 4,
+    "unit": "runs",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "config.PROFILE_FIRE_CONCURRENCY"
+    },
+    "registry_backed": false,
+    "env": "PROFILE_FIRE_CONCURRENCY"
+  },
+  {
+    "name": "schedule.provider_slot_ttl",
+    "default": 900,
+    "old_default": 900,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/flight/supervisor.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/flight/supervisor.py",
+      "name": "_SLOT_TTL_SECONDS"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "schedule.retention",
+    "default": 7,
+    "old_default": 7,
+    "unit": "days",
+    "type": "integer",
+    "enforcers": [
+      "core.config"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.config",
+      "attribute": "config.PROFILE_FIRE_RETENTION_DAYS"
+    },
+    "registry_backed": false,
+    "env": "PROFILE_FIRE_RETENTION_DAYS"
+  },
+  {
+    "name": "settings.frame",
+    "default": 32768,
+    "old_default": 32768,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/settings_contract.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/settings_contract.py",
+      "name": "MAX_REQUEST"
+    },
+    "registry_backed": false,
+    "authority_class": "credential"
+  },
+  {
+    "name": "settings.key_bytes",
+    "default": 4096,
+    "old_default": 4096,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/settings_contract.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/settings_contract.py",
+      "pattern": "            or len\\(value\\.encode\\('utf-8'\\)\\) > ([0-9_]+(?:\\.[0-9]+)?)"
+    },
+    "registry_backed": false,
+    "authority_class": "credential"
+  },
+  {
+    "name": "settings.key_chars",
+    "default": 1024,
+    "old_default": 1024,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/settings_contract.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/settings_contract.py",
+      "pattern": "    if \\(not isinstance\\(value, str\\) or not 10 <= len\\(value\\) <= ([0-9_]+(?:\\.[0-9]+)?)"
+    },
+    "registry_backed": false,
+    "authority_class": "credential"
+  },
+  {
+    "name": "snapshot.bytes",
+    "default": 33554432,
+    "old_default": 33554432,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workspaces.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/execution/workspaces.py",
+      "name": "MAX_BYTES"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "snapshot.file_bytes",
+    "default": 4194304,
+    "old_default": 4194304,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workspaces.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/execution/workspaces.py",
+      "name": "MAX_FILE"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "snapshot.files",
+    "default": 2048,
+    "old_default": 2048,
+    "unit": "files",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workspaces.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/execution/workspaces.py",
+      "name": "MAX_FILES"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "snapshot.manifest_bytes",
+    "default": 262144,
+    "old_default": 262144,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workspaces.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/execution/workspaces.py",
+      "name": "MAX_MANIFEST"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "tool_jobs.artifact_chunk",
+    "default": 65536,
+    "old_default": 65536,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/tool_jobs/service.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/tool_jobs/service.py",
+      "name": "MAX_READ"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "tool_jobs.generated",
+    "default": 240000,
+    "old_default": 240000,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/tool_jobs/runner.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/tool_jobs/runner.py",
+      "pattern": "    if not isinstance\\(content, str\\) or len\\(content\\.encode\\(\\)\\) > ([0-9_]+(?:\\.[0-9]+)?):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "tool_jobs.task",
+    "default": 16384,
+    "old_default": 16384,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/tool_jobs/service.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/tool_jobs/service.py",
+      "pattern": "        if len\\(task\\.encode\\(\\)\\) > ([0-9_]+(?:\\.[0-9]+)?):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "web.bytes",
+    "default": 1000000,
+    "old_default": 1000000,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/tools/web.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/tools/web.py",
+      "name": "MAX_BYTES"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "web.chars",
+    "default": 20000,
+    "old_default": 20000,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/tools/web.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/tools/web.py",
+      "name": "MAX_CHARS"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "web.redirects",
+    "default": 3,
+    "old_default": 3,
+    "unit": "redirects",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/tools/web.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/tools/web.py",
+      "name": "MAX_REDIRECTS"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "web.results",
+    "default": 8,
+    "old_default": 8,
+    "unit": "items",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/tools/web.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/tools/web.py",
+      "name": "MAX_RESULTS"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "web.timeout",
+    "default": 15,
+    "old_default": 15,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/tools/web.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/tools/web.py",
+      "name": "TIMEOUT_S"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "worker.attempts_default",
+    "default": 32,
+    "old_default": 32,
+    "unit": "attempts",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/job_policy.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/execution/job_policy.py",
+      "name": "DEFAULT_MAX_ATTEMPTS"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "worker.cpu",
+    "default": 200,
+    "old_default": 200,
+    "unit": "percent",
+    "type": "integer",
+    "enforcers": [
+      "deploy/runtime/systemd/bob-worker@.service"
+    ],
+    "binding": {
+      "kind": "systemd",
+      "path": "deploy/runtime/systemd/bob-worker@.service",
+      "directive": "CPUQuota"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "worker.egress_memory",
+    "default": 268435456,
+    "old_default": 268435456,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "deploy/runtime/systemd/bob-egress-proxy@.service"
+    ],
+    "binding": {
+      "kind": "systemd",
+      "path": "deploy/runtime/systemd/bob-egress-proxy@.service",
+      "directive": "MemoryMax"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "worker.egress_open_files",
+    "default": 1024,
+    "old_default": 1024,
+    "unit": "files",
+    "type": "integer",
+    "enforcers": [
+      "deploy/runtime/systemd/bob-egress-proxy@.service"
+    ],
+    "binding": {
+      "kind": "systemd",
+      "path": "deploy/runtime/systemd/bob-egress-proxy@.service",
+      "directive": "LimitNOFILE"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "worker.egress_tasks",
+    "default": 64,
+    "old_default": 64,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "deploy/runtime/systemd/bob-egress-proxy@.service"
+    ],
+    "binding": {
+      "kind": "systemd",
+      "path": "deploy/runtime/systemd/bob-egress-proxy@.service",
+      "directive": "TasksMax"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "worker.installed_seconds",
+    "default": 86400,
+    "old_default": 86400,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "installed worker hello max_timeout required; worker_queue uses negotiated hello"
+    ],
+    "binding": null,
+    "registry_backed": false,
+    "reason": "installed worker hello max_timeout required; worker_queue uses negotiated hello"
+  },
+  {
+    "name": "worker.journal_frame",
+    "default": 8388608,
+    "old_default": 8388608,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "core.worker.journal"
+    ],
+    "binding": {
+      "kind": "runtime",
+      "module": "core.worker.journal",
+      "attribute": "WIRE_LIMIT"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "worker.lease_seconds",
+    "default": 60,
+    "old_default": 60,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflow_controller.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/workflow_controller.py",
+      "pattern": "                await c\\.execute\\(\"UPDATE agent_runs SET lease_until=clock_timestamp\\(\\)\\+interval '([0-9_]+(?:\\.[0-9]+)?) seconds' WHERE lane=\\$1 AND owner=\\$2 AND id=\\$3\",row\\['lane'\\],row\\['owner'\\],row\\['id'\\]\\)"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "worker.memory",
+    "default": 2147483648,
+    "old_default": 2147483648,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "deploy/runtime/systemd/bob-worker@.service"
+    ],
+    "binding": {
+      "kind": "systemd",
+      "path": "deploy/runtime/systemd/bob-worker@.service",
+      "directive": "MemoryMax"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "worker.open_files",
+    "default": 1024,
+    "old_default": 1024,
+    "unit": "files",
+    "type": "integer",
+    "enforcers": [
+      "deploy/runtime/systemd/bob-worker@.service"
+    ],
+    "binding": {
+      "kind": "systemd",
+      "path": "deploy/runtime/systemd/bob-worker@.service",
+      "directive": "LimitNOFILE"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "worker.output",
+    "default": 4194304,
+    "old_default": 4194304,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/worker/contract.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/worker/contract.py",
+      "name": "MAX_OUTPUT"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "worker.presets",
+    "default": [
+      900,
+      1800,
+      3600
+    ],
+    "old_default": [
+      900,
+      1800,
+      3600
+    ],
+    "unit": "seconds",
+    "type": "array",
+    "enforcers": [
+      "bobclaw-core/core/execution/job_policy.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/execution/job_policy.py",
+      "name": "PRESETS"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "worker.request",
+    "default": 1048576,
+    "old_default": 1048576,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/worker/contract.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/worker/contract.py",
+      "name": "MAX_REQUEST"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "worker.slots.effective",
+    "default": 1,
+    "old_default": 1,
+    "unit": "slots",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/job_store.py:slot"
+    ],
+    "binding": {
+      "kind": "workflow_key",
+      "key": "effective_worker_slots",
+      "path": "bobclaw-core/core/execution/limits.py"
+    },
+    "registry_backed": false,
+    "ceiling": 1,
+    "ceiling_source": "single installed lane slot; job_store.py:slot"
+  },
+  {
+    "name": "worker.slots.requested",
+    "default": 1,
+    "old_default": 1,
+    "unit": "slots",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/job_store.py:slot"
+    ],
+    "binding": {
+      "kind": "workflow_key",
+      "key": "effective_worker_slots",
+      "path": "bobclaw-core/core/execution/limits.py"
+    },
+    "registry_backed": false,
+    "ceiling": 1,
+    "ceiling_source": "single installed lane slot; job_store.py:slot"
+  },
+  {
+    "name": "worker.stop_seconds",
+    "default": 5,
+    "old_default": 5,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "deploy/runtime/systemd/bob-worker@.service"
+    ],
+    "binding": {
+      "kind": "systemd",
+      "path": "deploy/runtime/systemd/bob-worker@.service",
+      "directive": "TimeoutStopSec"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "worker.submit_window",
+    "default": 20,
+    "old_default": 20,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/job_store.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/job_store.py",
+      "pattern": "                        profile_revision=profiles\\[r\\['profile'\\]\\], not_after=now \\+ effective, submit_expires_at=now \\+ min\\(([0-9_]+(?:\\.[0-9]+)?), effective\\)\\)"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "worker.tasks",
+    "default": 256,
+    "old_default": 256,
+    "unit": "tasks",
+    "type": "integer",
+    "enforcers": [
+      "deploy/runtime/systemd/bob-worker@.service"
+    ],
+    "binding": {
+      "kind": "systemd",
+      "path": "deploy/runtime/systemd/bob-worker@.service",
+      "directive": "TasksMax"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "worker.timeout_representation",
+    "default": 2147483647,
+    "old_default": 2147483647,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/worker/contract.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/worker/contract.py",
+      "name": "MAX_TIMEOUT"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "worker.uid_range_end_exclusive",
+    "default": 65000,
+    "old_default": 65000,
+    "unit": "UIDs",
+    "type": "integer",
+    "enforcers": [
+      "deploy/runtime/lib/worker.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "deploy/runtime/lib/worker.py",
+      "pattern": "    for uid in range\\(61000, ([0-9_]+(?:\\.[0-9]+)?)\\):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "worker.uid_range_start",
+    "default": 61000,
+    "old_default": 61000,
+    "unit": "UIDs",
+    "type": "integer",
+    "enforcers": [
+      "deploy/runtime/lib/worker.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "deploy/runtime/lib/worker.py",
+      "pattern": "    for uid in range\\(([0-9_]+(?:\\.[0-9]+)?), 65000\\):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.artifact_chunk",
+    "default": 65536,
+    "old_default": 65536,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflows.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/workflows.py",
+      "pattern": "        raw=bytes\\(row\\['bytes'\\]\\); offset=integer\\(a\\.get\\('offset',0\\),0,len\\(raw\\)\\); size=integer\\(a\\.get\\('max_bytes',([0-9_]+(?:\\.[0-9]+)?)\\),1,65536\\)"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.check_timeout",
+    "default": 600,
+    "old_default": 600,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflow_schema.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/workflow_schema.py",
+      "pattern": "        integer\\(c\\['timeout_seconds'\\], 1, ([0-9_]+(?:\\.[0-9]+)?)\\)"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.definition_bytes",
+    "default": 262144,
+    "old_default": 262144,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflow_schema.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/workflow_schema.py",
+      "pattern": "    if size > ([0-9_]+(?:\\.[0-9]+)?):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.dependency_depth",
+    "default": 16,
+    "old_default": 16,
+    "unit": "edges",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflow_output.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/execution/workflow_output.py",
+      "name": "UNIT_DEPTH"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.event_page",
+    "default": 100,
+    "old_default": 100,
+    "unit": "events",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflows.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/workflows.py",
+      "pattern": "        after = number\\(a\\['after_seq'\\],0\\); limit=integer\\(a\\.get\\('limit',([0-9_]+(?:\\.[0-9]+)?)\\),1,100\\)"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.event_wait",
+    "default": 25,
+    "old_default": 25,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-gateway/routers/workflows.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-gateway/routers/workflows.py",
+      "name": "EVENT_WAIT_MAX"
+    },
+    "registry_backed": false,
+    "process": "gateway"
+  },
+  {
+    "name": "workflow.evidence_item_chars",
+    "default": 30000,
+    "old_default": 30000,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflows.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/workflows.py",
+      "pattern": "                if len\\(row\\['content'\\]\\) > ([0-9_]+(?:\\.[0-9]+)?):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.format_repairs",
+    "default": 2,
+    "old_default": 2,
+    "unit": "attempts",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflow_controller.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/workflow_controller.py",
+      "pattern": "                    if answer_number==([0-9_]+(?:\\.[0-9]+)?):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.history_retention.days",
+    "default": 30,
+    "old_default": 30,
+    "unit": "days",
+    "type": "integer",
+    "enforcers": [
+      "A2 history retention enforcer arrives in SW4"
+    ],
+    "binding": null,
+    "registry_backed": false,
+    "reason": "A2 history retention enforcer arrives in SW4"
+  },
+  {
+    "name": "workflow.history_retention.runs",
+    "default": 20,
+    "old_default": 20,
+    "unit": "runs",
+    "type": "integer",
+    "enforcers": [
+      "A2 history retention enforcer arrives in SW4"
+    ],
+    "binding": null,
+    "registry_backed": false,
+    "reason": "A2 history retention enforcer arrives in SW4"
+  },
+  {
+    "name": "workflow.identical_refusals",
+    "default": 3,
+    "old_default": 3,
+    "unit": "refusals",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/agent_turn.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/execution/agent_turn.py",
+      "name": "IDENTICAL_REFUSAL_LIMIT"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.list",
+    "default": 50,
+    "old_default": 50,
+    "unit": "items",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflows.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/workflows.py",
+      "pattern": "        limit = integer\\(a\\.get\\('limit',20\\),1,([0-9_]+(?:\\.[0-9]+)?)\\)"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.max_fixes",
+    "default": 10,
+    "old_default": 10,
+    "unit": "cycles",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflow_schema.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/workflow_schema.py",
+      "pattern": "                    integer\\(s\\['max_fixes'\\], 0, ([0-9_]+(?:\\.[0-9]+)?)\\)"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.no_progress_repeats",
+    "default": 3,
+    "old_default": 3,
+    "unit": "cycles",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflow_controller.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/workflow_controller.py",
+      "pattern": "            if len\\(fingerprints\\)>=([0-9_]+(?:\\.[0-9]+)?) and len\\(set\\(fingerprints\\[-3:\\]\\)\\)==1:"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.output.blocked_question",
+    "default": 30000,
+    "old_default": 30000,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "core.execution.workflow_output"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.execution.workflow_output",
+      "attribute": "VERDICT.fields.question.max"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.output.dependencies",
+    "default": 64,
+    "old_default": 64,
+    "unit": "units",
+    "type": "integer",
+    "enforcers": [
+      "core.execution.workflow_output"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.execution.workflow_output",
+      "attribute": "UNIT.fields.depends_on.max"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.output.evidence_id_chars",
+    "default": 256,
+    "old_default": 256,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "core.execution.workflow_output"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.execution.workflow_output",
+      "attribute": "VERDICT.fields.findings.item.fields.evidence_ids.item.max"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.output.evidence_ids",
+    "default": 64,
+    "old_default": 64,
+    "unit": "IDs",
+    "type": "integer",
+    "enforcers": [
+      "core.execution.workflow_output"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.execution.workflow_output",
+      "attribute": "VERDICT.fields.findings.item.fields.evidence_ids.max"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.output.unit_acceptance",
+    "default": 4000,
+    "old_default": 4000,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "core.execution.workflow_output"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.execution.workflow_output",
+      "attribute": "UNIT.fields.acceptance.max"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.output.unit_brief",
+    "default": 12000,
+    "old_default": 12000,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "core.execution.workflow_output"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.execution.workflow_output",
+      "attribute": "UNIT.fields.brief.max"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.output.unit_title",
+    "default": 120,
+    "old_default": 120,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "core.execution.workflow_output"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.execution.workflow_output",
+      "attribute": "UNIT.fields.title.max"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.output.verdict_detail",
+    "default": 2000,
+    "old_default": 2000,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "core.execution.workflow_output"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.execution.workflow_output",
+      "attribute": "VERDICT.fields.findings.item.fields.detail.max"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.output.verdict_summary",
+    "default": 4000,
+    "old_default": 4000,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "core.execution.workflow_output"
+    ],
+    "binding": {
+      "kind": "runtime_dict",
+      "module": "core.execution.workflow_output",
+      "attribute": "VERDICT.fields.summary.max"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.parallelism",
+    "default": 2,
+    "old_default": 2,
+    "unit": "turns",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflow_controller.py:foreach"
+    ],
+    "binding": {
+      "kind": "workflow_key",
+      "key": "workflow_parallelism",
+      "path": "bobclaw-core/core/execution/limits.py"
+    },
+    "registry_backed": false,
+    "env": "BOB_WORKFLOW_PARALLELISM"
+  },
+  {
+    "name": "workflow.premade_budget.premade-council-build.active_seconds",
+    "default": 10800,
+    "old_default": 10800,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflows.py:coverage",
+      "bobclaw-core/core/execution/workflow_controller.py:validate"
+    ],
+    "binding": {
+      "kind": "premade",
+      "id": "premade-council-build",
+      "key": "active_seconds",
+      "path": "bobclaw-core/core/execution/workflow_premades.json"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.premade_budget.premade-council-build.calls",
+    "default": 150,
+    "old_default": 150,
+    "unit": "calls",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflows.py:coverage",
+      "bobclaw-core/core/execution/workflow_controller.py:validate"
+    ],
+    "binding": {
+      "kind": "premade",
+      "id": "premade-council-build",
+      "key": "calls",
+      "path": "bobclaw-core/core/execution/workflow_premades.json"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.premade_budget.premade-council-build.job_seconds",
+    "default": 5400,
+    "old_default": 5400,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflows.py:coverage",
+      "bobclaw-core/core/execution/workflow_controller.py:validate"
+    ],
+    "binding": {
+      "kind": "premade",
+      "id": "premade-council-build",
+      "key": "job_seconds",
+      "path": "bobclaw-core/core/execution/workflow_premades.json"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.premade_budget.premade-council-build.max_job_attempts",
+    "default": 150,
+    "old_default": 150,
+    "unit": "attempts",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflows.py:coverage",
+      "bobclaw-core/core/execution/workflow_controller.py:validate"
+    ],
+    "binding": {
+      "kind": "premade",
+      "id": "premade-council-build",
+      "key": "max_job_attempts",
+      "path": "bobclaw-core/core/execution/workflow_premades.json"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.premade_budget.premade-plan-build-review-fix.active_seconds",
+    "default": 7200,
+    "old_default": 7200,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflows.py:coverage",
+      "bobclaw-core/core/execution/workflow_controller.py:validate"
+    ],
+    "binding": {
+      "kind": "premade",
+      "id": "premade-plan-build-review-fix",
+      "key": "active_seconds",
+      "path": "bobclaw-core/core/execution/workflow_premades.json"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.premade_budget.premade-plan-build-review-fix.calls",
+    "default": 100,
+    "old_default": 100,
+    "unit": "calls",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflows.py:coverage",
+      "bobclaw-core/core/execution/workflow_controller.py:validate"
+    ],
+    "binding": {
+      "kind": "premade",
+      "id": "premade-plan-build-review-fix",
+      "key": "calls",
+      "path": "bobclaw-core/core/execution/workflow_premades.json"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.premade_budget.premade-plan-build-review-fix.job_seconds",
+    "default": 3600,
+    "old_default": 3600,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflows.py:coverage",
+      "bobclaw-core/core/execution/workflow_controller.py:validate"
+    ],
+    "binding": {
+      "kind": "premade",
+      "id": "premade-plan-build-review-fix",
+      "key": "job_seconds",
+      "path": "bobclaw-core/core/execution/workflow_premades.json"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.premade_budget.premade-plan-build-review-fix.max_job_attempts",
+    "default": 100,
+    "old_default": 100,
+    "unit": "attempts",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflows.py:coverage",
+      "bobclaw-core/core/execution/workflow_controller.py:validate"
+    ],
+    "binding": {
+      "kind": "premade",
+      "id": "premade-plan-build-review-fix",
+      "key": "max_job_attempts",
+      "path": "bobclaw-core/core/execution/workflow_premades.json"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.premade_budget.premade-sprint-board.active_seconds",
+    "default": 86400,
+    "old_default": 86400,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflows.py:coverage",
+      "bobclaw-core/core/execution/workflow_controller.py:validate"
+    ],
+    "binding": {
+      "kind": "premade",
+      "id": "premade-sprint-board",
+      "key": "active_seconds",
+      "path": "bobclaw-core/core/execution/workflow_premades.json"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.premade_budget.premade-sprint-board.calls",
+    "default": 2000,
+    "old_default": 2000,
+    "unit": "calls",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflows.py:coverage",
+      "bobclaw-core/core/execution/workflow_controller.py:validate"
+    ],
+    "binding": {
+      "kind": "premade",
+      "id": "premade-sprint-board",
+      "key": "calls",
+      "path": "bobclaw-core/core/execution/workflow_premades.json"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.premade_budget.premade-sprint-board.job_seconds",
+    "default": 72000,
+    "old_default": 72000,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflows.py:coverage",
+      "bobclaw-core/core/execution/workflow_controller.py:validate"
+    ],
+    "binding": {
+      "kind": "premade",
+      "id": "premade-sprint-board",
+      "key": "job_seconds",
+      "path": "bobclaw-core/core/execution/workflow_premades.json"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.premade_budget.premade-sprint-board.max_job_attempts",
+    "default": 2000,
+    "old_default": 2000,
+    "unit": "attempts",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflows.py:coverage",
+      "bobclaw-core/core/execution/workflow_controller.py:validate"
+    ],
+    "binding": {
+      "kind": "premade",
+      "id": "premade-sprint-board",
+      "key": "max_job_attempts",
+      "path": "bobclaw-core/core/execution/workflow_premades.json"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.recheck",
+    "default": 1,
+    "old_default": 1,
+    "unit": "seconds",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-gateway/routers/workflows.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-gateway/routers/workflows.py",
+      "name": "EVENT_CHECK_INTERVAL"
+    },
+    "registry_backed": false,
+    "process": "gateway"
+  },
+  {
+    "name": "workflow.refusals",
+    "default": 6,
+    "old_default": 6,
+    "unit": "refusals",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/agent_turn.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/execution/agent_turn.py",
+      "name": "REFUSAL_LIMIT"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.stage",
+    "default": 50,
+    "old_default": 50,
+    "unit": "items",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflows.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/workflows.py",
+      "pattern": "        w\\['stages'\\] = stages\\[start:start\\+([0-9_]+(?:\\.[0-9]+)?)\\]"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.text.brief",
+    "default": 12000,
+    "old_default": 12000,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflow_schema.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/workflow_schema.py",
+      "pattern": "        string\\(s\\['brief'\\], 1, ([0-9_]+(?:\\.[0-9]+)?)\\); skills\\(s\\['skills'\\]\\)"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.text.expanded_key",
+    "default": 256,
+    "old_default": 256,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflow_schema.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/workflow_schema.py",
+      "pattern": "            if len\\(prefix \\+ key\\) > ([0-9_]+(?:\\.[0-9]+)?):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.text.gate_prompt",
+    "default": 1000,
+    "old_default": 1000,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflow_schema.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/workflow_schema.py",
+      "pattern": "                string\\(s\\['prompt'\\], 1, ([0-9_]+(?:\\.[0-9]+)?)\\)"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.text.literal",
+    "default": 8192,
+    "old_default": 8192,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflow_schema.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/workflow_schema.py",
+      "pattern": "                if len\\(canonical\\(r\\['literal'\\]\\)\\.encode\\(\\)\\) > ([0-9_]+(?:\\.[0-9]+)?):"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.text.name",
+    "default": 80,
+    "old_default": 80,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflow_schema.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/workflow_schema.py",
+      "pattern": "    string\\(d\\['name'\\], 1, ([0-9_]+(?:\\.[0-9]+)?)\\); string\\(d\\['summary'\\], 0, 1000\\)"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.text.summary",
+    "default": 1000,
+    "old_default": 1000,
+    "unit": "characters",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflow_schema.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/workflow_schema.py",
+      "pattern": "    string\\(d\\['name'\\], 1, 80\\); string\\(d\\['summary'\\], 0, ([0-9_]+(?:\\.[0-9]+)?)\\)"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.total_bytes",
+    "default": 33554432,
+    "old_default": 33554432,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workspaces.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/execution/workspaces.py",
+      "name": "MAX_BYTES"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.units",
+    "default": 64,
+    "old_default": 64,
+    "unit": "units",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflow_schema.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/workflow_schema.py",
+      "pattern": "                integer\\(s\\['max_units'\\], 1, ([0-9_]+(?:\\.[0-9]+)?)\\); integer\\(s\\['width'\\], 1, 16\\)"
+    },
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.wait_capacity",
+    "default": 100,
+    "old_default": 100,
+    "unit": "waits",
+    "type": "integer",
+    "enforcers": [
+      "core/execution/workflow_store.py:wf_open_wait (no admission reservation)"
+    ],
+    "binding": null,
+    "reason": "Not enforced: insertion has no wait reservation; SW3 supplies admission enforcement.",
+    "registry_backed": false
+  },
+  {
+    "name": "workflow.width",
+    "default": 16,
+    "old_default": 16,
+    "unit": "turns",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/execution/workflow_schema.py"
+    ],
+    "binding": {
+      "kind": "source_number",
+      "path": "bobclaw-core/core/execution/workflow_schema.py",
+      "pattern": "                integer\\(s\\['max_units'\\], 1, 64\\); integer\\(s\\['width'\\], 1, ([0-9_]+(?:\\.[0-9]+)?)\\)"
+    },
+    "registry_backed": false
+  }
+]

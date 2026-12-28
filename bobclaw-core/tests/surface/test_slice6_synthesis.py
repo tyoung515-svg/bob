@@ -28,7 +28,7 @@ class _FakeAdapter:
 def _grant(now=0.0, decay=3600.0):
     esc = EscalationRequest(EscalationTier.QUORUM, ["nb-A", "nb-B"], "ambiguous_span")
     req = request_synthesis(esc)
-    return create_synthesis_grant(req, "travis", now=now, decay_seconds=decay, approved=True)
+    return create_synthesis_grant(req, "sam", now=now, decay_seconds=decay, approved=True)
 
 
 # ── D-3 reactive request ─────────────────────────────────────────────────────
@@ -50,7 +50,7 @@ def test_grant_requires_approval():
     esc = EscalationRequest(EscalationTier.QUORUM, ["nb-A", "nb-B"], "x")
     req = request_synthesis(esc)
     with pytest.raises(SynthesisError):
-        create_synthesis_grant(req, "travis", now=0.0, approved=False)   # unapproved → refused
+        create_synthesis_grant(req, "sam", now=0.0, approved=False)   # unapproved → refused
 
 
 def test_grant_scope_and_decay():

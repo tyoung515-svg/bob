@@ -1,6 +1,6 @@
 """BoBClaw Core — SES: missed-keys DECOMPOSITION (V1 · Slice 0 analysis).
 
-Answers the MS#2-retrospective question the V1 SPEC flags as a "needs Travis" input: of the
+Answers the MS#2-retrospective question the V1 SPEC flags as a "needs the owner" input: of the
 recall misses under a key function, what FRACTION is **predicate-drift** (surface morphology
 — recoverable by Slice-1 predicate lemmatization) vs **subject-drift** (recoverable by
 Slice-3 entity linking) vs **unexplained** (no near-match in the extractor output)? This

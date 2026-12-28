@@ -3,21 +3,9 @@ import uuid
 
 import pytest
 
-from tests.test_builder_postgres import builder as base_builder, mode
+from tests.test_builder_postgres import builder, mode
 from tests.test_durable_runs_v2 import pg
 from core.execution.models import ExecutionError
-
-
-@pytest.fixture
-async def builder(base_builder):
-    h=base_builder
-    # The shared disposable fixture intentionally creates minimal project/chat
-    # tables. Add only the production columns this feature exercises.
-    await h.pg.execute('''ALTER TABLE projects ADD COLUMN name TEXT DEFAULT 'Fixture',
-        ADD COLUMN description TEXT, ADD COLUMN default_face_id TEXT;
-        ALTER TABLE conversations ADD COLUMN face_id TEXT, ADD COLUMN updated_at TIMESTAMPTZ DEFAULT now();
-        CREATE TABLE messages(id UUID PRIMARY KEY,conversation_id UUID,role TEXT,content TEXT,metadata JSONB);''')
-    return h
 
 
 async def create(h, name='New project'):

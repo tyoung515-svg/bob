@@ -86,7 +86,8 @@ def runtime(tmp_path, monkeypatch):
     root = tmp_path / "new-lane/bob-memory"
     root.mkdir(parents=True)
     (root / "lane.env").write_text('BOB_DEFAULT_OWNER="new-lane"\n')
-    monkeypatch.setattr(model, "visible_openai_models", lambda root, **kwargs: ["account-default", "gpt-6.1-sol"])
+    monkeypatch.setattr(model, "visible_openai_models", lambda root, **kwargs: [
+        {'slug': 'account-default'}, {'slug': 'gpt-6.1-sol'}])
     model.restarts = []
     monkeypatch.setattr(model, "systemctl", lambda *a: model.restarts.append(a))
     return model, common, root

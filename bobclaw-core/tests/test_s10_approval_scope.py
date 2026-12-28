@@ -149,8 +149,10 @@ async def test_owner_allow_session_persists_every_segment_and_cannot_migrate_ses
     auth = Authority('lane','owner','owner',{},'portal')
     await builder.approve(auth,{'approval_id':'approval','decision':'allow_session','request_key':'request'})
     inserts = [call.args for call in c.execute.call_args_list if 'INSERT INTO builder_allowances' in call.args[0]]
-    assert len(inserts) == 2
-    assert {i[-1] for i in inserts} == set(allowance_keys('command',row['detail']))
+    from core.builder.service import NO_VERSION_ALLOWANCE
+    assert len(inserts) == 3
+    assert {i[-1] for i in inserts} == set(allowance_keys('command',row['detail'])) | {NO_VERSION_ALLOWANCE}
+    assert not session_allowed('command',row['detail'],[NO_VERSION_ALLOWANCE])
     assert all(i[1:5] == ('lane','owner',mode['conversation_id'],'session') for i in inserts)
     mode['session_id'] = 'new-session'
     with pytest.raises(ExecutionError,match='builder_session_expired'):

@@ -8,7 +8,7 @@ the NEW in-loop LLM audit, the external-scorer bridge, the sweep runner + result
 
 SCOPE FENCE (MS5-P1): BUILD ONLY. No live benchmark sweep, no live dataset download, no
 spend wiring, no merge — those (SPEC §10 acceptance: B0-floor / uplift-triple / real-cost
-capture) require the LIVE sweep = Travis's, deferred. This package proves the PLUMBING.
+capture) require the LIVE sweep = the owner's, deferred. This package proves the PLUMBING.
 
 Additive by construction: it reuses the existing build-pipeline building blocks and the
 council nodes (by reference), and touches NO existing module — so ``audit=off`` is

@@ -12,6 +12,7 @@ from pathlib import Path
 import uuid
 
 from core.execution.models import Authority, ExecutionError, integer, only
+from core.install_profile import build_version, pc_connection, profile
 from core.portal_resources import ResourceError, relative_parts, safe_open, scope_allows
 from core.builder import files
 
@@ -27,10 +28,14 @@ SOURCE_ROOTS = {
     'runtime-library': Path('/usr/local/lib/bob_runtime'),
 }
 SOURCE_SUFFIXES = {'.py', '.md', '.yaml', '.yml', '.toml', '.json', '.sh', '.ps1',
-                   '.service', '.socket', '.timer', '.conf', '.txt', '.ini'}
+                   '.service', '.socket', '.timer', '.conf', '.txt', '.ini', '.sql', '.j2', '.Dockerfile'}
 SOURCE_NAMES = {'Containerfile', 'Makefile', 'bob-firstboot', 'bob-lane', 'bob-health',
     'bob-embedder', 'bob-broker', 'bob-model', 'bob-settings', 'bob-token-renew',
     'bob-project-folder', 'bob-runtime'}
+SOURCE_SEARCH_ENTRIES = 4096
+SOURCE_SEARCH_BYTES = 24 * 1024 * 1024
+SOURCE_SEARCH_FILE_BYTES = 4 * 1024 * 1024
+SOURCE_SEARCH_MATCHES = 100
 
 
 def redact(value):
@@ -109,50 +114,119 @@ def source_read(root, path, offset=0, max_bytes=65536):
             'next_offset': offset + len(data), 'truncated': offset + len(data) < size}
 
 
-def source_search(root, pattern, glob='*', scope=None):
-    """Bounded literal search; no attacker-controlled regex in the core process."""
-    if not isinstance(pattern, str) or not 1 <= len(pattern) <= 512 or not isinstance(glob, str) or len(glob)>512:
-        raise ExecutionError('invalid_search')
-    matches, pending, visited, remaining = [], [''], 0, 4*1024*1024
-    truncated = False
+def source_candidates(root, path, glob, scope):
+    pending = [(path, source_parts(path, empty=True))]
+    candidates, missed = [], []
+    visited = 0
     while pending:
-        path = pending.pop()
-        for name in source_listing(root, path, scope)['items']:
-            visited += 1
-            if visited > 2048 or remaining <= 0:
-                return {'matches': matches, 'truncated': True, 'search_kind': 'literal'}
-            child = '/'.join(filter(None, (path, name)))
-            if scope is not None and not scope_allows(scope, root/child):
-                continue
-            try:
-                with safe_open(root, source_parts(child), directory=True):
-                    pass
-            except ResourceError:
-                if not fnmatch.fnmatchcase(child, glob):
+        folder, parts = pending.pop()
+        try:
+            with safe_open(root, parts, directory=True) as (fd, target, _):
+                with os.scandir(fd if fd is not None else target) as entries:
+                    for entry in entries:
+                        if visited == SOURCE_SEARCH_ENTRIES:
+                            missed.append(('entry_limit', folder or '.'))
+                            missed.extend(('entry_limit', name) for name, _ in pending)
+                            return sorted(candidates), missed
+                        visited += 1
+                        child = '/'.join((*parts, entry.name))
+                        try:
+                            child_parts = source_parts(child)
+                        except ResourceError:
+                            continue
+                        if scope is not None and not scope_allows(scope, root / child):
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.append((child, child_parts))
+                        elif (Path(entry.name).suffix in SOURCE_SUFFIXES or entry.name in SOURCE_NAMES):
+                            if fnmatch.fnmatchcase(child, glob) and entry.is_file(follow_symlinks=False):
+                                candidates.append((child, child_parts))
+        except ResourceError:
+            if folder == path:
+                raise
+            missed.append(('directory_unavailable', folder))
+    return sorted(candidates), missed
+
+
+def source_search(root, pattern, glob='*', scope=None, *, path=''):
+    """Bounded literal search over whole, permitted source files."""
+    if (not isinstance(pattern, str) or not 1 <= len(pattern) <= 512
+            or not isinstance(glob, str) or len(glob) > 512):
+        raise ExecutionError('invalid_search')
+    candidates, missed = source_candidates(root, path, glob, scope)
+    inventory_complete = not missed
+    matches, searched, bytes_read = [], 0, 0
+    for index, (child, parts) in enumerate(candidates):
+        if bytes_read == SOURCE_SEARCH_BYTES:
+            missed.extend(('byte_limit', name) for name, _ in candidates[index:])
+            break
+        try:
+            with safe_open(root, parts) as (fd, _, info):
+                if info.st_nlink != 1 or (os.name == 'posix' and (info.st_uid != 0 or info.st_mode & 0o022)):
+                    # source_read refuses these files. Leaving them out without a word made a
+                    # search of an install whose files were all group-writable answer "no matches".
+                    missed.append(('source_protection_required', child))
                     continue
-                try:
-                    result = source_read(root, child, max_bytes=min(65536, remaining))
-                except ResourceError:
+                if info.st_size > SOURCE_SEARCH_FILE_BYTES:
+                    missed.append(('file_size_limit', child))
                     continue
-                remaining -= min(result['size'], 65536)
-                truncated |= result['truncated']
-                for number, line in enumerate(result['content'].splitlines(), 1):
-                    if pattern in line:
-                        matches.append({'path': child, 'line': number, 'text': line[:500]})
-                        if len(matches) == 100:
-                            return {'matches': matches, 'truncated': True, 'search_kind': 'literal'}
+                if info.st_size > SOURCE_SEARCH_BYTES - bytes_read:
+                    missed.append(('byte_limit', child))
+                    continue
+                data = os.read(fd, info.st_size)
+                bytes_read += len(data)
+                if len(data) != info.st_size or os.fstat(fd).st_size != info.st_size:
+                    missed.append(('file_changed', child))
+                    continue
+        except ResourceError:
+            missed.append(('file_unavailable', child))
+            continue
+        if b'\x00' in data:
+            continue
+        text = redact(data.decode('utf-8', 'replace'))
+        hit = text.find(pattern)
+        if hit >= 0:
+            offset = 0
+            for number, line in enumerate(text.splitlines(keepends=True), 1):
+                column = hit - offset
+                offset += len(line)
+                if hit < offset:
+                    start = max(0, column - 80) if column + len(pattern) > 500 else 0
+                    matches.append({'path': child, 'line': number, 'text': line.rstrip('\r\n')[start:start+500]})
+                    hit = text.find(pattern, offset)
+                    if hit < 0:
+                        break
+                    if len(matches) == SOURCE_SEARCH_MATCHES:
+                        break
+        if len(matches) == SOURCE_SEARCH_MATCHES:
+            if hit >= 0:
+                missed.append(('match_limit', child))
             else:
-                pending.append(child)
-    return {'matches': matches, 'truncated': truncated, 'search_kind': 'literal'}
-
-
-def build_version():
-    from core.guide import public_id
-    try:
-        data = json.loads(Path('/etc/bob/runtime-version').read_text(encoding='utf-8'))
-        return {k: public_id(data.get(k)) for k in ('build_id', 'git_rev')}
-    except (OSError, ValueError, AttributeError):
-        return {'build_id': 'unknown', 'git_rev': 'unknown'}
+                searched += 1
+            missed.extend(('match_limit', name) for name, _ in candidates[index+1:])
+            break
+        searched += 1
+    result = {'matches': matches, 'truncated': bool(missed), 'search_kind': 'literal',
+              'search_incomplete': None}
+    if missed:
+        total = str(len(candidates)) if inventory_complete else f'at least {len(candidates)}'
+        reasons = {reason for reason, _ in missed}
+        advice = 'Narrow the folder path or glob and rerun, or use bob_source_read for a known file.'
+        if 'source_protection_required' in reasons:
+            unprotected = sum(reason == 'source_protection_required' for reason, _ in missed)
+            advice = (f'{unprotected} files were not searched because the installed copy is not protected '
+                      '(not owned by root, writable by group or others, or hard-linked), so their content '
+                      'cannot be trusted as the installed source. An empty result here does not mean the '
+                      'text is absent. This is a fault of the installation, not of the query: report it '
+                      'instead of retrying.' + ('' if reasons == {'source_protection_required'} else ' ' + advice))
+        result['search_incomplete'] = {
+            'message': f'Search stopped after fully searching {searched} of {total} candidate files. ' + advice,
+            'searched_files': searched, 'known_candidate_files': len(candidates),
+            'inventory_complete': inventory_complete,
+            'reasons': sorted(reasons),
+            'unsearched_examples': list(dict.fromkeys(name for _, name in missed))[:8],
+        }
+    return result
 
 
 async def authorize(auth):
@@ -246,7 +320,7 @@ class Inspection:
             'project_files_search': {'project_id','pattern','glob'}, 'project_git': {'project_id'},
             'bob_installation': set(), 'bob_source_list': {'component','path'},
             'bob_source_read': {'component','path','offset','max_bytes'},
-            'bob_source_search': {'component','pattern','glob'},
+            'bob_source_search': {'component','pattern','glob','path'},
         }
         only(args, fields[operation])
         if operation == 'projects_list':
@@ -321,7 +395,11 @@ class Inspection:
                 scoped(auth,root/args['path'])
                 result = await asyncio.to_thread(source_read, root, args.get('path'), args.get('offset',0), args.get('max_bytes',65536))
             else:
-                result = await asyncio.to_thread(source_search, root, args.get('pattern'), args.get('glob','*'),scope)
+                path = args.get('path', '')
+                source_parts(path, empty=True)
+                scoped(auth, root / path)
+                result = await asyncio.to_thread(source_search, root, args.get('pattern'),
+                                                 args.get('glob', '*'), scope, path=path)
             return {'component': component, 'version': build_version(), **result}
         return await self.installation(auth, visible_faces)
 
@@ -339,8 +417,9 @@ class Inspection:
         return result
 
     async def installation(self, auth, visible_faces):
+        from core.channel_state import installation_channels
         from core.faces.registry import get_default_registry
-        from core.guide import render, public_id, public_text
+        from core.guide import public_id, public_text
         from core.execution.workflows import PREMADES
         registry = get_default_registry()
         faces = [f for f in registry.all_faces() if f.id in visible_faces]
@@ -353,23 +432,26 @@ class Inspection:
             from types import SimpleNamespace
             backends = json.loads((await backends_catalog(SimpleNamespace(app={ROUTER_KEY:LocalModelRouter()}))).text)
         models = {b['backend']:b.get('model') for b in backends}
-        topics = {}
-        for topic in ('models','permissions','workflows','tasks-library-runs','extending-bob'):
-            topics[topic] = (await render(topic, registry=registry, visible_faces=[f.id for f in faces],backend_rows=backends))['content']
-        # No connection heartbeat exists in the core PC transport. Enrollment or
-        # a historical request is not evidence that the native app is connected.
+        assigned = {}
+        if configured_mode():
+            from core.agent_models import view
+            assigned = {row['id']:row for row in view(backends,registry)['agents']}
         saved = await self.admission_workflows(auth)
-        return {'version':build_version(), 'agents':[{'id':public_id(f.id), 'default_backend':public_id(f.preferred_backend or 'automatic'),
-                'default_model':public_id(models.get(f.preferred_backend) or 'configured-default'),
+        version = build_version()
+        return {'version':version, 'profile':profile(version),
+                'agents':[{'id':public_id(f.id), 'default_backend':public_id(f.preferred_backend or 'automatic'),
+                'default_model':public_id(assigned.get(f.id, {}).get('effective', {}).get('model') or models.get(f.preferred_backend) or 'configured-default'),
+                 **({k:assigned[f.id][k] for k in ('assignment','effective','source','runnable','reason')} if f.id in assigned else {}),
                 'pinned_models':{p:public_id(getattr(f,p,{}).get('model')) for p in ('cc_posture','agy_posture','codex_posture','pi_posture') if getattr(f,p,{}).get('model')}} for f in faces],
             'skills':{public_id(f.id):[{**s,'summary':public_text(redact(s['summary']),1000)} for s in registry.list_skills(f.id)] for f in faces},
             'premade_workflows':[{'id':k,'name':v['name']} for k,v in PREMADES.items()],
             'saved_workflows':{'items':[{'id':r['id'],'revision':r['revision'],
                 'name':public_text(redact(r.get('definition',{}).get('name',r.get('name','')))),
                 'available':r.get('available')} for r in saved['items']], 'next_cursor':saved.get('next_cursor')},
-            'pc':{'connected':None, 'connection_evidence':'This build has no server-visible native connection heartbeat.',
+            'pc':{**pc_connection(auth.lane, auth.owner),
                 'access':'Native Windows approval is required per agent and task. Grants last at most two hours, or thirty minutes in PC Yolo. Stop, task end, mode change, logout or revoke ends access sooner. Reconnecting does not renew it. Pending requests expire after 600 seconds; commands are limited to 600 seconds.'},
-            'guide':topics}
+            'guide_topics':['models','permissions','workflows','tasks-library-runs','extending-bob'],
+            'channels':installation_channels()}
 
     async def admission_workflows(self, auth):
         from core.workflow_surface import WorkflowSurface

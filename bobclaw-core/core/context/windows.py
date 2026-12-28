@@ -173,3 +173,26 @@ def history_budget_tokens(limits: BackendLimits) -> int:
         # Leave 20% of a hard cap for the system prompt, recalled memory and the new user turn.
         budget = min(budget, int(cap * 0.8 / CHARS_PER_TOKEN))
     return max(budget, 1_000)
+
+
+def cli_window(backend: str, model: str | None = None) -> int:
+    """Use the selected CLI model, falling back to the smaller Codex window."""
+    model = (model or "").lower()
+    if backend == "codex_code":
+        window = 500_000 if model in {"gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra"} else 272_000
+    else:
+        window = 200_000 if "haiku" in model else 1_000_000
+    return min(window, limits_for(backend).window_tokens)
+
+
+def cli_tokens(text: str, backend: str | None = None) -> int:
+    """Estimate a little high. Rates measured on real calls, December 2026.
+
+    Claude: code 2.5 characters per token, Thai about 1.1, an emoji about 3 tokens.
+    GPT needs far fewer: English and code at most 1 in 3, Thai 1 in 1.5, an emoji 2.
+    """
+    size = len(text) if text.isascii() else len(text.encode("utf-8", "replace"))
+    extra = 0 if size == len(text) else len(text.encode("utf-16-le", "replace")) // 2 - len(text)
+    if backend == "codex_code":
+        return (len(text) + size + 7 * extra + 5) // 6
+    return (40 * len(text) + 27 * (size - len(text)) + 180 * extra + 99) // 100

@@ -185,13 +185,16 @@ async def test_server_debate_converge_custom_then_updates_emits_once(monkeypatch
 
 async def test_server_ground_error_emits_one_error_frame(monkeypatch):
     """The ceiling-notice path (Refinement 1): ground returns out['error'] →
-    the relay emits exactly one error SSE frame (not a chunk)."""
+    the relay emits exactly one error SSE frame. The same plain sentence is
+    the reply's only text, for clients that show no error frames."""
     items = [
-        ("updates", {"ground": {"error": "Council cost ceiling reached ..."}}),
+        ("updates", {"ground": {"error": "Council cost ceiling reached ...",
+                                "error_type": "budget_used"}}),
     ]
     resp = await _run_relay(monkeypatch, items)
     errors = [e for e in resp.events() if e.get("type") == "error"]
     chunks = [e for e in resp.events() if e.get("type") == "chunk"]
     assert len(errors) == 1
-    assert "ceiling" in errors[0]["message"].lower()
-    assert chunks == []
+    assert errors[0]["message"] == "This reply used up its budget."
+    assert errors[0]["failure"]["code"] == "budget_used"
+    assert [c["content"] for c in chunks] == ["This reply used up its budget."]

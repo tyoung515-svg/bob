@@ -1,5 +1,6 @@
 """Separately signed, invocation-local workflow authority. No owner sessions."""
 from contextvars import ContextVar
+import asyncio
 import hmac
 import logging
 import re
@@ -9,8 +10,9 @@ from aiohttp import web
 from core.permissions import canonical_pipe_json, compute_scope_vouch
 from core.execution.models import Authority, ExecutionError, only
 
-READ_OPERATIONS = frozenset({'catalog', 'list', 'get', 'run', 'report'})
-ASSISTANT_OPERATIONS = READ_OPERATIONS | {'propose', 'message', 'stop'}
+READ_OPERATIONS = frozenset({'catalog', 'list', 'get', 'run', 'events', 'report'})
+ASSISTANT_OPERATIONS = READ_OPERATIONS | {'propose', 'message', 'stop', 'notifications'}
+INSPECTION_FACE_LIMIT = 32
 current = ContextVar('workflow_invocation', default=None)
 router = web.RouteTableDef()
 
@@ -25,7 +27,8 @@ def valid(value, proof, secret, *, owner, conversation, face):
                 or set(value) not in ({'authority', 'conversation_id', 'face_id', 'iat', 'exp'},
                     {'authority', 'conversation_id', 'face_id', 'iat', 'exp', 'inspection_faces'})
                 or ('inspection_faces' in value and (not isinstance(value['inspection_faces'],list)
-                    or len(value['inspection_faces'])>32 or any(not isinstance(f,str) for f in value['inspection_faces'])))
+                    or len(value['inspection_faces'])>INSPECTION_FACE_LIMIT
+                    or any(not isinstance(f,str) for f in value['inspection_faces'])))
                 or face not in {'assistant', 'planner', 'orchestrator'} or value['face_id'] != face
                 or not isinstance(conversation, str) or not conversation
                 or value['conversation_id'] != conversation or value['authority']['owner'] != owner
@@ -54,6 +57,19 @@ async def dispatch(admission, value, operation, args):
     """Called only after verifying the gateway signature and current authority."""
     from core.workflow_surface import WorkflowSurface
     face = value['face_id']
+    auth = Authority(**value['authority'])
+    if auth.channel_principal:
+        import os
+        from core.channel_state import channel_current
+        if not channel_current({'sub':auth.owner,'channel_kind':auth.channel_kind,
+                'channel_generation':auth.channel_generation,'approvals':auth.channel_approvals}):
+            raise ExecutionError('channel_not_allowed',403)
+        # Reads and proposal preparation only. The model cannot dispatch a start,
+        # stop or message using the conversation invocation as owner authority.
+        if operation not in READ_OPERATIONS and not (operation=='propose'
+                and auth.channel_approvals=='decide' and auth.channel_account_stated
+                and os.environ.get('BOB_OWNER_WORK_APPROVAL')=='signed_in_user'):
+            raise ExecutionError('channel_not_allowed',403)
     allowed = ASSISTANT_OPERATIONS if face in {'assistant', 'planner'} else READ_OPERATIONS if face == 'orchestrator' else ()
     if operation not in allowed:
         raise ExecutionError('not_found', 404)
@@ -64,10 +80,26 @@ async def dispatch(admission, value, operation, args):
     arguments = {**args, 'contract_version': 1}
     if operation == 'propose':
         arguments['origin_conversation_id'] = origin
+    if operation == 'run':
+        arguments['view'] = 'stage' if 'stage_key' in arguments else 'summary'
+    if operation == 'report':
+        arguments['view'] = 'report'
+    if operation == 'events':
+        wait = arguments.pop('wait', 0)
+        if type(wait) not in {int,float} or not 0 <= wait <= 5:
+            raise ExecutionError('invalid_args')
+        arguments['view'] = 'summary'
+        deadline = asyncio.get_running_loop().time()+wait
+        while True:
+            if value['exp'] <= time.time():
+                raise ExecutionError('workflow_context_unavailable',403)
+            result = await service.command(auth,'workflows.events',arguments)
+            remaining=deadline-asyncio.get_running_loop().time()
+            if result['events'] or remaining <= 0:
+                return result
+            await asyncio.sleep(min(1,remaining))
     result = await service.command(Authority(**value['authority']),
         'workflows.' + ('run' if operation == 'report' else operation), arguments)
-    if operation == 'report':
-        return {'report': result['run']['report']}
     if operation == 'propose':
         p = result['proposal']
         result['action'] = {'type': 'workflow', 'title': p['coverage']['definition']['name'],

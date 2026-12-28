@@ -335,6 +335,7 @@ async def _converge(
     }
     if error is not None:
         out["error"] = error
+        out["error_type"] = "budget_used"  # only the cost ceiling comes this way
     pending = state.get("council_pending_answer") or {}
     if pending.get("content"):
         from core.nodes.synthesize import emit_synthesis
@@ -408,7 +409,7 @@ async def grounding_node(state: dict) -> dict:
     # breach, OR we have already breached, fail loud to the human with the best
     # handoff so far. (Checked BEFORE the spawn so the breach itself is bounded.)
     projected_cost = prior_cost + GROUNDING_SPAWN_USD
-    if prior_cost >= max_usd or projected_cost > max_usd:
+    if max_usd is not None and (prior_cost >= max_usd or projected_cost > max_usd):
         # Distinguish a genuine mid-run breach (already spent up to the ceiling)
         # from a MISCONFIGURED ceiling that can't even fund one grounding spawn
         # (max_usd < GROUNDING_SPAWN_USD): the latter means grounding NEVER ran

@@ -146,3 +146,45 @@ async def test_team_with_lapsed_seat_fails_before_any_model_call(client,monkeypa
  body=await r.json();assert body['error']['code']=='team_seat_unavailable'
  assert body['error']['detail']['seats']==['bob-kimi-k3']
  assert call.await_count==0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('code,partial,status', [
+ ('model_provider_error', False, 502), ('model_unreachable', True, 502),
+ ('model_offline', False, 503), ('model_output_limit', True, 200),
+ ('steps_limit', True, 200), ('model_output_limit', False, 502),
+])
+async def test_provider_and_team_completion_failure(client, monkeypatch, code, partial, status):
+ from unittest.mock import AsyncMock
+ from core.backends.provider_failure import reply_failure
+ pool = AsyncMock()
+ pool.fetchrow.return_value = {'id': 'conversation'}
+ client.app[svc.POSTGRES_POOL_KEY] = pool
+ monkeypatch.setattr(svc, '_verify_conversation_access', AsyncMock(return_value=True))
+ monkeypatch.setattr(svc, '_get_conversation_history', AsyncMock(return_value=[]))
+ monkeypatch.setattr(svc, '_save_message', AsyncMock())
+ problem = reply_failure(code, partial=partial)
+ calls = []
+ async def stream(sink, cid, frame, *args):
+  calls.append(frame)
+  failed = len(calls) in (1, 3)
+  text = ('First words' if partial else problem['text']) if failed else '{"tasks":["check"]}'
+  await sink.send_json(dict(type='chunk', content=text))
+  await sink.send_json(dict(type='message_complete', failure=problem if failed else None))
+ monkeypatch.setattr(svc, '_stream_chat_to_client', stream)
+ r = await client.post('/v1/chat/completions', headers=headers(),
+                       json={'model':'bob-ds-flash','messages':[{'role':'user','content':'hi'}]})
+ reply = await r.json()
+ run = await client.post('/agent-services/runs', headers=headers(),
+                         json={'team':'balance-budget','task':'fixture'})
+ rid = (await run.json())['id']
+ await svc.tasks(client.app)[rid]
+ receipt = await (await client.get('/agent-services/runs/'+rid, headers=headers())).json()
+ if status == 200:
+  assert receipt['status'] == 'completed' and receipt['receipts'][1]['output'] == 'First words'
+  assert r.status == 200 and reply['choices'][0]['message']['content'] == 'First words'
+ else:
+  expected = 'local_backend_unavailable' if status == 503 else code
+  assert receipt['status'] == 'failed' and receipt['error'] == expected
+  assert len(calls) == 3 and len(receipt['receipts']) == 1
+  assert r.status == status and reply['error']['code'] == expected

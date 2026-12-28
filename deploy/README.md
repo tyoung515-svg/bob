@@ -1,6 +1,6 @@
 # Deployment helpers
 
-For a new BoB 0.99.1 installation, use [AGENTS-SETUP.md](../AGENTS-SETUP.md).
+For a new BoB 0.99.2 installation, use [AGENTS-SETUP.md](../AGENTS-SETUP.md).
 The Windows installer uses the image in [runtime/](runtime/README.md).
 The root Compose file provides datastores; it does not run core or gateway.
 

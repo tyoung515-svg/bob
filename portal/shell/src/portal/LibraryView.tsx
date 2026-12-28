@@ -1,3 +1,5 @@
+import { Protected } from './look/Protected';
+import { ListState } from './ListState';
 import { ReadFaultText } from './provider-restart';
 // Library (owner request 2026-11-02): a Steam/Xbox-style home for the apps and
 // workflows Bob builds — browse, launch, open in the Workspace, and hand to an
@@ -5,7 +7,7 @@ import { ReadFaultText } from './provider-restart';
 // The Workflow builder sketches what you want for the agent; it is not wired.
 import { useEffect, useRef, useState } from 'react';
 import type { PortalClient } from './portal-client';
-import { toPortalError } from './portal-protocol';
+import { portalMessage, toPortalError } from './portal-protocol';
 import type { PortalError, Project } from './portal-protocol';
 import { KIND_LABEL, STATUS_LABEL, newApp, newSketch } from './library';
 import type { AppKind, AppStatus, LibraryApp, LibraryStore, Sketch } from './library';
@@ -13,28 +15,45 @@ import { moveCard } from './board';
 import type { BoardStore } from './board';
 import { WorkflowSketch } from './WorkflowSketch';
 import { WorkflowLibrary } from './WorkflowLibrary';
+import { initialStyle } from './look/resolve';
+import { useLook } from './look/store';
 import { ago, hue, initials } from './agents';
+import { LibraryPage, coverUrl } from './LibraryPage';
+import { workError, type WorkDesk } from './work-desk';
+import type { App } from './work-protocol';
 import { LibraryResult } from './SaveToLibrary';
 
 export type AppAsk = 'drive' | 'manage' | 'fix';
 
-function Cover({ app, big = false }: { app: Pick<LibraryApp, 'id' | 'name' | 'kind'>; big?: boolean }) {
-  const h = hue(app.name || app.id);
+function Cover({ app, desk, big = false }: { desk?:WorkDesk|null; app: Pick<LibraryApp, 'id' | 'name' | 'kind'>; big?: boolean }) {
+  const { palette } = useLook();
+  const [url,setUrl]=useState('');
+  const sha=desk?.store.snapshot.library.find(a=>a.id===app.id)?.picture_sha256;
+  useEffect(()=>{
+    let alive=true; setUrl('');
+    if(sha && desk) void coverUrl(desk,app.id,sha).then(src=>{if(alive)setUrl(src);});
+    return ()=>{alive=false;};
+  },[desk,desk?.online,sha,app.id]);
+  if(url) return <img className={'lib-cover'+(big?' big':'')} alt="" src={url}/>;
   return (
     <div
+      style={initialStyle(palette.action,hue(app.id))}
       className={`lib-cover ${app.kind}${big ? ' big' : ''}`}
-      style={{ background: `linear-gradient(135deg, hsl(${h} 45% 30%), hsl(${(h + 50) % 360} 40% 16%))` }}
       aria-hidden="true"
     >
-      <span>{initials(app.name || '?')}</span>
+      <span>{desk?Array.from(app.name).slice(0,2).join('').toUpperCase():initials(app.name || '?')}</span>
     </div>
   );
 }
 
-type Form = { mode: 'new' | 'add' | 'edit'; app: LibraryApp; idea: string };
+function launched(at:string) {
+  const since=ago(at);
+  return since==='now'?since:since+' ago';
+}
+type Form = { projectId?:string; base?:App; prior?:LibraryApp; mode: 'new' | 'add' | 'edit'; app: LibraryApp; idea: string };
 
 export function LibraryView({
-  client,
+  client,desk,target,onTarget,
   store,
   boardStore,
   onPlan,
@@ -43,7 +62,7 @@ export function LibraryView({
   onOpenFolder,
   onOpenProjects,
 }: {
-  client: PortalClient;
+  client: PortalClient;desk?:WorkDesk|null;target?:string;onTarget?:()=>void;
   store: LibraryStore;
   boardStore: BoardStore;
   /** A new app's first PM session, inside its new server project. */
@@ -54,40 +73,60 @@ export function LibraryView({
   onOpenProjects: () => void;
 }) {
   const [tab, setTab] = useState<'library' | 'workflows' | 'builder'>('library');
-  const [apps, setApps] = useState<LibraryApp[]>([]);
+  const [legacyApps, setApps] = useState<LibraryApp[]>([]);
   const [sketches, setSketches] = useState<Sketch[]>([]);
-  const [projects, setProjects] = useState<Project[]>([]);
+  const [legacyProjects, setProjects] = useState<Project[]>([]);
+  const apps=desk?.apps??legacyApps;
+  const projects=desk?.store.snapshot.projects??legacyProjects;
+  const offline=!!desk&&!desk.online;
   const [selected, setSelected] = useState<string | null>(null);
   const [sketchId, setSketchId] = useState<string | null>(null);
   const [kindFilter, setKindFilter] = useState<AppKind | 'all'>('all');
   const [search, setSearch] = useState('');
+  useEffect(()=>{if(target) {setSelected(target);onTarget?.();}},[target]);
   const [form, setForm] = useState<Form | null>(null);
+  const [saving,setSaving]=useState(false);
   const [error, setError] = useState<PortalError | null>(null);
   const [message, setMessage] = useState('');
+  const [attempt,retry] = useState(0);
+  const [appsRead,readApps] = useState<'loading'|'ready'|PortalError>('loading');
+  const [sketchesRead,readSketches] = useState<'loading'|'ready'|PortalError>('loading');
+  useEffect(()=>{if(offline) setTab('library');},[offline]);
   const saveTimer = useRef<number | null>(null);
 
   useEffect(() => {
-    void store.apps().then(setApps).catch((e: unknown) => setMessage(`The library could not be read: ${String(e)}`));
+    readApps('loading');
+    readSketches('loading');
+    if(desk) readApps('ready');
+    else void store.apps().then(rows => {setApps(rows);readApps('ready');}).catch(e=>readApps(toPortalError(e)));
     void store
       .sketches()
       .then((rows) => {
+        readSketches('ready');
         setSketches(rows);
         setSketchId((current) => current ?? rows[0]?.id ?? null);
       })
-      .catch(() => undefined);
-    void client
+      .catch(e => readSketches(toPortalError(e)));
+    if(!desk) void client
       .projects()
       .then((page) => setProjects(page.items))
       .catch(() => undefined);
-  }, [store, client]);
+  }, [desk,store,client,attempt]);
 
   async function saveApps(next: LibraryApp[], note?: string) {
+    if(desk) {
+      for(const row of next) {
+        const prior=apps.find(a=>a.id===row.id);
+        if(row!==prior) await desk.saveApp(row,desk.store.snapshot.library.find(a=>a.id===row.id),prior);
+      }
+      return;
+    }
     setApps(next);
     try {
       await store.saveApps(next);
       if (note) setMessage(note);
     } catch (e) {
-      setMessage(`Not saved: ${String(e)}`);
+      setMessage(`Not saved: ${portalMessage(e)}`);
     }
   }
 
@@ -111,13 +150,14 @@ export function LibraryView({
 
   async function launch(app: LibraryApp) {
     try {
+      setMessage('');
       const pid = await store.launch(app.command, app.folder);
       await saveApps(
         apps.map((row) => (row.id === app.id ? { ...row, launches: row.launches + 1, last_launched: new Date().toISOString() } : row)),
         `Started ${app.name} (process ${pid}).`,
       );
     } catch (e) {
-      setMessage(`${app.name} did not start: ${String(e)}`);
+      setMessage('Could not start ' + app.name + '. Check the launch command and folder.');
     }
   }
 
@@ -127,11 +167,13 @@ export function LibraryView({
     const app = { ...form.app, name: form.app.name.trim() };
     if (form.mode === 'new') {
       try {
-        const created = await client.projectSave({ name: app.name, description: form.idea.trim(), instructions: '' });
+        const created = desk?await client.projectCreate({id:form.projectId,name:app.name,description:form.idea.trim(),board_column:'planned'}):await client.projectSave({ name: app.name, description: form.idea.trim(), instructions: '' });
         const project = created.project ?? null;
         const entry: LibraryApp = { ...app, status: 'planned', project_id: project?.id ?? null, summary: form.idea.trim() };
-        await saveApps([entry, ...apps], `Planned ${entry.name}${project ? ' and started its project' : ''}.`);
-        if (project) {
+        if(desk) {
+          if(!await desk.saveApp(entry)) return;
+        } else await saveApps([entry, ...apps], `Planned ${entry.name}${project ? ' and started its project' : ''}.`);
+        if (project && !desk && 'conversation_count' in project) {
           try {
             await boardStore.save(moveCard(await boardStore.load(), project.id, 'planned'));
           } catch {
@@ -147,6 +189,10 @@ export function LibraryView({
       }
       return;
     }
+    if(desk) {
+      if(await desk.saveApp(app,form.base,form.prior)) {setSelected(app.id);setForm(null);}
+      return;
+    }
     const exists = apps.some((row) => row.id === app.id);
     await saveApps(exists ? apps.map((row) => (row.id === app.id ? app : row)) : [app, ...apps], exists ? `Saved ${app.name}.` : `Added ${app.name}.`);
     setSelected(app.id);
@@ -154,7 +200,9 @@ export function LibraryView({
   }
 
   async function remove(app: LibraryApp) {
-    await saveApps(
+    if(desk) {
+      if(!await desk.apply(app.name + ' removed from Library.',()=>desk.store.remove('app',app.id))) return;
+    } else await saveApps(
       apps.filter((row) => row.id !== app.id),
       `Removed ${app.name} from the library (its project and files are untouched).`,
     );
@@ -169,7 +217,7 @@ export function LibraryView({
   const current = apps.find((app) => app.id === selected) ?? null;
   const recent = [...apps].filter((app) => app.last_launched).sort((a, b) => String(b.last_launched).localeCompare(String(a.last_launched))).slice(0, 6);
   const sketch = sketches.find((row) => row.id === sketchId) ?? null;
-  const projectName = (id: string | null) => (id ? projects.find((row) => row.id === id)?.name ?? id : null);
+  const projectName = (id: string | null) => (id ? projects.find((row) => row.id === id)?.name ?? (desk?'Linked project':id) : null);
 
   function formView(state: Form) {
     const set = (change: Partial<LibraryApp>) => setForm({ ...state, app: { ...state.app, ...change } });
@@ -178,7 +226,7 @@ export function LibraryView({
         className="lib-form"
         onSubmit={(event) => {
           event.preventDefault();
-          void submit();
+          if(!saving) {setSaving(true);void submit().finally(()=>setSaving(false));}
         }}
       >
         <h3>{state.mode === 'new' ? 'Plan a new app' : state.mode === 'add' ? 'Add an existing app' : `Edit ${state.app.name}`}</h3>
@@ -227,20 +275,21 @@ export function LibraryView({
         )}
         {error && (
           <p role="alert" className="fault-inline">
-            <ReadFaultText client={client} error={error} fallback={<><code>{error.code}</code> {error.detail}</>} />
+            {desk ? workError(error) : <ReadFaultText client={client} error={error} />}
           </p>
         )}
         <div className="row-actions">
-          <button className="primary" disabled={!state.app.name.trim()}>
+          <button className="primary" disabled={saving || !state.app.name.trim() || offline || !!desk&&(!desk.can(state.mode==='edit'?'library.change':'library.create') || state.mode==='new'&&!desk.can('projects.create'))}>
             {state.mode === 'new' ? 'Plan it with the PM' : 'Save'}
           </button>
           <button type="button" onClick={() => setForm(null)}>
             Cancel
           </button>
           {state.mode === 'edit' && (
-            <button type="button" className="danger" onClick={() => void remove(state.app)}>
+            <Protected label="Remove from library" when={!desk?.has('work.undo')} context={<p>{state.app.name}</p>}>
+            <button type="button" className="danger" disabled={!!desk&&!desk.can('library.delete')} onClick={() => void remove(state.app)}>
               Remove from library
-            </button>
+            </button></Protected>
           )}
         </div>
       </form>
@@ -249,24 +298,36 @@ export function LibraryView({
 
   function detail(app: LibraryApp) {
     const project = projectName(app.project_id);
+    const base=desk?.store.snapshot.library.find(a=>a.id===app.id);
+    const launchButton = <Protected label="Launch on this PC" when={!!app.command}
+      context={<><strong>{app.name}</strong><p>{app.folder}</p><pre>{app.command}</pre></>}>
+      <button type="button" className={desk?undefined:'primary play'} disabled={offline||!app.command}
+        onClick={()=>void launch(app)} title={app.command || 'Add a launch command in Edit'}>
+        {desk?'Launch on this PC':'▶ Launch'}
+      </button>
+    </Protected>;
     const attached = sketches.find((row) => row.id === app.sketch_id) ?? null;
     return (
       <div className="lib-detail">
-        <div className="lib-hero" style={{ background: `linear-gradient(120deg, hsl(${hue(app.name)} 45% 26%), #121417 75%)` }}>
-          <Cover app={app} big />
+        <div className="lib-hero">
+          <Cover desk={desk} app={app} big />
           <div className="lib-hero-text">
             <small>
               {KIND_LABEL[app.kind]} · {STATUS_LABEL[app.status]}
             </small>
             <h1>{app.name}</h1>
             <div className="lib-play">
-              {app.project_id ? <LibraryResult client={client} projectId={app.project_id} /> : <><button type="button" className="primary play" disabled={!app.command} onClick={() => void launch(app)} title={app.command || 'Add a launch command in Edit'}>
-                ▶ Launch
-              </button>
+              {desk && base ? <>
+                {base.opens==='anywhere' && <LibraryPage key={app.id} desk={desk} app={base}/>}
+                {app.command && launchButton}
+                {app.folder && <button disabled={offline} onClick={()=>onOpenFolder(app.folder)}>Open in Workspace</button>}
+                {!app.command && base.opens!=='anywhere' && <span>{base.opens==='pc'?'Opens on your PC':'Nothing to open yet'}</span>}
+                {base.activity && <span>{base.activity.is==='working'?'Being changed':'Needs you'}</span>}
+              </>:app.project_id ? <LibraryResult client={client} projectId={app.project_id} /> : <>{launchButton}
               <button type="button" disabled={!app.folder} onClick={() => onOpenFolder(app.folder)}>
                 Open in Workspace
               </button></>}
-              <button type="button" onClick={() => setForm({ mode: 'edit', app, idea: '' })}>
+              <button disabled={offline||desk?.moving} type="button" onClick={() => setForm({ mode: 'edit', base, prior:app, app, idea: '' })}>
                 Edit
               </button>
             </div>
@@ -278,13 +339,13 @@ export function LibraryView({
             <p>{app.summary || <span className="subtle">No summary yet.</span>}</p>
             <h4>Agents</h4>
             <div className="work-on-it">
-              <button type="button" onClick={() => onAsk(app, 'drive')} title="Use it or run something with it">
+              <button type="button" disabled={offline} onClick={() => onAsk(app, 'drive')} title="Use it or run something with it">
                 Drive it
               </button>
-              <button type="button" onClick={() => onAsk(app, 'manage')} title="Review, update, document">
+              <button type="button" disabled={offline} onClick={() => onAsk(app, 'manage')} title="Review, update, document">
                 Manage it
               </button>
-              <button type="button" onClick={() => onAsk(app, 'fix')}>
+              <button type="button" disabled={offline} onClick={() => onAsk(app, 'fix')}>
                 Fix a problem
               </button>
             </div>
@@ -293,7 +354,7 @@ export function LibraryView({
               <p>
                 <button
                   type="button"
-                  className="link"
+                  className="link" disabled={offline}
                   onClick={() => {
                     setSketchId(attached.id);
                     setTab('builder');
@@ -304,7 +365,7 @@ export function LibraryView({
                 <small className="subtle">{attached.nodes.length} steps</small>
               </p>
             ) : (
-              <button type="button" onClick={() => addSketch(app)}>
+              <button type="button" disabled={offline} onClick={() => addSketch(app)}>
                 Sketch its workflow
               </button>
             )}
@@ -313,7 +374,7 @@ export function LibraryView({
             <dt>launches</dt>
             <dd>{app.launches}</dd>
             <dt>last launched</dt>
-            <dd>{app.last_launched ? `${ago(app.last_launched)} ago` : 'never'}</dd>
+            <dd>{app.last_launched ? launched(app.last_launched) : 'never'}</dd>
             <dt>project</dt>
             <dd>
               {project ? (
@@ -337,26 +398,26 @@ export function LibraryView({
   }
 
   return (
-    <section className="lib" aria-label="Library">
+    <section className={desk?'lib work-lib':'lib'} aria-label="Library">
       <header className="cal-toolbar">
         <h2 className="cal-title">Library</h2>
         <div className="seg" role="group" aria-label="Library section">
           <button type="button" aria-pressed={tab === 'library'} onClick={() => setTab('library')}>
             Apps
           </button>
-          <button type="button" aria-pressed={tab === 'builder'} onClick={() => setTab('builder')}>
+          <button type="button" aria-pressed={tab === 'builder'} disabled={offline} onClick={() => setTab('builder')}>
             Workflow builder
           </button>
-          <button type="button" aria-pressed={tab === 'workflows'} onClick={() => setTab('workflows')}>Workflows</button>
+          <button type="button" aria-pressed={tab === 'workflows'} disabled={offline} onClick={() => setTab('workflows')}>Workflows</button>
         </div>
         <span className="spacer" />
         {tab === 'library' && (
           <>
             <input className="board-search" type="search" aria-label="Search the library" placeholder="Search…" value={search} onChange={(e) => setSearch(e.target.value)} />
-            <button type="button" onClick={() => setForm({ mode: 'add', app: { ...newApp(''), status: 'ready' }, idea: '' })}>
+            <button type="button" disabled={offline||desk?.moving} onClick={() => setForm({ mode: 'add', app: { ...newApp(''), status: 'ready' }, idea: '' })}>
               Add existing
             </button>
-            <button type="button" className="primary" onClick={() => setForm({ mode: 'new', app: newApp(''), idea: '' })}>
+            <button type="button" className="primary" disabled={offline||desk?.moving} onClick={() => setForm({ mode: 'new', projectId:desk?crypto.randomUUID():undefined, app: newApp(''), idea: '' })}>
               + New app
             </button>
           </>
@@ -386,7 +447,7 @@ export function LibraryView({
             </button>
             {shown.map((app) => (
               <button key={app.id} type="button" className={`lib-item${selected === app.id ? ' active' : ''}`} onClick={() => setSelected(app.id)}>
-                <Cover app={app} />
+                <Cover desk={desk} app={app} />
                 <span>
                   <strong>{app.name}</strong>
                   <small>
@@ -395,7 +456,7 @@ export function LibraryView({
                 </span>
               </button>
             ))}
-            {!apps.length && <p className="subtle ide-pad">Nothing here yet.</p>}
+
           </nav>
           <div className="lib-stage">
             {form ? (
@@ -410,9 +471,9 @@ export function LibraryView({
                     <div className="lib-tiles recent">
                       {recent.map((app) => (
                         <button key={app.id} type="button" className="lib-tile" onClick={() => setSelected(app.id)}>
-                          <Cover app={app} />
+                          <Cover desk={desk} app={app} />
                           <strong>{app.name}</strong>
-                          <small>{app.last_launched ? `${ago(app.last_launched)} ago` : ''}</small>
+                          <small>{app.last_launched ? launched(app.last_launched) : ''}</small>
                         </button>
                       ))}
                     </div>
@@ -422,33 +483,33 @@ export function LibraryView({
                 <div className="lib-tiles">
                   {shown.map((app) => (
                     <button key={app.id} type="button" className="lib-tile" onClick={() => setSelected(app.id)}>
-                      <Cover app={app} />
+                      <Cover desk={desk} app={app} />
                       <strong>{app.name}</strong>
                       <small>
                         {KIND_LABEL[app.kind]} · {STATUS_LABEL[app.status]}
                       </small>
                     </button>
                   ))}
-                  <button type="button" className="lib-tile add" onClick={() => setForm({ mode: 'new', app: newApp(''), idea: '' })}>
+                  <button type="button" className="lib-tile add" disabled={offline||desk?.moving} onClick={() => setForm({ mode: 'new', projectId:desk?crypto.randomUUID():undefined, app: newApp(''), idea: '' })}>
                     <div className="lib-cover plus">+</div>
                     <strong>New app</strong>
                     <small>Plan it with the PM</small>
                   </button>
                 </div>
               </div>
-            ) : (
+            ) : appsRead !== 'ready' ? <ListState loading failed={typeof appsRead==='object' ? appsRead : null} retry={()=>retry(attempt+1)}>Add an app to your library.</ListState> : (
               <div className="lib-empty">
                 <h1>Your library is empty</h1>
                 <p>Apps and workflows Bob builds for you live here, ready to launch and manage with your agents.</p>
                 <div className="row-actions">
-                  <button type="button" className="primary" onClick={() => setForm({ mode: 'new', app: newApp(''), idea: '' })}>
+                  <button type="button" className="primary" disabled={offline||desk?.moving} onClick={() => setForm({ mode: 'new', projectId:desk?crypto.randomUUID():undefined, app: newApp(''), idea: '' })}>
                     + Plan a new app
                   </button>
-                  <button type="button" onClick={() => setForm({ mode: 'add', app: { ...newApp(''), status: 'ready' }, idea: '' })}>
+                  <button type="button" disabled={offline||desk?.moving} onClick={() => setForm({ mode: 'add', app: { ...newApp(''), status: 'ready' }, idea: '' })}>
                     Add an existing app
                   </button>
                 </div>
-                <p className="subtle">The server has no list of built apps yet, so the library holds what you add here (kept on this PC).</p>
+                {!desk && <p className="subtle">The server has no list of built apps yet, so the library holds what you add here (kept on this PC).</p>}
               </div>
             )}
           </div>
@@ -466,7 +527,7 @@ export function LibraryView({
                 </button>
               </div>
             ))}
-            {!sketches.length && <p className="subtle ide-pad">No sketches yet. Press + New sketch.</p>}
+            {!sketches.length && <ListState loading={sketchesRead==='loading'} failed={typeof sketchesRead==='object' ? sketchesRead : null} retry={()=>retry(attempt+1)}>Choose New sketch to begin.</ListState>}
             {sketch && (
               <div className="lib-sketch-meta">
                 <label htmlFor="sk-name">Name</label>
@@ -490,10 +551,12 @@ export function LibraryView({
                     </option>
                   ))}
                 </select>
+                <Protected key={sketch.id} label="Delete sketch" context={<p>{sketch.name}</p>}>
                 <button
                   type="button"
                   className="link danger-link"
                   onClick={() => {
+                    if(saveTimer.current!==null) window.clearTimeout(saveTimer.current);
                     const rest = sketches.filter((row) => row.id !== sketch.id);
                     setSketches(rest);
                     void store.saveSketches(rest);
@@ -501,7 +564,7 @@ export function LibraryView({
                   }}
                 >
                   Delete sketch
-                </button>
+                </button></Protected>
               </div>
             )}
           </nav>
@@ -522,7 +585,7 @@ export function LibraryView({
           )}
         </div>
       )}
-      <p className="cal-message">{message || (tab === 'library' ? 'Launch, open, and hand apps to your agents. Kept on this PC until the server has an app list.' : tab === 'workflows' ? 'Workflow definitions are saved on Bob. Review a proposal before starting work.' : 'Sketches are saved on this PC. They are drawings for the agent, not running workflows.')}</p>
+      <p className="cal-message">{message || (tab === 'library' ? desk?'Commands and folders stay on this PC.':'Launch, open, and hand apps to your agents. Kept on this PC until the server has an app list.' : tab === 'workflows' ? 'Workflow definitions are saved on Bob. Review a proposal before starting work.' : 'Sketches are saved on this PC. They are drawings for the agent, not running workflows.')}</p>
     </section>
   );
 }

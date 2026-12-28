@@ -66,13 +66,13 @@ def test_parse_events_success():
 def test_parse_events_turn_failed():
     ev = _parse_events(_events(reply="", error="rate limit 429").decode())
     assert ev["failed"] is True
-    assert "429" in ev["error"]
+    assert ev["error"] == "model_rate_limited" and "429" not in repr(ev)
 
 
 def test_parse_events_error_event():
     blob = json.dumps({"type": "error", "message": "boom"})
     ev = _parse_events(blob)
-    assert ev["failed"] is True and ev["error"] == "boom"
+    assert ev["failed"] is True and ev["error"] == "model_stopped" and "boom" not in repr(ev)
 
 
 def test_parse_events_skips_non_json_lines():

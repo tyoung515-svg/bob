@@ -130,6 +130,7 @@ def test_legacy_env_cannot_promote_worker_controlled_loader_settings(runtime, ke
 
 
 def fake_phases(m, monkeypatch):
+    monkeypatch.setitem(sys.modules, "channel", SimpleNamespace(provision_phone=lambda name, *_: f"bob-phone@{name}.service"))
     calls = []
     worker = m.fixture.modules['worker']
     monkeypatch.setattr(worker, 'CONFIG', m.fixture.root / 'worker-config')

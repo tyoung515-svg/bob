@@ -5,6 +5,25 @@ root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 version=${1:-$(git -C "$root" describe --always --tags HEAD)}
 if [[ $# -gt 0 ]]; then shift; fi
 [[ $version =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || { echo 'Invalid version' >&2; exit 2; }
+# portal/portal-broker.py is the canonical broker and portal-broker/ holds a copy of it. An
+# image built from an older copy lacks what the app expects, so refuse a copy that differs.
+# Both live in this repository; BOB_APP_REPO names another checkout to compare with.
+app_repo=${BOB_APP_REPO:-$root}
+if [[ ${BOB_BROKER_SYNC_SKIP:-0} != 1 && -f $app_repo/portal/portal-broker.py ]] &&
+    git -C "$app_repo" rev-parse --git-dir >/dev/null 2>&1; then
+    if [[ ${BOB_RUNTIME_WORKTREE:-0} == 1 ]]; then
+        ours=$(git -C "$root" hash-object portal-broker/portal-broker.py)
+        theirs=$(git -C "$app_repo" hash-object portal/portal-broker.py)
+    else
+        ours=$(git -C "$root" rev-parse HEAD:portal-broker/portal-broker.py)
+        theirs=$(git -C "$app_repo" rev-parse HEAD:portal/portal-broker.py)
+    fi
+    [[ $ours == "$theirs" ]] || {
+        echo "portal-broker/portal-broker.py differs from portal/portal-broker.py in $app_repo." >&2
+        echo 'Bring the two copies together and commit both before building (BOB_BROKER_SYNC_SKIP=1 overrides).' >&2
+        exit 1
+    }
+fi
 context=$(mktemp -d)
 container=
 temporary=
@@ -17,19 +36,23 @@ trap cleanup EXIT
 # The staging tree holds only allowlisted public source; make it readable by the image builder regardless
 # of the caller's umask (mktemp -d is 0700). Nothing outside this fresh directory is touched.
 chmod 0755 "$context"
-# Ship an explicit allowlist only. The repo also holds the owner's task notes, research,
-# audits and other personal material (tasks/, research/, docs/, fable_packets/, ...) that
-# must never end up in an image other people install.
+# Ship an explicit allowlist only: tests, notes and documents do not belong in an image
+# that people install.
 if [[ ${BOB_RUNTIME_WORKTREE:-0} == 1 ]]; then
     # Explicit opt-in for reviewable, uncommitted candidates; never stage or commit.
     (umask 022; python3 "$root/deploy/runtime/snapshot.py" "$root" "$context")
 else
-(umask 022; git -C "$root" archive --format=tar HEAD -- \
+# git archive writes every entry group-writable (tar.umask defaults to 002) and tar run as root
+# keeps the archived mode whatever the umask, but Bob's own source tools refuse to read
+# group-writable files. Ask for 0644/0755 at both ends.
+(umask 022; git -C "$root" -c tar.umask=0022 archive --format=tar HEAD -- \
     bobclaw-core bobclaw-gateway portal-broker migrations init.sql deploy LICENSE NOTICE .secrets/bobclaw.env.example \
+    bobclaw-phone/bobclaw_phone bobclaw-phone/requirements-runtime.txt \
+    bobclaw-telegram/bobclaw_telegram bobclaw-telegram/requirements-runtime.txt \
     ':(exclude)bobclaw-core/tests' ':(exclude)bobclaw-gateway/tests' \
     ':(exclude)bobclaw-core/tasks' ':(exclude)bobclaw-core/BOB-LEDGER-REVIEW.md' ':(exclude)*.bak-*' \
     ':(exclude)deploy/runtime/tests' \
-    | tar -xf - -C "$context")
+    | tar --no-same-permissions --no-same-owner -xf - -C "$context")
 fi
 [[ -f $context/deploy/runtime/Containerfile ]] || {
     echo 'HEAD has no runtime Containerfile; git archive intentionally excludes uncommitted files.' >&2

@@ -29,12 +29,22 @@ def endpoint(port: str) -> dict:
 
 
 def embedder_status(unit: dict) -> dict:
+    import embedder
     from embedder import selection, loaded_alias
+    external = getattr(embedder, 'external', lambda: False)
+    probe_external = getattr(embedder, 'probe_external', lambda model: False)
     from pathlib import Path
     try:
         selected = selection()
     except (OSError, ValueError, KeyError):
         return dict(ready=False, setup_needed=True, status='failed', detail='Invalid embedder selection; check /etc/bob/embedder.env')
+    if external():
+        report = {'selected_model': selected['model'], 'embedding_dimension': selected['dimension'],
+                  'model_path': None, 'external': True, 'setup_needed': False}
+        if probe_external(selected):
+            return {**report, 'ready': True, 'status': 'ready', 'detail': 'external embedder ready on 127.0.0.1:58081'}
+        return {**report, 'ready': False, 'status': 'failed',
+                'detail': 'external embedder on 127.0.0.1:58081 is not answering with the selected model'}
     model = DATA / 'models' / Path(selected['path']).name
     report = {'selected_model': selected['model'], 'embedding_dimension': selected['dimension'],
               'model_path': str(model), 'ready': False, 'setup_needed': False}
@@ -71,6 +81,8 @@ def main() -> int:
         values = read_env(path)
         disabled = (path.parent / '.disabled').exists()
         names.extend(units(name))
+        if not disabled:
+            names.append(f'bob-phone@{name}.service')
         core = endpoint(values['BOBCLAW_CORE_PORT'])
         gateway = endpoint(values['BOBCLAW_GATEWAY_PORT'])
         report['lanes'][name] = {'retained': disabled, 'core': core, 'gateway': gateway}
@@ -88,12 +100,15 @@ def main() -> int:
     if report['embedder']['status'] == 'failed':
         healthy = False
     for unit in report['units']:
+        if unit['name'].startswith('bob-phone@'):
+            continue  # Report door outages without blocking updates for every lane.
         if (unit['name'] == 'bob-firstboot.service' and report['firstboot_complete']
                 and unit.get('ActiveState') == 'inactive' and unit.get('Result') == 'success'):
             # On later boots ConditionPathExists skips the already-completed oneshot.
             continue
         if (unit['name'] == 'bob-embedder.service' and unit.get('ActiveState') == 'inactive'
-                and unit['query_ok'] and report['embedder']['status'] == 'setup-needed'):
+                and unit['query_ok'] and (report['embedder']['status'] == 'setup-needed'
+                                          or report['embedder'].get('external'))):
             # Preserve boot-health semantics, but expose incomplete memory setup.
             continue
         if any(unit['name'] in units(name) and entry['retained'] for name, entry in report['lanes'].items()):

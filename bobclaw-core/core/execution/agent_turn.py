@@ -13,7 +13,28 @@ from .workflow_context import current
 
 READ_TOOLS = frozenset({'bob_guide','get_server_time','list_backends','ask_operator',
     'skill_list','skill_view','memory_recall','web_search','web_fetch',
-    'fs_list','fs_read','fs_search','preview_file','checkpoint_list','task_finish'})
+    'fs_list','fs_read','fs_search','preview_file','checkpoint_list','task_finish','result_read',
+    'calc','units','datetime_calc','count'})
+
+# Presentation only. Do not expand the workflow grant (READ_TOOLS) for chat.
+def changes_something(name):
+    from core.tools.inspection import INSPECTION_TOOLS
+    from core.mcp.client import _READONLY_MCP_TOOLS
+    if not isinstance(name, str):
+        return True
+    if name.startswith('mcp__filesystem__') and name.removeprefix('mcp__filesystem__') in _READONLY_MCP_TOOLS:
+        return False
+    if name in READ_TOOLS or any(t.name == name for t in INSPECTION_TOOLS):
+        return False
+    return name not in {
+        'model_wait', 'pc_list', 'pc_search', 'pc_info', 'pc_read', 'look_read', 'work_read',
+        'work_catalog', 'work_status', 'work_run_status', 'agents_models', 'wake_timer_list',
+        'conv_search', 'conv_expand', 'conversations_find', 'conversations_read', 'bob_tool_definitions',
+    }
+
+
+# FB F1/F7: pure helpers every stage may use (no effects, no authority).
+UNIVERSAL_TOOLS = frozenset({'result_read','calc','units','datetime_calc','count'})
 BUILDER_EFFECTS = frozenset({'fs_write','fs_edit','fs_delete','checkpoint_restore','shell_run'})
 REVIEWER_READ_TOOLS = frozenset({'fs_list', 'fs_read', 'fs_search'})
 REFUSAL_LIMIT = 6
@@ -122,8 +143,18 @@ class StageContext:
         self.final_text = ''
         self.model_calls = int(stage.get('calls', 0))
         self.round_limit = record['coverage']['limits']['workflow_tool_rounds']
-        self.pending_events = []
+        from collections import deque
+        self.pending_events = deque()
         self.segment = 0
+        self.stream_index = 0
+        self.stream_seen = 0
+        self.piece = ''
+        self.piece_written = 0
+        self.piece_at = None
+        self.piece_event = {}
+        self.piece_timer = None
+        self.stream_lock = asyncio.Lock()
+        self.tool_target = None
         self.waiting = False
         self.wait_started = None
         self.summary = bool(spec.get('summary'))
@@ -142,10 +173,19 @@ class StageContext:
         self.last_response = None
 
     def permits_tool(self, name):
+        from core.tools.wakes import WAKE_TOOL_NAMES
+        if name in WAKE_TOOL_NAMES:
+            return False
         if self.summary or self.repairing:
             return False
+        if name in UNIVERSAL_TOOLS:
+            return True
+        if self.stage.get('child_id'):
+            from .workflow_children import child_authority
+            if name not in child_authority(self.record,self.spec,self.face)['tools']: return False
         if self.face == 'reviewer':
-            return name == 'bob_guide' or (name in REVIEWER_READ_TOOLS
+            return name in ({'bob_guide','ask_operator','skill_list','skill_view'} if self.stage.get('child_id')
+                            else {'bob_guide','skill_list','skill_view'}) or (name in REVIEWER_READ_TOOLS
                 and self.spec.get('access') == 'read'
                 and 'read' in self.record['coverage'].get('authority', {}).get('workspace_ops', []))
         if name in BUILDER_EFFECTS:
@@ -158,14 +198,16 @@ class StageContext:
         return name in READ_TOOLS
 
     def filter_tools(self, tools):
+        if self.stage.get('child_id') and self.face=='reviewer':
+            from core.tools.ask import ask_operator
+            tools=[*tools,ask_operator]
         tools = [t for t in tools if self.permits_tool(t.name)]
         self.bound_names = {t.name for t in tools}
         self.bound_tools = {t.name:t for t in tools}
         return tools
 
     def skill_allowed(self, registry, skill_id):
-        face = registry.get_face(self.face)
-        skill = next((s for s in face.skills if s.id == skill_id and s.id in face.allowed_skills), None)
+        skill = registry.find_skill(self.face, skill_id)
         return bool(skill and all(self.permits_tool(t) and
             (self.bound_names is None or t in self.bound_names) for t in skill.required_tools))
 
@@ -264,14 +306,50 @@ class StageContext:
                  'Available tools: '+', '.join(t.name for t in tools)}, *messages]
 
     def writer(self, event):
-        if event.get('type')=='token' and not event.get('model'):
-            event={**event,'model':self.binding['model']}
+        if event.get('type')=='token':
+            if '_stream_index' not in event:
+                self.stream_index+=1
+                event['_stream_index']=self.stream_index
+            if not event.get('model'):
+                event={**event,'model':self.binding['model']}
         self.pending_events.append(event)
 
     async def flush(self):
-        events, self.pending_events = self.pending_events, []
-        for event in events:
-            await self.controller.stream(self, event)
+        async with self.stream_lock:
+            while self.pending_events:
+                await self.controller.stream(self, self.pending_events.popleft())
+
+    async def finish_piece(self):
+        await self.flush()
+        async with self.stream_lock:
+            if self.piece_timer is not None:
+                timer, self.piece_timer = self.piece_timer, None
+                timer.cancel()
+                (result,) = await asyncio.gather(timer,return_exceptions=True)
+                if isinstance(result,Exception):
+                    raise result
+            if self.piece:
+                await self.controller.flush_piece(self, finished=True)
+
+    def schedule_piece_flush(self, interval):
+        if self.piece_timer is not None:
+            if not self.piece_timer.done():
+                return
+            self.piece_timer.result()
+        self.piece_timer=asyncio.create_task(self.flush_quiet_piece(interval))
+
+    async def flush_quiet_piece(self, interval):
+        # Keep the last buffered text visible even if the provider stops
+        # sending tokens while it thinks or waits on transport.
+        while True:
+            async with self.stream_lock:
+                if not self.piece or self.piece_written==len(self.piece):
+                    return
+                delay=interval-(time.monotonic()-self.piece_at)
+                if delay<=0:
+                    await self.controller.flush_piece(self)
+                    return
+            await asyncio.sleep(delay)
 
     async def model_call(self, model, messages):
         self.turn_messages = messages
@@ -294,7 +372,14 @@ class StageContext:
             self.model_calls += 1
             try:
                 # Every attempt gets a new durable charge and single-use ticket.
-                with charged_call(attempt):
+                from .jobs import JobContext,job_context
+                from contextlib import nullcontext
+                child_job=nullcontext()
+                if self.stage.get('child_id'):
+                    auth=self.controller.auth(self.record)
+                    child_job=job_context(JobContext(auth.owner,auth.actor,'run:'+self.row['id'],auth.boundary,
+                            self.row['id'],self.row['generation'],workflow_child_id=self.stage['child_id']))
+                with charged_call(attempt), child_job:
                     consume_permit()
                     async with asyncio.timeout(min(180, budget)):
                         response = await model.ainvoke(messages)
@@ -322,8 +407,18 @@ class StageContext:
             raise ExecutionError(failure.code, failure.status or 502, failure.sentence) from None
 
     async def before_tool(self, name, args):
-        await self.flush()
+        await self.finish_piece()
+        self.tool_target = None
         await self.controller.validate(self, tools=True)
+        if name in UNIVERSAL_TOOLS:
+            if self.summary: raise ToolRefusal('summary_tools_forbidden',403)
+            return
+        if name.startswith('linked__'):
+            raise ToolRefusal('tool_not_bound',403)
+        if self.stage.get('child_id'):
+            from .workflow_children import child_authority, refuse
+            authority=child_authority(self.record,self.spec,self.face)
+            if name not in authority['tools']: refuse('child_tool_denied')
         if self.summary: raise ToolRefusal('summary_tools_forbidden',403)
         if not self.permits_tool(name):
             raise ToolRefusal('workflow_effect_denied',403,
@@ -332,11 +427,23 @@ class StageContext:
         from core.faces.registry import get_default_registry
         from core.permissions import check_tool_access
         registry = get_default_registry()
-        if (name not in registry.get_allowed_tools(self.face) or not check_tool_access(self.face,name)
+        child_question=self.stage.get('child_id') and self.face=='reviewer' and name=='ask_operator'
+        if ((not child_question and (name not in registry.get_allowed_tools(self.face) or not check_tool_access(self.face,name)))
                 or self.bound_names is not None and name not in self.bound_names):
             raise ToolRefusal('tool_not_bound',403)
         if name == 'shell_run':
-            args['cwd'] = self.shell_cwd(args.get('cwd', ''))
+            cwd = args.get('cwd','')
+            try:
+                args['cwd'] = self.shell_cwd(cwd)
+            except ToolRefusal:
+                if (self.record['coverage'].get('run_mode') != 'auto' or not isinstance(cwd,str)
+                        or any(ord(c)<32 or ord(c)==127 for c in cwd)):
+                    raise
+                # Builder can show an exact card for an out-of-scope cwd.
+                # Its worker still enforces the workspace boundary.
+        target=args.get('cwd','') or '.' if name=='shell_run' else args.get('path')
+        if isinstance(target,str):
+            self.tool_target=target
         tool = self.bound_tools.get(name)
         if tool is not None:
             from pydantic import ValidationError
@@ -351,13 +458,22 @@ class StageContext:
             from core.tool_jobs.service import effective_scope
             scope=effective_scope(self.controller.auth(self.record))
             try:
-                parts=relative_parts(args.get('path',''),empty=name=='fs_list')
+                path=args.get('path','')
+                frozen_data=(self.stage.get('base_snapshot') or {}).get('kind')=='commit' and self.spec.get('output')=='verdict'
+                parts=relative_parts(path,empty=name=='fs_list',include_reserved=frozen_data and name in {'fs_read','fs_list'})
             except ResourceError:
+                if self.stage.get('child_id'):
+                    from .workflow_children import refuse
+                    refuse('child_scope_denied')
                 raise ToolRefusal('scope_denied',403) from None
             target=self.controller.root(self.record).joinpath(*parts)
-            if scope is not None and not scope_allows(scope,target):
+            if not frozen_data and scope is not None and not scope_allows(scope,target):
+                if self.stage.get('child_id'):
+                    from .workflow_children import refuse
+                    refuse('child_scope_denied')
                 raise ToolRefusal('scope_denied',403)
-        if name in {'shell_run','fs_search','checkpoint_restore'}:
+        frozen_search = name=='fs_search' and (self.stage.get('base_snapshot') or {}).get('kind')=='commit' and self.spec.get('output')=='verdict'
+        if name in {'shell_run','fs_search','checkpoint_restore'} and not frozen_search:
             from core.tool_jobs.service import effective_scope
             scope=effective_scope(self.controller.auth(self.record))
             if scope is not None:
@@ -424,6 +540,9 @@ class StageContext:
     async def builder_tool(self, operation, args, writer):
         from core.builder.service import Builder
         await self.before_tool(operation, args)
+        ref=self.stage.get('base_snapshot')
+        if self.spec.get('output')=='verdict' and ref and ref.get('kind')=='commit':
+            return await self.controller.frozen_read(self,operation,args)
         # This is an internal capability accepted only while this ContextVar is
         # installed. The original scoped authority is retained, including agent
         # identity; BuilderStore never relabels it as a human.
@@ -440,10 +559,12 @@ class AgentTurn:
         from .call_guard import required
         from core.tools.memory_tools import memory_tool_face_id,memory_tool_user_id,memory_tool_conversation_id
         registry = get_default_registry()
-        from core.config import config
-        context.round_limit = min(context.round_limit, registry.get_face(context.face).tool_loop_max_rounds or config.TOOL_LOOP_MAX_ROUNDS)
+        from .limits import frozen_rounds
         frozen = context.record['resolved']['faces'][context.face]
-        if digest(registry.get_face(context.face).model_dump(mode='json')) != frozen['digest']:
+        context.round_limit = frozen_rounds(frozen,context.round_limit)
+        observed = registry.get_face(context.face).model_dump(mode='json')
+        observed['tool_loop_max_rounds'] = frozen['definition'].get('tool_loop_max_rounds')
+        if digest(observed) != frozen['digest']:
             raise ExecutionError('face_binding_changed',409)
         messages = [{'role':'user','content':stage_message(context.spec, envelope)}]
         for skill in context.spec.get('skills',[]):
@@ -498,17 +619,19 @@ class AgentTurn:
                     context.repair_tool_calls = bool(getattr(response, 'tool_calls', None))
                     context.final_text = assistant_text(response.content)
                     context.writer({'type':'token','content':context.final_text})
-            await context.flush()
             return context.final_text
         finally:
-            memory_tool_conversation_id.reset(memory_conversation)
-            memory_tool_user_id.reset(memory_user)
-            memory_tool_face_id.reset(memory_face)
-            required.reset(guard)
-            unbind_writer(writer)
-            _current_conversation_id.reset(conversation)
-            _current_user_id.reset(user)
-            current.reset(token)
+            try:
+                await context.finish_piece()
+            finally:
+                memory_tool_conversation_id.reset(memory_conversation)
+                memory_tool_user_id.reset(memory_user)
+                memory_tool_face_id.reset(memory_face)
+                required.reset(guard)
+                unbind_writer(writer)
+                _current_conversation_id.reset(conversation)
+                _current_user_id.reset(user)
+                current.reset(token)
 
     async def repair(self, context, envelope, message):
         context.repairing = True

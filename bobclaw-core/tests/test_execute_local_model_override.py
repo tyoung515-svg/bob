@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from core.backends.provider_failure import ProviderFailure, ReplyError
 from core.nodes.execute import _default_send_to_backend
 
 
@@ -89,9 +90,7 @@ async def test_default_send_to_backend_local_no_override_uses_residency(monkeypa
 
 @pytest.mark.asyncio
 async def test_default_send_to_backend_local_override_unavailable_returns_clean_error(monkeypatch):
-    """If the override names a model the backend doesn't have, the user gets
-    the clean '[No local backend available: ...]' string — NOT a 400 from
-    the backend, NOT a silent substitution."""
+    """Keep the typed failure intact so callers cannot save it as a successful reply."""
     class _FakeRouter:
         async def discover(self):
             return [_fake_local_backend()]
@@ -101,38 +100,23 @@ async def test_default_send_to_backend_local_override_unavailable_returns_clean_
 
         async def chat(self, messages, model=None, backend=None, **kw):
             # Simulate the router's clean-error contract: raise before HTTP.
-            raise RuntimeError(
-                f"Requested model {model!r} is not available on backend "
-                f"{backend.name!r} (known: {backend.models})"
-            )
+            raise ReplyError(ProviderFailure("model_missing"))
             yield  # pragma: no cover — async generator
 
     monkeypatch.setattr("core.nodes.execute._router", _FakeRouter())
 
-    out = await _default_send_to_backend(
-        messages=[{"role": "user", "content": "hi"}],
-        backend=LOCAL,
-        model_override="nonexistent-model",
-    )
-
-    assert out.startswith("[No local backend available:")
-    assert "nonexistent-model" in out
-    assert "not available on backend" in out
+    with pytest.raises(ReplyError) as caught:
+        await _default_send_to_backend([{"role": "user", "content": "hi"}], LOCAL, "nonexistent-model")
+    assert caught.value.failure.code == "model_missing"
+    assert "nonexistent-model" not in str(caught.value)
 
 
 @pytest.mark.asyncio
 async def test_default_send_to_backend_local_no_backend_returns_clean_error(monkeypatch):
-    """When discovery returns nothing, the user-facing error string is
-    returned (not raised) so the WS path doesn't surface a stack trace."""
     _patched_router(monkeypatch, discover_models=[])
-
-    out = await _default_send_to_backend(
-        messages=[{"role": "user", "content": "hi"}],
-        backend=LOCAL,
-        model_override="qwen3.6",
-    )
-
-    assert out.startswith("[No local backend available")
+    with pytest.raises(ReplyError) as caught:
+        await _default_send_to_backend([{"role": "user", "content": "hi"}], LOCAL, "qwen3.6")
+    assert caught.value.failure.code == "model_offline"
 
 
 # ─── 2-arg call sites (decompose seam) still work ────────────────────────────

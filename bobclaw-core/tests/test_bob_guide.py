@@ -12,6 +12,7 @@ from core.faces.registry import FaceRegistry
 from core.faces.prompt import interactive_messages
 from core.guide import TOPICS, MAX_TOPIC_CHARS, effective_tools, render
 from core.tools.registry import bob_guide, _skill_face_id
+from core.tools.surface import tool_surface
 from test_configured_catalog import lane, configure
 
 FACES = ('assistant', 'builder', 'fixer', 'orchestrator', 'planner', 'researcher', 'reviewer')
@@ -22,8 +23,19 @@ FACES = ('assistant', 'builder', 'fixer', 'orchestrator', 'planner', 'researcher
 # BU7 gives Assistant explicit discussion rules and Planner the planning card.
 # BU9 spells out the distinction between chat-managed work and workflow stages.
 # BU11 raises Reviewer from 2900 to 3400 to retain the full read-stage explanation.
-BUDGETS = dict(assistant=14500, planner=12000, builder=5096, fixer=4296, orchestrator=3800,
-               researcher=3400, reviewer=3400)
+# TC1 includes the typed catalog for Assistant and Planner, measured separately in tokens.
+# FB F2 measures what is actually sent: messages plus bound tool definitions, and
+# requires the small core to send less than binding every tool directly.
+# FB F7: + ~2300 chars for the universal compute tools (calc, units, datetime_calc, count).
+# The owner's date and time zone: + ~350.
+BUDGETS = dict(assistant=31400, planner=26000, builder=20000, fixer=15000, orchestrator=17000,
+               researcher=13500, reviewer=14000)
+
+
+def sent_chars(messages, bound):
+    from langchain_core.utils.function_calling import convert_to_openai_tool
+    return len(''.join(m['content'] for m in messages)) + sum(
+        len(json.dumps(convert_to_openai_tool(t))) for t in bound)
 
 
 @pytest.fixture(autouse=True)
@@ -66,12 +78,19 @@ async def test_topics_match_effective_registry_and_stay_small(configured, face):
 async def test_prompt_glance_pointer_and_measured_budget(configured, face):
     _, registry = configured
     tools = await effective_tools(registry, face)
-    messages = interactive_messages([], face, 'deepseek_v4_flash', tools)
+    surface = tool_surface(registry, face, 'deepseek_v4_flash', tools)
+    messages = interactive_messages([], face, 'deepseek_v4_flash', surface.bound, surface=surface)
     assert 'bob_guide' in messages[0]['content']
     card = json.loads(messages[1]['content'].split('\n', 1)[1])
-    assert set(card['tool_glance'].split(', ')) == {t.name for t in tools}
-    assert set(card['native_tools']) == {t.name for t in tools}
-    assert len(''.join(m['content'] for m in messages)) <= BUDGETS[face]
+    assert card['tools']['bound_count'] == len(surface.bound)
+    rows = [r for r in card['tools'].get('catalog', '').splitlines() if not r.startswith('## ')]
+    assert {row.split('(', 1)[0] for row in rows} == set(surface.catalog)
+    sent = sent_chars(messages, surface.bound)
+    print(f'FB-SENT {face} {sent}')
+    assert sent <= BUDGETS[face]
+    if surface.catalog:
+        direct = interactive_messages([], face, 'deepseek_v4_flash', tools)
+        assert sent < sent_chars(direct, tools)
     assert 'BOB PRODUCT AND UI GUIDE' not in str(messages)
     assert 'bob.product' not in registry.get_face(face).allowed_skills
 
@@ -82,8 +101,11 @@ async def test_guide_discovery_and_stopping_explanations(configured):
     index = (await render(registry=registry, face_id='assistant'))['content']
     assert set(line.split(':', 1)[0] for line in index.splitlines()) == {p.stem for p in TOPICS.glob('*.md')}
     limits = (await render('limits', registry=registry, face_id='assistant'))['content']
-    assert all(name in limits for name in ('fanout width of 20', 'effective_worker_slots of 1', 'workflow_parallelism of 2'))
-    assert 'no usable concurrency allowance' in limits and 'tool_round_limit' in limits
+    from core.execution.limits import workflow_limits
+    effective = workflow_limits()
+    assert f"worker.slots.effective={effective['effective_worker_slots']} slots" in limits
+    assert f"workflow.parallelism={effective['workflow_parallelism']} turns" in limits
+    assert 'one command at a time' in limits and 'one builder at a time' in limits
     for face in ('assistant', 'builder', 'fixer'):
         prompt = registry.get_system_prompt(face)
         assert 'everyday words' in prompt and 'Never write HTML tags.' in prompt
@@ -94,12 +116,14 @@ async def test_guide_discovery_and_stopping_explanations(configured):
 async def test_role_authority_and_native_invocation_identity(configured):
     _, registry = configured
     readonly = {'bob_guide', 'web_search', 'web_fetch', 'memory_recall',
-                'conversations_find', 'conv_search', 'conv_expand', 'get_server_time'}
+                'conversations_find', 'conv_search', 'conv_expand', 'get_server_time',
+                'skill_list', 'skill_view', 'delegate'}
     # Every face may ask to use this PC (native per-agent/per-task grant decides).
     from core.tools.pc_tools import PC_TOOL_NAMES
     assert set(registry.get_face('researcher').allowed_tools) == readonly
-    assert set(registry.get_allowed_tools('researcher')) == readonly | set(PC_TOOL_NAMES)
-    assert set(registry.get_allowed_tools('reviewer')) == {'bob_guide', 'fs_list', 'fs_read', 'fs_search'} | set(PC_TOOL_NAMES)
+    assert set(registry.get_allowed_tools('researcher')) == readonly | set(PC_TOOL_NAMES) | {'result_read', 'skill_list', 'skill_view', 'calc', 'units', 'datetime_calc', 'count'}
+    assert set(registry.get_allowed_tools('reviewer')) == {'bob_guide', 'fs_list', 'fs_read', 'fs_search', 'result_read', 'skill_list', 'skill_view',
+                                                           'calc', 'units', 'datetime_calc', 'count'} | set(PC_TOOL_NAMES)
     with pytest.raises(PermissionError):
         await bob_guide.ainvoke({})
     token = _skill_face_id.set('researcher')
@@ -133,8 +157,8 @@ async def test_live_configuration_and_redaction(configured, monkeypatch):
     monkeypatch.setattr(config, 'TOOL_LOOP_MAX_ROUNDS', 17)
     registry.get_face('fixer').tool_loop_max_rounds = 9
     text = (await render('limits', registry=registry))['content']
-    assert 'assistant: tool rounds=50' in text and 'fixer: tool rounds=9' in text
-    assert 'builder: tool rounds=100' in text
+    assert 'assistant: tool rounds=200' in text and 'fixer: tool rounds=9' in text
+    assert 'builder: tool rounds=400' in text
     from dataclasses import replace
     cfg.backends['deepseek_v4_flash'] = replace(cfg.backends['deepseek_v4_flash'], model='changed-model')
     cfg.values['SECRET_CANARY'] = 'never-disclose-this-value'

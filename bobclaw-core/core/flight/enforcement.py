@@ -12,7 +12,7 @@ Imported LAZILY from ``execute.py``'s serial-provider branches to avoid an impor
 **FAIL-OPEN throughout:** a dead Redis / store hiccup / any error ⇒ run the original backend
 with no slot. Enforcement is a fairness optimization, never a correctness gate on the turn.
 
-SERIAL-1 DOCTRINE (Travis 2026-07-04): ``ProviderSlots`` serializes GLM ACROSS flights (its
+SERIAL-1 DOCTRINE: ``ProviderSlots`` serializes GLM ACROSS flights (its
 point — two mega-sprints don't both hammer the serial GLM window). WITHIN one flight it is
 re-entrant (same-holder refresh), so same-flight PARALLEL GLM would slip past — but that only
 happens when GLM is a FAN-OUT auditor/worker (e.g. the 1:10 chunk-audit). The resolution is a

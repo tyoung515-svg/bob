@@ -1,0 +1,271 @@
+{
+  "proposal": {
+    "id": "00000000-0000-0000-0000-00000000000f",
+    "revision": 1,
+    "state": "proposed",
+    "expires_at": "2026-11-16T12:15:00+00:00",
+    "planned_run_id": "00000000-0000-0000-0000-000000000010",
+    "definition_ref": {
+      "id": "premade-plan-build-review-fix",
+      "revision": 1
+    },
+    "definition_digest": "86e49f9a0639cab09c4d69f7d143449d6e726bafae18471ccc82fa684eaa0eca",
+    "coverage": {
+      "definition": {
+        "schema": "workflow/v1",
+        "name": "Plan → Build → Review → Fix",
+        "summary": "Plan one bounded task, implement, independently review, fix and check; finish at your gate.",
+        "agents": {
+          "planner": {
+            "face_id": "orchestrator",
+            "binding_id": null
+          },
+          "builder": {
+            "face_id": "builder",
+            "binding_id": null
+          },
+          "reviewer": {
+            "face_id": "reviewer",
+            "binding_id": null
+          }
+        },
+        "inputs": {
+          "task": {
+            "type": "string",
+            "required": true
+          },
+          "evidence_ids": {
+            "type": "evidence_ids",
+            "required": false
+          },
+          "acceptance": {
+            "type": "string",
+            "required": false
+          }
+        },
+        "workspace": {
+          "required": true
+        },
+        "authority": {
+          "workspace_ops": [
+            "read",
+            "write",
+            "edit",
+            "check"
+          ],
+          "checks": []
+        },
+        "budget": {
+          "calls": 100,
+          "active_seconds": 7200,
+          "job_seconds": 3600,
+          "max_job_attempts": 100
+        },
+        "review_policy": "different_model",
+        "stages": [
+          {
+            "id": "plan",
+            "kind": "agent",
+            "depends_on": [],
+            "inputs": {
+              "task": {
+                "input": "task"
+              },
+              "evidence": {
+                "input": "evidence_ids"
+              },
+              "acceptance": {
+                "input": "acceptance"
+              }
+            },
+            "agent": "planner",
+            "access": "read",
+            "brief": "Plan one implementation with acceptance criteria and risks. Preserve original source IDs.",
+            "output": "text",
+            "skills": []
+          },
+          {
+            "id": "work",
+            "kind": "repair",
+            "depends_on": [
+              "plan"
+            ],
+            "inputs": {
+              "plan": {
+                "stage": "plan",
+                "output": "text"
+              },
+              "task": {
+                "input": "task"
+              },
+              "acceptance": {
+                "input": "acceptance"
+              }
+            },
+            "build": {
+              "agent": "builder",
+              "brief": "Implement the approved plan in the granted workspace and report concrete edits.",
+              "skills": []
+            },
+            "review": {
+              "agent": "reviewer",
+              "brief": "Review the frozen implementation against the plan and original acceptance; return verdict JSON with evidence.",
+              "skills": []
+            },
+            "fix": {
+              "agent": "builder",
+              "brief": "Resolve the review findings or failed checks; preserve protected tests and report the changes.",
+              "skills": []
+            },
+            "check_ids": [],
+            "max_fixes": 3
+          },
+          {
+            "id": "owner",
+            "kind": "gate",
+            "depends_on": [
+              "work"
+            ],
+            "prompt": "Review the implementation and receipts. Approve completion?"
+          },
+          {
+            "id": "report",
+            "kind": "report",
+            "depends_on": [
+              "owner"
+            ]
+          }
+        ]
+      },
+      "inputs": {
+        "task": "Build a bounded fixture"
+      },
+      "evidence_digests": {},
+      "bindings": {
+        "builder": {
+          "binding_id": "one",
+          "backend": "fixture",
+          "model": "one",
+          "model_identity": "one",
+          "family": "one",
+          "face_ids": [
+            "assistant",
+            "orchestrator",
+            "builder",
+            "reviewer"
+          ],
+          "tool_capable": true,
+          "runnable": true,
+          "reasons": []
+        },
+        "planner": {
+          "binding_id": "one",
+          "backend": "fixture",
+          "model": "one",
+          "model_identity": "one",
+          "family": "one",
+          "face_ids": [
+            "assistant",
+            "orchestrator",
+            "builder",
+            "reviewer"
+          ],
+          "tool_capable": true,
+          "runnable": true,
+          "reasons": []
+        },
+        "reviewer": {
+          "binding_id": "one",
+          "backend": "fixture",
+          "model": "one",
+          "model_identity": "one",
+          "family": "one",
+          "face_ids": [
+            "assistant",
+            "orchestrator",
+            "builder",
+            "reviewer"
+          ],
+          "tool_capable": true,
+          "runnable": true,
+          "reasons": []
+        }
+      },
+      "project_id": "00000000-0000-0000-0000-00000000000e",
+      "workspace": {
+        "registration_digest": "ca0420eb97185b478d13ad36dad19736c97c44809524f25d5e4ecef018b16e3e",
+        "path_label": "Fixture workspace"
+      },
+      "authority": {
+        "workspace_ops": [
+          "read",
+          "write",
+          "edit",
+          "check"
+        ],
+        "checks": []
+      },
+      "budget": {
+        "calls": 100,
+        "active_seconds": 7200,
+        "job_seconds": 3600,
+        "max_job_attempts": 100
+      },
+      "grant_expires_at": "2026-11-17T12:00:00Z",
+      "run_mode": "auto",
+      "run_modes": [
+        {
+          "id": "auto",
+          "label": "Work without asking in this workspace",
+          "default": true
+        },
+        {
+          "id": "approve",
+          "label": "Ask before each change",
+          "default": false
+        }
+      ],
+      "checks": [],
+      "checks_notice": "No deterministic checks will run.",
+      "review": {
+        "policy": "different_model",
+        "policy_met": false,
+        "violations": [
+          {
+            "author": "builder",
+            "reviewer": "reviewer"
+          }
+        ],
+        "same_model_choice_required": true
+      },
+      "expanded_max": 11,
+      "skills": {},
+      "faces": {
+        "fixture": "c83eb670299aadfd7991f825bd0992d21f3bce845fcbde49dcf3319257446301"
+      },
+      "assistant_summary_calls": 0,
+      "limits": {
+        "run_controller_limit": 2,
+        "workflow_parallelism": 2,
+        "workflow_turn_seconds": 1800,
+        "workflow_tool_rounds": 100,
+        "effective_worker_slots": 1,
+        "snapshot_max_files": 2048,
+        "snapshot_max_bytes": 33554432,
+        "snapshot_max_file_bytes": 4194304,
+        "max_calls": 100000,
+        "max_active_seconds": 604800,
+        "max_job_seconds": 604800,
+        "max_job_attempts": 10000,
+        "max_grant_seconds": 604800,
+        "max_expanded_leaves": 4096
+      }
+    },
+    "runnable": false,
+    "reasons": [
+      "review_policy_requires_explicit_same_model_choice"
+    ],
+    "run_id": null,
+    "digest": "154df2b82779101e567d430862c0d22a294a9baa385dadd2e987ca3b269d9387"
+  }
+}

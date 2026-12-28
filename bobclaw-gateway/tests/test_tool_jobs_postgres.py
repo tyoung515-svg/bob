@@ -36,7 +36,7 @@ async def jobs_api(pg,tmp_path,monkeypatch):
     runs=tmp_path/'runs';runs.mkdir()
     from core.portal_resources import register_project_folder
     pid=str(uuid.uuid4())
-    await pg.execute('INSERT INTO projects(id,user_id) VALUES($1,$2)',uuid.UUID(pid),'owner')
+    await pg.execute("INSERT INTO projects(id,user_id,name) VALUES($1,$2,'Fixture')",uuid.UUID(pid),'owner')
     folder=register_project_folder(tmp_path,'owner',pid,'projects/source','Fixture')
     cfg={'run_workspace_root':str(runs),'worker_gid':os.getgid() if hasattr(os,'getgid') else 0,
          'profiles':{'proposal':{'argv':['/installed/python','-m','core.tool_jobs.runner'],'network':False}}}

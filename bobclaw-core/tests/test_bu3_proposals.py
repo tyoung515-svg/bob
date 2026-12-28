@@ -7,10 +7,14 @@ from types import SimpleNamespace
 
 import pytest
 
+from core.execution.limits import value
 from core.execution.models import ExecutionError
 from core.execution.workflows import utc
 from core.workflow_surface import WorkflowSurface, capabilities
 from test_workflow_authority import setup, proposal_args, call, start
+
+# A proposal's lifetime comes from the limits registry, not from a number repeated here.
+LIFETIME = timedelta(seconds=value('workflow.proposal_ttl'))
 
 
 @pytest.fixture(autouse=True)
@@ -121,7 +125,7 @@ async def test_again_preserves_request_history_and_separate_start(surface):
     assert fresh['id'] != p['id'] and fresh['state'] == 'proposed'
     assert fresh['previous_proposal_id'] == p['id']
     assert fresh['definition_changed'] is False and fresh['definition_change_notice'] is None
-    assert utc(fresh['expires_at']) == s.clock()+timedelta(minutes=15)
+    assert utc(fresh['expires_at']) == s.clock()+LIFETIME
     assert utc(fresh['created_at']) == s.clock()
     assert fresh['origin_conversation_id'] == 'fixture-conversation'
     assert fresh['proposed_by'] == {'actor':a.owner,'token_type':a.token_type,'via':'owner'}
@@ -157,7 +161,7 @@ async def test_again_refuses_nonexpired(surface,state):
 
 async def test_again_foreign_missing_agent_model_and_owner_session_refusals(surface):
     s,a,click = surface; p = await propose(s,a); now = s.clock()
-    s.clock = lambda: now+timedelta(minutes=16)
+    s.clock = lambda: now+LIFETIME+timedelta(minutes=1)
     for caller in (replace(a,owner='other',actor='other'),a):
         with pytest.raises(ExecutionError,match='proposal_not_found'):
             await again(s,caller,{'id':p['id'] if caller.owner != a.owner else 'missing'})
@@ -179,7 +183,7 @@ async def test_current_definition_change_deleted_and_missing(surface):
     p = await propose(s,a,definition_ref={'id':saved['id'],'revision':1})
     changed = {**saved['definition'],'summary':'The current definition.'}
     await call(s,a,'save',id=saved['id'],definition=changed,expected_revision=1,request_key='edit')
-    now = s.clock(); s.clock = lambda: now+timedelta(minutes=16)
+    now = s.clock(); s.clock = lambda: now+LIFETIME+timedelta(minutes=1)
     fresh = await again(s,a,p)
     assert fresh['definition_ref'] == {'id':saved['id'],'revision':2}
     assert fresh['coverage']['definition'] == changed
@@ -198,7 +202,7 @@ async def test_current_definition_change_deleted_and_missing(surface):
 async def test_failed_fresh_checks_leave_no_new_proposal_or_links(surface,failure):
     s,a,_ = surface; p = await propose(s,a); now = s.clock()
     # Materialize expiry first so rollback is compared against durable history.
-    s.clock = lambda: now+timedelta(minutes=16)
+    s.clock = lambda: now+LIFETIME+timedelta(minutes=1)
     await call(s,a,'proposal',proposal_id=p['id'])
     if failure == 'model':
         s.runtime.rows[0]['runnable'] = False
@@ -258,7 +262,7 @@ async def test_portal_renews_agent_proposal_and_legacy_origin_is_forwarded(surfa
     p = await propose(s,agent,origin_conversation_id='fixture-conversation')
     record(s,a,p)['proposal'].pop('origin_conversation_id')
     assert (await call(s,a,'proposal',proposal_id=p['id']))['proposal']['origin_conversation_id']=='fixture-conversation'
-    now = s.clock(); s.clock = lambda:now+timedelta(minutes=16)
+    now = s.clock(); s.clock = lambda:now+LIFETIME+timedelta(minutes=1)
     portal = replace(a,token_type='portal')
     fresh = await again(s,portal,p)
     assert fresh['proposed_by']=={'actor':a.owner,'token_type':'portal','via':'owner'}

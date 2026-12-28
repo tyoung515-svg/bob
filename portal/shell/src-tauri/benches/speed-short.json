@@ -1,0 +1,13 @@
+{
+  "id": "speed-short",
+  "title": "Speed: short answer",
+  "kind": "speed",
+  "description": "Time to first token, prompt and generation speed for a 200-word answer. Run three times; the numbers are the middle run.",
+  "repeat": 3,
+  "prompts": [
+    {
+      "messages": [{ "role": "user", "content": "Write about 200 words on how rivers shape the land around them." }],
+      "max_tokens": 300
+    }
+  ]
+}

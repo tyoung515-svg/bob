@@ -115,7 +115,7 @@ function emit(frame) {
 const byText = (selector, text) =>
   [...document.querySelectorAll(selector)].find((node) => (node.textContent || "").includes(text));
 
-const sendButton = () => byText("button", "Send to Bob");
+const sendButton = () => byText("button", "Send");
 const sidebarButton = () => document.querySelector(".conversation-list button");
 
 async function flush(fn) {
@@ -145,8 +145,8 @@ async function type(text) {
   // S-1: the conversation list must not claim per-row ownership filtering it
   // cannot substantiate (the rows carry no owner field).
   const sidebarText = document.querySelector(".portal-sidebar").textContent;
-  assert.ok(sidebarText.includes("scoped to your account"), "the real mechanism is named");
-  assert.ok(sidebarText.includes("cannot show or vouch for per-row ownership"), "the limit is stated");
+  assert.ok(sidebarText.includes("available to your account"), "the real mechanism is named");
+  assert.ok(sidebarText.includes("doesn’t say who owns each conversation"), "the limit is stated");
   assert.ok(!sidebarText.includes("excluded by the broker"), "no ownership exclusion count is claimed");
 
   // Open the conversation and choose a model pin (W-2).
@@ -159,10 +159,10 @@ async function type(text) {
   const forbiddenFace = faceOptions.find((option) => option.text.includes("reviewer"));
   assert.ok(forbiddenFace, `the registered face is still listed: ${faceOptions.map((o) => o.text).join(" | ")}`);
   assert.equal(forbiddenFace.disabled, true, "W-5: a face outside this token's allow-list is not selectable");
-  assert.ok(forbiddenFace.text.includes("not permitted by this portal token"), "W-5: the option says why");
+  assert.ok(forbiddenFace.text.includes("unavailable for this account"), "W-5: the option says why");
   const permittedFace = faceOptions.find((option) => option.text.includes("assistant"));
   assert.equal(permittedFace.disabled, false, "W-5: an allowed face stays selectable");
-  assert.ok(document.body.textContent.includes("outside this portal token"), "W-5: the picker states that some registered faces are not usable");
+  assert.ok(document.body.textContent.includes("can’t be used with this account"), "W-5: the picker states that some registered faces are not usable");
 
   const modelSelect = document.querySelector("#portal-model");
   const modelOption = [...modelSelect.options].find((option) => option.value === "kimi_code");
@@ -208,10 +208,10 @@ async function type(text) {
   await flush(async () => {
     emit({ event: "chunk", data: { request_id: "req-1", content: "second answer" } });
   });
-  const stopButton = byText("button", "Stop turn");
+  const stopButton = byText("button", "Stop");
   await flush(async () => stopButton.dispatchEvent(new MouseEvent("click", { bubbles: true })));
   await flush(async () => emit({ event: "stopped", data: { request_id: "req-1", code: "stopped" } }));
-  assert.ok(document.body.textContent.includes("stopped by you — partial output kept"), "a user stop says so");
+  assert.ok(document.body.textContent.includes("You stopped this."), "a user stop says so");
   await type("third question");
   assert.equal(sendButton().disabled, false, "W-1: a user stop must also release the composer");
   assert.equal(sidebarButton().disabled, false, "W-1: a user stop must also release the sidebar");
@@ -226,7 +226,7 @@ async function type(text) {
   assert.equal(sendButton().disabled, true, "W-3: Send is locked while the outcome is unknown");
   assert.equal(byText("button", "Refresh").disabled, true, "W-3: Refresh is disabled — it cannot clear the unknown outcome");
 
-  await flush(async () => byText("button", "Reconnect and inspect history").dispatchEvent(new MouseEvent("click", { bubbles: true })));
+  await flush(async () => byText("button", "Retry").dispatchEvent(new MouseEvent("click", { bubbles: true })));
   assert.ok(document.body.textContent.includes("not stored on the server"), "history was re-read and the send was not accepted");
   assert.ok(!document.body.textContent.includes("Unconfirmed text:"), "W-3: the lock is released by the history read");
   assert.equal(document.querySelector("#composer").value, "ambiguous send", "the text is restored, not resent");
@@ -238,7 +238,7 @@ async function type(text) {
   history = [{ id: "m-user-1", role: "user", content: "stored but unanswered", created_at: "2026-10-24T12:00:00Z" }];
   await type("stored but unanswered");
   await flush(async () => sendButton().dispatchEvent(new MouseEvent("click", { bubbles: true })));
-  await flush(async () => byText("button", "Reconnect and inspect history").dispatchEvent(new MouseEvent("click", { bubbles: true })));
+  await flush(async () => byText("button", "Retry").dispatchEvent(new MouseEvent("click", { bubbles: true })));
   assert.ok(document.body.textContent.includes("still unknown"), "the unknown outcome is kept when no reply follows");
   assert.ok(document.body.textContent.includes("no assistant reply after it"), "the reason is stated");
   await type("another try");
@@ -253,7 +253,7 @@ async function type(text) {
     { id: "m-user-1", role: "user", content: "stored but unanswered", created_at: "2026-10-24T12:00:00Z" },
     { id: "m-assist-1", role: "assistant", content: "the earlier answer", created_at: "2026-10-24T12:00:01Z" },
   ];
-  await flush(async () => byText("button", "Reconnect and inspect history").dispatchEvent(new MouseEvent("click", { bubbles: true })));
+  await flush(async () => byText("button", "Retry").dispatchEvent(new MouseEvent("click", { bubbles: true })));
   assert.equal(sendButton().disabled, false, "the answering row released the gate");
 
   const transcript = () => document.querySelector(".transcript").textContent;
@@ -455,7 +455,8 @@ async function type(text) {
     !document.querySelector(".portal-sidebar .agent-row").classList.contains("working"),
     "R7-1: no live stream is claimed after the fault frame",
   );
-  assert.ok(document.body.textContent.includes("transport_unavailable"), "R7-1: the typed fault is shown");
+  assert.match(document.body.textContent, /Can't reach Bob/);
+  assert.doesNotMatch(document.body.textContent, /transport_unavailable/);
   assert.ok(document.body.textContent.includes("broker closed the portal link"), "R7-1: the native detail is shown verbatim");
   assert.ok(document.body.textContent.includes("half an answer"), "R7-1: the partial text stays on screen");
   assert.ok(document.querySelector(".transcript .terminal.transport"), "R7-1: the turn is closed in the transcript");
@@ -467,7 +468,7 @@ async function type(text) {
   assert.ok(stopAfterFault, `R7-3: Stop stays available after the local stream is gone: ${document.body.textContent}`);
   assert.equal(stopAfterFault.disabled, false, "R7-3: a fault does not disable Stop");
   assert.ok(
-    !document.querySelector(".conversation-header").textContent.includes("Stop turn"),
+    stopAfterFault.textContent.trim() === "Stop server turn",
     "R7-3: the label says it stops the server turn, not a local stream",
   );
   const stopsBefore = calls.filter((c) => c.cmd === "portal_stop").length;
@@ -476,7 +477,7 @@ async function type(text) {
   assert.equal(stopCalls.length, stopsBefore + 1, "R7-3: Stop reaches the native stop command");
   assert.equal(stopCalls[stopCalls.length - 1].args.conversation_id, "c1", "R7-3: Stop names the open conversation");
   assert.ok(
-    document.querySelector(".composer .notice").textContent.includes("the server reported stopped"),
+    document.querySelector(".composer .notice").textContent.includes("Bob confirmed the stop request"),
     "R7-3: a real stop names what the server said",
   );
 
@@ -487,7 +488,7 @@ async function type(text) {
   await flush(async () => stillStop.dispatchEvent(new MouseEvent("click", { bubbles: true })));
   const idleNotice = document.querySelector(".composer .notice").textContent;
   assert.ok(idleNotice.includes("no active generation"), `R7-3: a stopped:false reply is reported as such: ${idleNotice}`);
-  assert.ok(!idleNotice.includes("the server reported stopped"), "R7-3: no false success is claimed");
+  assert.ok(!idleNotice.includes("Bob confirmed the stop request"), "R7-3: no false success is claimed");
   const retiredStop = byText("button", "Stop server turn");
   assert.ok(retiredStop && retiredStop.disabled === true, "R7-3: Stop retires once the server says nothing is generating");
   stopBehaviour = "stopped";
@@ -500,7 +501,9 @@ async function type(text) {
   await type("a send that never left");
   await flush(async () => sendButton().dispatchEvent(new MouseEvent("click", { bubbles: true })));
   assert.ok(!document.body.textContent.includes("Unconfirmed text:"), "R7-4: no unknown-outcome banner for a pre-dispatch refusal");
-  assert.ok(document.body.textContent.includes("not_dispatched"), "R7-4: the refusal carries its own code");
+  assert.match(document.body.textContent, /nothing was sent/i);
+  const refusal = [...document.querySelectorAll('.composer details')].find(node => node.textContent.includes('not_dispatched'));
+  assert.ok(refusal && !refusal.open, 'R7-4: the refusal keeps its own code, under a closed Details');
   assert.ok(
     document.querySelector(".composer .notice").textContent.includes("refused before dispatch"),
     "R7-4: the notice says nothing was sent",

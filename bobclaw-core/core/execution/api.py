@@ -17,6 +17,8 @@ from .workbench import capabilities as work_capabilities
 
 SERVICE_KEY = web.AppKey("durable_execution", Admission)
 EXECUTOR_KEY = web.AppKey("durable_executor", Executor)
+RETENTION_KEY = web.AppKey("builder_versions", object)
+PARKING_KEY = web.AppKey("parked_waits_sweep", object)
 router = web.RouteTableDef()
 
 
@@ -90,12 +92,27 @@ async def command(request):
         if op.startswith("grants.") or op == "owner.summary":
             if not owner_mapping(auth.owner):
                 raise ExecutionError("owner_controls_unavailable", 403, unavailable_reason())
+        if op.startswith('agents.models.'):
+            from core.agent_models import command as model_command
+            from api.server import ROUTER_KEY
+            return web.json_response(await model_command(auth, op.rsplit('.',1)[1], envelope['args'], request.app[ROUTER_KEY]))
+        if op == 'installation.status':
+            if auth.token_type not in {'human', 'portal'}:
+                raise ExecutionError('not_found', 404)
+            only(envelope['args'], set())
+            from core.channel_state import installation_channels
+            from core.install_profile import pc_connection, profile
+            return web.json_response({'profile': profile(), 'channels': installation_channels(),
+                                      'pc': pc_connection(auth.lane, auth.owner)})
         service = request.app.get(SERVICE_KEY)
         if not service:
             raise ExecutionError("execution_storage_unavailable", 503)
         args = decode_integers(envelope["args"])
         if not isinstance(args, dict):
             raise ExecutionError("invalid_args")
+        if auth.channel_principal and ((op=='runs.resume' and args.get('budget'))
+                or (op=='flags.resolve' and args.get('decision')=='authorize_budget')):
+            raise ExecutionError('channel_not_allowed',403)
         if op == "capabilities":
             available = await service.store.available()
             from .owner import job_time_capabilities
@@ -115,6 +132,9 @@ async def command(request):
             result = await WorkflowService(service).command(auth, op, args)
         elif op.startswith('pc.'):
             from .pc import PC
+            if op == 'pc.pending' and not (set(args) - {'mode_sync'}) and auth.token_type == 'portal' and auth.actor == auth.owner and not auth.channel_principal:
+                from core.install_profile import record_pc_poll
+                record_pc_poll(auth.lane, auth.owner)
             result = await PC(service.store.pool).command(auth, op, args)
         elif op.startswith("builder.") or op == 'workspace.browse':
             if not owner_mapping(auth.owner):
@@ -309,10 +329,20 @@ async def command(request):
             raise ExecutionError("unsupported_operation", 404)
         return web.json_response(wire_integers(result), status=202 if op in {"runs.start","jobs.start"} else 200)
     except ExecutionError as exc:
+        if request.match_info['operation'].startswith('agents.models.'):
+            from core.agent_models import public_error
+            status, result = public_error(exc)
+            return web.json_response(result,status=status)
         return web.json_response(wire_integers({"error": {"code": exc.code, "detail": exc.detail}}), status=exc.status)
     except (ValueError, TypeError, KeyError):
+        if request.match_info['operation'].startswith('agents.models.'):
+            from core.agent_models import SENTENCES
+            return web.json_response({'error':{'code':'invalid_args','detail':SENTENCES['invalid_args']}},status=422)
         return web.json_response({"error": {"code": "invalid_args"}}, status=400)
     except Exception:
+        if request.match_info['operation'].startswith('agents.models.'):
+            from core.agent_models import SENTENCES
+            return web.json_response({'error':{'code':'agent_models_unavailable','detail':SENTENCES['agent_models_unavailable']}},status=503)
         logging.getLogger(__name__).exception("Durable command unavailable")
         return web.json_response({"error": {"code": "execution_storage_unavailable"}}, status=503)
 
@@ -334,6 +364,8 @@ async def initialize(app, pool, local_router):
     app[SERVICE_KEY] = service
     try:
         await store.initialize()
+        from core.builder.restore import recover_interrupted
+        await recover_interrupted(pool, lane_id())
         from . import chat_records
         chat_records.POOL = pool
     except Exception:
@@ -358,11 +390,17 @@ async def initialize(app, pool, local_router):
     app[EXECUTOR_KEY] = executor
     executor.start()
     service.enabled = True
+    # O1: parked approvals, questions and PC requests: deadlines and owed wakes.
+    import asyncio as _asyncio
+    from . import parking
+    app[PARKING_KEY] = _asyncio.create_task(parking.run_sweeper(pool, lane_id()), name="parked-waits-sweep")
     from . import policy as owner_policy
     owner_policy.POOL = pool
     from core.worker import mode
     if mode() == 'worker':
         import asyncio
+        from core.builder.retention import daily
+        app[RETENTION_KEY] = asyncio.create_task(daily(pool, lane_id()), name='builder-versions-cleanup')
         from core.worker.client import queue_bridge
         # Reconnect recovery does not depend on a new child execution request.
         try:
@@ -373,6 +411,12 @@ async def initialize(app, pool, local_router):
 
 
 async def cleanup(app):
+    for key in (PARKING_KEY, RETENTION_KEY):
+        sweeper = app.get(key)
+        if sweeper is not None:
+            sweeper.cancel()
+            import asyncio as _asyncio
+            await _asyncio.gather(sweeper, return_exceptions=True)
     if app.get(EXECUTOR_KEY):
         await app[EXECUTOR_KEY].close()
     import asyncio

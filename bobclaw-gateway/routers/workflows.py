@@ -50,11 +50,32 @@ def handler(operation):
                     return web.json_response({'error':{'code':'proposal_again_not_permitted',
                         'detail':'Only the signed-in owner can ask for this proposal again.'}},status=403)
             wait = args.pop('wait', '0') if operation == 'events' else '0'
-            if not re.fullmatch(r'(?:0|[1-9][0-9]*)(?:\.[0-9]+)?', wait) or not 0 <= float(wait) <= EVENT_WAIT_MAX:
+            max_wait = 5 if operation=='events' and args.get('view')=='summary' else EVENT_WAIT_MAX
+            if not re.fullmatch(r'(?:0|[1-9][0-9]*)(?:\.[0-9]+)?', wait) or not 0 <= float(wait) <= max_wait:
                 raise ValueError()
             deadline = asyncio.get_running_loop().time() + float(wait)
             while True:
                 response = await proxy(request, 'workflows.'+operation, {**args, **request.match_info})
+                if operation == 'catalog' and response.status == 200:
+                    from config import config
+                    from core.execution.limits import observe, process_observations, value
+                    import os
+                    page = json.loads(response.body)
+                    if 'limits_registry' in page:
+                        explicit = os.environ.get('BOB_LIMITS_GATEWAY_EXPLICIT','').split(',')
+                        desktop = os.environ.get('BOB_LIMITS_GATEWAY_SOURCE') == 'desktop_defaults'
+                        observations = process_observations('gateway')
+                        for name, key, current in (
+                            ('gateway.requests','RATE_LIMIT_PER_MINUTE',config.RATE_LIMIT_PER_MINUTE),
+                            ('gateway.burst','RATE_LIMIT_BURST',config.RATE_LIMIT_BURST),
+                             ('gateway.chat_streams','BOBCLAW_MAX_CONCURRENT_STREAMS_PER_USER',config.MAX_CONCURRENT_STREAMS_PER_USER)):
+                            kind = 'explicit_setting' if key in explicit or (not desktop and key in os.environ) else 'default'
+                            observations[name] = (current, {'kind':kind,'reference':'gateway.config.'+key})
+                        key='BOB_OWNER_SESSION_SECONDS'
+                        observations['owner.session_seconds']=(value('owner.session_seconds'),
+                            {'kind':'explicit_setting' if key in os.environ else 'default','reference':key})
+                        observe(page['limits_registry'], observations)
+                        response = web.json_response(page)
                 # Re-enter the vouched read on each check. A wait holds no DB
                 # transaction and never hides a revoked resource or a refusal.
                 if operation != 'events' or response.status != 200 or not float(wait):

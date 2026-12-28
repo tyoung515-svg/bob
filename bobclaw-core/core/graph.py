@@ -71,6 +71,7 @@ class AgentState(TypedDict):
     stopped_reason: Optional[str]
     step_extensions: int
     step_questions_allowed: bool
+    parked: bool
     # the response-language locale (BCP-47-ish: "en" | "zh-Hans" | "zh-Hant"); optional, default "en"; absent/"en" => no directive => byte-identical.
     locale: Optional[str]
     # Gateway-derived user identity (JWT subject). Threaded into tool contextvars.
@@ -78,6 +79,9 @@ class AgentState(TypedDict):
     # How this turn's prior-conversation block was fitted to the model's context budget (core/context):
     # backend hint, window/budget tokens, messages in/kept/omitted. Stamped onto the L0 turn event.
     history_fit: Optional[dict]
+    cli_history: Optional[dict]
+    # O1b: the last few replies' tool ledgers (stored by the gateway with each reply), oldest first.
+    tool_ledgers: Optional[list]
     # Active face / persona
     face_id: str
     selected_face_id: Optional[str]  # ingress choice; topology only, never authority
@@ -87,6 +91,8 @@ class AgentState(TypedDict):
     # Per-turn reasoning effort for a CLI seat that supports it (Claude's --effort).
     # Absent ⇒ the seat's own default, byte-identical for every backend that ignores it.
     model_effort: Optional[str]
+    model_effort_backend: Optional[str]
+    phone_chat: bool
     # Optional backend override supplied by the user (hard route override,
     # e.g. "deepseek_v4_flash"). When set, route_node skips face resolution.
     backend_override: Optional[str]
@@ -116,6 +122,7 @@ class AgentState(TypedDict):
     # Last error message, if any
     error: Optional[str]
     error_type: Optional[str]
+    failure: Optional[dict]
     turn_id: str
     # Optional dispatch subtask from planner decomposition
     dispatch_subtask: Optional[dict]
@@ -192,6 +199,7 @@ class AgentState(TypedDict):
     # the system prompt (mirrors the recalled_facts splice). None when the
     # conversation belongs to no project.
     project_instructions: Optional[str]
+    turn_origin: Optional[str]
     # ── Ask-Bob helper bubble page context (MS9 U5) ──
     # The screen the user is viewing when they ask the helper bubble a question:
     # {"page": <str>, "snapshot": <str|dict>}, resolved app-side and forwarded by the
@@ -201,6 +209,8 @@ class AgentState(TypedDict):
     page_context: Optional[dict]
     work_context: Optional[dict]
     work_context_vouch: Optional[str]
+    timer_context: Optional[dict]
+    owner_zone: Optional[str]
     workflow_context: Optional[dict]
     workflow_context_vouch: Optional[str]
     pc_context: Optional[dict]
@@ -330,7 +340,7 @@ class AgentState(TypedDict):
     # ── Flight substrate (Layer 0) — flight-scoped live telemetry identity ─────
     # A named, budgeted task-stream tag threaded through the orchestration so every
     # emitted event + tool_trace + spend datum rolls up under exactly ONE flight.
-    # Two-tier (Travis 2026-07-04): an explicit NAMED flight (a supervisor-created
+    # Two-tier: an explicit NAMED flight (a supervisor-created
     # "block of work") OR an AMBIENT fallback (``chat:<conversation_id>`` for the live
     # face talking to the user; the shared ``ambient`` flight for stray/mechanical
     # work). Absent/None ⇒ byte-identical delta (NO key) — the ambient assignment

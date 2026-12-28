@@ -1,4 +1,4 @@
-# Starting BoB 0.99.1
+# Starting BoB
 
 Use [the install guide](../AGENTS-SETUP.md) for a new installation and
 [the upgrade guide](../UPGRADE.md) for an existing one. There is no browser UI.
@@ -15,6 +15,23 @@ The runtime runs core, gateway and bridge per lane. The first available lane
 normally uses loopback ports 7835, 7836 and 8902; later lanes get unused ports.
 Datastores also stay on loopback. Use the app's setup/recovery and Upgrade controls
 for this runtime; do not replace its files with a source checkout.
+
+## Packaged runtime in a container (experimental)
+
+For the setup in AGENTS-SETUP.md, section 4:
+
+```bash
+sudo docker start bob
+sudo docker exec bob bob-health
+```
+
+Core can take a minute. Your data lives inside this container: stop it with
+`sudo docker stop bob`, and never remove it without a backup.
+
+## Phone app
+
+Open the app. It connects by itself when BoB is running. If it shows **Saved copy**, the
+phone has no connection to BoB: check that the server is running and online.
 
 ## Standalone Ubuntu server
 

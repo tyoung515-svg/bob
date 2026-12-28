@@ -1,7 +1,8 @@
+import { Protected } from './look/Protected';
 import { useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import type { NativeInvoke } from '../workbench/workbench-client';
-import { toPortalError } from './portal-protocol';
+import { portalMessage, toPortalError } from './portal-protocol';
 import type { Catalog } from './portal-protocol';
 import { backendLabel, useModelProviders } from './model-providers';
 import { ClaudeSignin } from './ClaudeSignin';
@@ -22,9 +23,11 @@ export function ModelSetup({ invoke, onContinue, onConfigured, catalog, signinOn
 }) {
   const { providers, error: providersError } = useModelProviders(invoke);
   const keyProviders = providers.filter(row => row.method === 'key');
+  const [checkFailed, setCheckFailed] = useState(false);
   const [status, setStatus] = useState<ModelStatus | null>(null);
   const [busy, setBusy] = useState(false), [login, setLogin] = useState(false);
   const [claudeBusy, setClaudeBusy] = useState(false), [refreshing, setRefreshing] = useState(false);
+  const statusTimer = useRef<number>();
   const statusFlight = useRef<Promise<ModelStatus | null> | null>(null), modelsFlight = useRef<Promise<void> | null>(null);
   const [error, setError] = useState(''), [message, setMessage] = useState('');
   const [device, setDevice] = useState<{ url: string; code: string } | null>(null);
@@ -50,6 +53,9 @@ export function ModelSetup({ invoke, onContinue, onConfigured, catalog, signinOn
     window.addEventListener('bob-model-changed', changed);
     return () => {
       window.removeEventListener('bob-model-changed', changed);
+      window.clearTimeout(statusTimer.current);
+      statusFlight.current = null;
+      statusRead.current++;
       alive.current = false; modelRead.current++; off.current?.(); off.current = null;
       if (submitted.current) void invoke('runtime_model_cancel').catch(() => {});
       if (key.current) key.current.value = '';
@@ -64,20 +70,30 @@ export function ModelSetup({ invoke, onContinue, onConfigured, catalog, signinOn
     const generation = modelGeneration(invoke);
     if (statusFlight.current && statusGeneration.current === generation) return statusFlight.current;
     statusGeneration.current = generation;
-    setRefreshing(true);
+    setRefreshing(true); setCheckFailed(false);
     const task = readStatus().finally(() => { if (statusFlight.current === task) { statusFlight.current = null; if (alive.current) setRefreshing(false); } });
     statusFlight.current = task; return task;
   }
   async function readStatus() {
     const sequence = ++statusRead.current, generation = modelGeneration(invoke);
+    window.clearTimeout(statusTimer.current);
     try {
-      const next = await retryModelRead(invoke, () => invoke<ModelStatus>('runtime_model_status'));
+      const next = await Promise.race([
+        retryModelRead(invoke, () => invoke<ModelStatus>('runtime_model_status')),
+        new Promise<never>((_, reject) => {
+          statusTimer.current = window.setTimeout(reject, modelRestarting(invoke) ? 65000 : 15000);
+        }),
+      ]);
+      if (!next || typeof next !== 'object') throw Error();
       if (alive.current && sequence === statusRead.current && generation === modelGeneration(invoke)) {
         setStatus(next); setError('');
         try { setAskDefault(localStorage.getItem(defaultQuestionKey(next.lane)) === 'pending'); } catch { /* Optional continuity. */ }
       }
       return next;
-    } catch (reason) { if (alive.current && sequence === statusRead.current && generation === modelGeneration(invoke)) setError(toPortalError(reason).detail); return null; }
+    } catch {
+      if (alive.current && sequence === statusRead.current) { setStatus(null); setCheckFailed(true); }
+      return null;
+    } finally { if (sequence === statusRead.current) window.clearTimeout(statusTimer.current); }
   }
   function loadModels(): Promise<void> {
     const generation = modelGeneration(invoke);
@@ -95,7 +111,7 @@ export function ModelSetup({ invoke, onContinue, onConfigured, catalog, signinOn
         return value;
       });
       if (!alive.current || sequence !== modelRead.current || generation !== modelGeneration(invoke)) return;
-      setModels(next); setModelsError(next.ok ? '' : next.error?.detail ?? 'ChatGPT models could not be read.');
+      setModels(next); setModelsError(next.ok ? '' : portalMessage(next.error, 'ChatGPT models could not be read.'));
     } catch {
       if (alive.current && sequence === modelRead.current && generation === modelGeneration(invoke)) { setModelsError('ChatGPT models could not be read. Refresh or sign in again.'); }
     }
@@ -111,7 +127,7 @@ export function ModelSetup({ invoke, onContinue, onConfigured, catalog, signinOn
       if (alive.current) setMessage(confirmation);
       return true;
     } catch (reason) {
-      if (alive.current) { setMessage(''); setError(toPortalError(reason).detail); setRetryConfirmation(confirmation); }
+      if (alive.current) { setMessage(''); setError(portalMessage(reason)); setRetryConfirmation(confirmation); }
       return false;
     }
   }
@@ -158,7 +174,7 @@ export function ModelSetup({ invoke, onContinue, onConfigured, catalog, signinOn
     deviceSequence.current++; setDevice(null); setPageState(''); setSigninError(null); setMessage('The sign-in was cancelled.');
     if (!submitted.current) return;
     try { await invoke('runtime_model_cancel'); }
-    catch (reason) { if (alive.current) setError(toPortalError(reason).detail); }
+    catch (reason) { if (alive.current) setError(portalMessage(reason)); }
   }
   async function openSigninPage() {
     if (!device || pageState === 'opening') return;
@@ -178,7 +194,7 @@ export function ModelSetup({ invoke, onContinue, onConfigured, catalog, signinOn
       const next = await invoke<ChatGPTModels>('runtime_model_openai_set_model', { model });
       if (!alive.current) return;
       setModels(next);
-      if (!next.ok) { setModelsError(next.error?.detail ?? 'The model could not be selected.'); return; }
+      if (!next.ok) { setModelsError(portalMessage(next.error, 'The model could not be selected.')); return; }
       await applied('ChatGPT model saved.');
     } catch {
       if (alive.current) { setModelsError('The model may have been saved. Refresh model status before trying again.'); await refresh(); }
@@ -205,10 +221,10 @@ export function ModelSetup({ invoke, onContinue, onConfigured, catalog, signinOn
     try {
       await invoke('runtime_model_set_default', { backend });
       if (alive.current) { keepDefault(); await applied('Default saved.'); }
-    } catch (reason) { if (alive.current) setError(toPortalError(reason).detail); }
+    } catch (reason) { if (alive.current) setError(portalMessage(reason)); }
     finally { setting.current = false; if (alive.current) setBusy(false); }
   }
-  return <section className="set-card model-setup" aria-label={signinOnly ? 'ChatGPT sign-in' : 'Connect a model'}>
+  return <Protected label="Connect a model"><section className="set-card model-setup" aria-label={signinOnly ? 'ChatGPT sign-in' : 'Connect a model'}>
     <h2>{signinOnly ? 'ChatGPT sign-in' : 'Connect a model'}</h2>
     {!signinOnly && (status ? <><p role="status">{status.ready ? 'A model is ready for chat.' : 'Chat needs a model.'} Lane: {status.lane}</p>
       <ul>{Object.entries(status.providers ?? {}).filter(([, present]) => present).map(([id]) => <li key={id}>{LABELS[id] ?? id}: Saved</li>)}</ul>
@@ -216,13 +232,13 @@ export function ModelSetup({ invoke, onContinue, onConfigured, catalog, signinOn
     </> : <p>Chat needs a model. Check model status or connect one below.</p>)}
     {!signinOnly && <h3>ChatGPT sign-in</h3>}
     <p>Use your ChatGPT subscription to connect GPT to Bob.</p>
-    <p role="status">{!status ? 'Checking ChatGPT sign-in…' : signedIn ? 'Signed in · ' + (selectedModel ?? 'Choose a model') : 'Not signed in'}</p>
+    <p role="status">{checkFailed ? 'Could not check the sign-in.' : !status ? 'Checking ChatGPT sign-in…' : signedIn ? 'Signed in · ' + (selectedModel ?? 'Choose a model') : 'Not signed in'}</p>
     {status?.signin_in_progress && <p role="status">A sign-in is in progress</p>}
     {status?.chatgpt?.last_refresh && <p className="subtle">Sign-in refreshed: {status.chatgpt.last_refresh}</p>}
     <div className="row-actions">
       {providers.filter(row => row.method === 'signin' && row.id === 'openai').map(row => <button key={row.id} className="primary" disabled={busy || claudeBusy || !!status?.signin_in_progress} onClick={() => void signIn()}>Sign in with {row.label}</button>)}
       {!signinOnly && <button disabled={busy || claudeBusy || !keyProviders.length} onClick={() => setKeyForm(true)}>Use an API key</button>}
-      <button disabled={refreshing} onClick={() => void refresh()}>Refresh model status</button>
+      <button disabled={refreshing} onClick={() => void refresh()}>{checkFailed ? 'Check again' : 'Refresh model status'}</button>
     </div>
     {signedIn && <div>
       <label htmlFor="chatgpt-model">ChatGPT model</label>
@@ -237,9 +253,9 @@ export function ModelSetup({ invoke, onContinue, onConfigured, catalog, signinOn
       {models?.account_default && <p>Account default: {models.account_default}</p>}
     </div>}
     {modelsError && <p role="alert">{modelsError}</p>}
-    {askDefault && signedIn && <div role="group" aria-label="Choose the default for all agents">
-      <p>Make GPT the default for all agents, or keep your current default?</p>
-      <button className="primary" disabled={busy || !selectedModel} onClick={() => void setDefault('openai_codex')}>Make GPT the default for all agents</button>
+    {askDefault && signedIn && <div role="group" aria-label="Choose the lane default">
+      <p>Make GPT the lane default, or keep your current default? Agents with their own model choice keep it.</p>
+      <button className="primary" disabled={busy || !selectedModel} onClick={() => void setDefault('openai_codex')}>Make GPT the lane default</button>
       <button disabled={busy} onClick={keepDefault}>Keep current default</button>
     </div>}
     {device && <div className="model-device">
@@ -255,14 +271,14 @@ export function ModelSetup({ invoke, onContinue, onConfigured, catalog, signinOn
     </div>}
     {message && <p role="status" aria-live="polite">{message}</p>}
     {login && <button onClick={() => void cancel()}>Cancel sign-in</button>}
-    <ClaudeSignin invoke={invoke} status={status} refresh={refresh} configured={configured} externallyBusy={busy} onBusy={setClaudeBusy} catalog={catalog} />
+    <ClaudeSignin checkFailed={checkFailed} invoke={invoke} status={status} refresh={refresh} configured={configured} externallyBusy={busy} onBusy={setClaudeBusy} catalog={catalog} />
     {!signinOnly && keyForm && <form onSubmit={e => { e.preventDefault(); void saveKey(); }}>
       <label htmlFor="model-provider">Provider</label><select id="model-provider" value={provider} disabled={busy} onChange={e => setProvider(e.target.value)}>{keyProviders.map(row => <option key={row.id} value={row.id}>{row.label}</option>)}</select>
       <label htmlFor="model-key">API key</label><input id="model-key" type="password" ref={key} autoComplete="off" required disabled={busy} />
       <button disabled={busy}>Save API key</button>
     </form>}
     {!signinOnly && !!catalog?.backends.length && <div>
-      <label htmlFor="model-default">Default backend</label>
+      <label htmlFor="model-default">Lane default</label>
       <select id="model-default" value={status?.default_backend ?? ''} disabled={busy || claudeBusy || !status} onChange={e => void setDefault(e.target.value)}>
         <option value="" disabled>Choose a default…</option>
         {status?.default_backend && !catalog.backends.some(row => row.id === status.default_backend) && <option value={status.default_backend} disabled>{status.default_backend} · not in this catalog</option>}
@@ -272,7 +288,7 @@ export function ModelSetup({ invoke, onContinue, onConfigured, catalog, signinOn
     {providersError && <p role="alert">{providersError}</p>}
     {error && <p role="alert">{error}</p>}
     {retryConfirmation && <button onClick={() => void applied(retryConfirmation, true)}>Try loading models again</button>}
-    {signinError && <p role="alert" data-signin-code={signinError.code}>{signinError.detail}</p>}
+    {signinError && <p role="alert" data-signin-code={signinError.code}>{portalMessage(signinError.detail)}</p>}
     {onContinue && <div className="row-actions"><button className="primary" disabled={busy || claudeBusy || !status?.ready || (signedIn && status?.default_backend === 'openai_codex' && !selectedModel)} onClick={() => onContinue(false)}>Continue</button><button disabled={busy || claudeBusy} onClick={() => onContinue(true)}>Skip for now</button></div>}
-  </section>;
+  </section></Protected>;
 }

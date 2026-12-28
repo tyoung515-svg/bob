@@ -56,7 +56,8 @@ async def test_top_level_error_code_and_type_and_reset():
         await parse_sse(stream({'type':'error','code':'usage_limit_reached',
             'resets_at':1900000000,'message':'PRIVATE'}),{})
     assert caught.value.failure.provider_type is None
-    assert caught.value.failure.sentence == "The plan's usage limit has been reached; it resets at 2030-03-17 17:46:40 UTC."
+    assert caught.value.failure.sentence == SENTENCES['model_usage_limit']
+    assert caught.value.failure.public()['retry_at'] == '2030-03-17T17:46:40+00:00'
     assert from_payload({'error':{'type':'usage_limit_reached'}}).code == 'model_usage_limit'
 
 
@@ -134,7 +135,7 @@ def chat_loop(monkeypatch):
     registry=SimpleNamespace(get_allowed_tools=lambda face:['get_server_time'],list_skills=lambda face:[],
         get_face=lambda face:SimpleNamespace(tool_loop_max_rounds=10))
     monkeypatch.setattr('core.faces.registry.get_default_registry',lambda:registry)
-    monkeypatch.setattr('core.faces.prompt.interactive_messages',lambda messages,*args:messages)
+    monkeypatch.setattr('core.faces.prompt.interactive_messages',lambda messages,*args,**kw:messages)
     monkeypatch.setattr('core.context.enforce_backend_limits',lambda messages,backend:messages)
     monkeypatch.setattr(ex,'check_tool_access',lambda *args:True)
     monkeypatch.setattr(ex,'require_backend',lambda *args:None)
@@ -159,8 +160,8 @@ async def test_completed_work_survives_exhausted_model_retries(chat_loop,monkeyp
     monkeypatch.setattr(h.ex,'_is_tool_enabled',lambda *args:True)
     result=await h.ex.execute_node({'face_id':'assistant','backend':'deepseek_v4_flash','messages':[]})
     text=result['messages'][-1]['content']
-    assert text.startswith('I checked the clock.') and 'Completed tool steps: get server time (1).' in text
-    assert SENTENCES['model_provider_error'] in text and 'continue' in text
+    assert text == 'I checked the clock.\n\n'
+    assert result['failure']['text'] == SENTENCES['model_provider_error']
     assert result['stopped_reason']=='model_provider_error' and result['error'] is None
     assert calls==['ran'] and model.ainvoke.await_count==4
     assert 'PRIVATE' not in text
@@ -253,6 +254,21 @@ async def test_workflow_terminal_reason_is_plain_and_fixed(harness,monkeypatch,c
     assert plan['reason']==failure.sentence and plan['reason_code']==failure.code and calls==[1]
     report_plan=next(s for s in result['report']['stages'] if s['key']=='plan')
     assert report_plan['reason_code']==failure.code
+
+
+@pytest.mark.parametrize('error,code', [(ConnectionResetError, 'model_unreachable'),
+                                       (TimeoutError, 'model_timeout'), (RuntimeError, 'internal_error')])
+async def test_workflow_transport_and_internal_copy(harness,monkeypatch,error,code):
+    original = ScriptedModel.ainvoke
+    async def invoke(model, messages):
+        if current.get().stage['key'] == 'plan':
+            raise error('PRIVATE')
+        return await original(model, messages)
+    monkeypatch.setattr(ScriptedModel, 'ainvoke', invoke)
+    result = await drive(harness, await harness.new())
+    assert result['reason'] == result['report']['reason'] == SENTENCES[code]
+    plan = next(s for s in result['stages'] if s['key'] == 'plan')
+    assert plan['reason'] == SENTENCES[code] and plan['calls'] == 1
 
 
 async def test_workflow_call_budget_is_not_bypassed(harness,monkeypatch):

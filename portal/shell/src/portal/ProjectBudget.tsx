@@ -1,14 +1,15 @@
+import { Protected } from './look/Protected';
 import { useEffect, useState } from 'react';
 import type { BudgetSetV2, PortalClient } from './portal-client';
 import type { Catalog, ProjectCallBudget, WireInteger } from './portal-protocol';
-import { toPortalError } from './portal-protocol';
+import { portalMessage, toPortalError } from './portal-protocol';
 import { compatibilityError, executionRefused, integerInput, mutationDone, mutationKey, operationReason, pendingMutation, validInteger } from './durable-runs';
 import { useOwnerAction } from './OwnerControls';
 
 type Draft = Omit<BudgetSetV2, 'request_key'>;
 type Removal = { project_id: string; expected_revision: WireInteger };
-export function ProjectBudget({ client, catalog, scope, projectId, owner }: {
-  client: PortalClient; catalog?: Catalog | null; scope: string; projectId: string; owner: boolean;
+export function ProjectBudget({ client, catalog, scope, projectId, owner, simple }: {
+  client: PortalClient; catalog?: Catalog | null; scope: string; projectId: string; owner: boolean; simple?: boolean;
 }) {
   const operation = `budget:${projectId}`, removeOp = `remove-budget:${projectId}`;
   const ownerAction = useOwnerAction(client, catalog);
@@ -29,7 +30,7 @@ export function ProjectBudget({ client, catalog, scope, projectId, owner }: {
     if (owner && !readReason && !operationReason(catalog, 'owner.status')) void client.ownerStatus().then(async r => {
       if (!r.owner_session.active) return;
       const value = await client.budgetGet(projectId); if (live) received(value);
-    }).catch(e => { if (live) setError(toPortalError(e).code); });
+    }).catch(e => { if (live) setError(portalMessage(e)); });
     return () => { live = false; };
   }, [client, projectId, catalog, owner]);
   async function perform(kind: 'read' | 'set' | 'remove') {
@@ -57,8 +58,8 @@ export function ProjectBudget({ client, catalog, scope, projectId, owner }: {
       });
     } catch (e) {
       const typed = toPortalError(e);
-      setError(typed.code === 'budget_in_use' ? 'budget_in_use: Calls are held by active runs. Pause or cancel them and retry after settlement.' :
-        typed.code === 'below_committed_budget' ? 'Cannot set a limit below calls already used and held (below_committed_budget).' : `${typed.code}: ${typed.detail}${typed.retry_after ? ` · Retry-After: ${typed.retry_after} seconds` : ''}`);
+      setError(typed.code === 'budget_in_use' ? 'Calls are held by active runs. Pause or cancel them and retry after settlement.' :
+        typed.code === 'below_committed_budget' ? 'Cannot set a limit below calls already used and held.' : `${portalMessage(typed)}${typed.retry_after ? ` Try again in ${typed.retry_after} seconds.` : ''}`);
       if (compatibilityError(typed.code, typed.detail)) setBlocked(prior => ({ ...prior, [op]: `Update Bob on the server to use ${op}.` }));
       if (executionRefused(typed.code)) {
         mutationDone(scope, kind === 'remove' ? removeOp : operation); setPending(null); setRemoval(null);
@@ -67,11 +68,11 @@ export function ProjectBudget({ client, catalog, scope, projectId, owner }: {
     } finally { setBusy(false); }
   }
   if (!owner) return null;
-  return <section aria-label="Project call budget"><h4>Project call budget · {projectId}</h4>
+  return <Protected label="Project call budget"><section aria-label="Project call budget"><h4>{simple?'How many times Bob can ask a model for help':'Project call budget · '+projectId}</h4>
     {ownerAction.dialog}
-    <p>Used: {receipt?.consumed ?? 'not reported'} · held: {receipt?.reserved ?? 'not reported'} · limit: {receipt ? receipt.call_limit ?? 'No limit' : 'not reported'}</p>
+    <p>Used: {receipt?.consumed ?? 'not reported'} · {simple?'set aside':'held'}: {receipt?.reserved ?? 'not reported'} · limit: {receipt ? receipt.call_limit ?? 'No limit' : 'not reported'}</p>
     {receipt && <p>Counter coverage: {receipt.counter_coverage ?? 'not reported'} · observed {receipt.observed_at ?? 'not reported'}</p>}
-    {!receipt && <p>Existing server limits and usage are unknown. Read the project budget to inspect them.</p>}
+    {!receipt && <p>{simple?'Check the budget to see how much is left.':'Existing server limits and usage are unknown. Read the project budget to inspect them.'}</p>}
     <button disabled={busy || !!readReason} onClick={() => void perform('read')}>Read project budget</button>
     <fieldset disabled={busy || !!pending || !!removal || !!setReason}>
       <label>Optional project budget <select aria-label="Project budget mode" value={limit === null ? 'none' : 'limit'} onChange={e => setLimit(e.target.value === 'none' ? null : 200)}>
@@ -85,6 +86,6 @@ export function ProjectBudget({ client, catalog, scope, projectId, owner }: {
     {error && <p role="alert">{error}</p>}
     <button disabled={busy || !!setReason || !!removal || (!pending && (limit === null || invalid))} onClick={() => void perform('set')}>{pending ? 'Reconcile project budget' : 'Set project budget'}</button>
     <button disabled={busy || !!removeReason || !!pending || (!removal && !receipt?.configured)} onClick={() => void perform('remove')}>{removal ? 'Reconcile removal' : 'Remove limit'}</button>
-    <button disabled>Sprint budgets</button><p>Needs sprints (coming soon).</p>
-  </section>;
+    {!simple && <><button disabled>Sprint budgets</button><p>Needs sprints (coming soon).</p></>}
+  </section></Protected>;
 }

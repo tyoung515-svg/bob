@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use crate::ide::home_dir;
 
 /// The only stores the webview may name.
-const NAMES: [&str; 4] = ["calendar", "board", "library", "sketches"];
+const NAMES: [&str; 6] = ["calendar", "board", "library", "sketches", "moved", "library-local"];
 
 fn data_root_from(
     override_root: Option<std::ffi::OsString>,
@@ -180,4 +180,76 @@ mod tests {
         assert!(!path.with_extension("json.tmp").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+// Titles are data, never part of an option, a command or XML markup.
+#[cfg(not(windows))]
+fn reminder_icon(root: &std::path::Path) -> std::io::Result<PathBuf> {
+    // AppImages and uninstalled builds have no system icon theme entry.
+    let icon = root.join("bob-reminder.png");
+    let png = include_bytes!("../icons/128x128.png");
+    if std::fs::read(&icon).ok().as_deref() != Some(png) {
+        let temp = root.join(format!("{}.png", uuid::Uuid::new_v4()));
+        std::fs::write(&temp, png)?;
+        std::fs::rename(temp, &icon)?;
+    }
+    Ok(icon)
+}
+
+#[cfg(not(windows))]
+fn notification(title: &str, root: &std::path::Path) -> std::process::Command {
+    let mut cmd = std::process::Command::new("notify-send");
+    let plain = title.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    cmd.arg("--app-name=Bob");
+    if let Ok(icon) = reminder_icon(root) { cmd.arg("--icon").arg(icon); }
+    cmd.args(["--", "Calendar reminder", &plain]);
+    cmd
+}
+
+#[cfg(windows)]
+fn notification(title: &str, _root: &std::path::Path) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.creation_flags(CREATE_NO_WINDOW)
+        .env("BOB_REMINDER_TITLE", title)
+        .env("BOB_REMINDER_APP", crate::APP_DATA_DIR)
+        .args(["-NoProfile", "-NonInteractive", "-Command", r#"
+$ErrorActionPreference = 'Stop'
+$manager = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime]
+$xml = $manager::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
+$lines = $xml.GetElementsByTagName('text')
+$lines.Item(0).InnerText = 'Calendar reminder'
+$lines.Item(1).InnerText = $env:BOB_REMINDER_TITLE
+$toast = [Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType=WindowsRuntime]::new($xml)
+$manager::CreateToastNotifier($env:BOB_REMINDER_APP).Show($toast)
+"#]);
+    cmd
+}
+
+#[tauri::command(async)]
+pub fn calendar_notify(window: tauri::WebviewWindow, title: String) -> Result<(), String> {
+    crate::runtime::main_window(&window)?;
+    match notification(&title, &crate::portal::data_root()).output() {
+        Ok(output) if output.status.success() => Ok(()),
+        _ => Err("Could not show a calendar notification.".into()),
+    }
+}
+
+#[test]
+fn notification_keeps_title_out_of_options_and_code() {
+    let title = "--help <b>Tea & cake</b> $HOME";
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir(&root).unwrap();
+    let cmd = notification(title, &root);
+    #[cfg(not(windows))]
+    {
+        let icon = root.join("bob-reminder.png");
+        assert_eq!(std::fs::read(&icon).unwrap(), include_bytes!("../icons/128x128.png"));
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(),
+        ["--app-name=Bob", "--icon", icon.to_str().unwrap(), "--", "Calendar reminder", "--help &lt;b&gt;Tea &amp; cake&lt;/b&gt; $HOME"]);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+    #[cfg(windows)]
+    assert!(cmd.get_args().all(|arg| !arg.to_string_lossy().contains(title)));
 }

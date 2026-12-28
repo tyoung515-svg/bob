@@ -93,10 +93,29 @@ async function type(value,id='composer') {const box=document.getElementById(id);
 
   let decisions=[];
   const infoCard={request:{id:'i',task_id:'t',agent:'Builder',conversation_id:'c',operation:'pc.info',args:{},expires_at:Date.now()/1000+600},mode:'approve',root:null,until:null,protected_reason:null,running:false};
-  await mount(simple(el(PcCard,{card:infoCard,invoke:async(cmd,args)=>decisions.push({cmd,args}),refresh:async()=>{}})));
-  assert.equal(document.querySelector('h3').textContent,"Share this PC's hardware summary (processor, graphics, memory, disk space, Windows version) with Builder?");
+  await mount(simple(el(PcCard,{card:infoCard,invoke:async(cmd,args)=>cmd==='pc_poll'?{requests:[infoCard],outcomes:{}}:decisions.push({cmd,args}),refresh:async()=>{}})));
+  assert.equal(document.querySelector('h3').textContent,"Share this PC's hardware summary (processor, graphics, memory, disk space, operating system version) with Builder?");
   assert.equal(document.querySelector('[aria-label="PC task folder"]'),null);
-  for(const [label,decision] of [['Allow once','allow_once'],['Allow for this task','allow_task'],['Deny','deny']]) {await click(button(label));assert.equal(decisions.at(-1).args.decision,decision);assert.equal(decisions.at(-1).args.taskFolder,'');}
+  for(const [label,decision] of [['Approve','allow_once'],['Allow for this task','allow_task'],['Deny','deny']]) {await click(button(label));assert.equal(decisions.at(-1).args.decision,decision);assert.equal(decisions.at(-1).args.taskFolder,'');}
+  await unmount();
+  // LT5: a local model request has no task folder; "allow for this task" names its action; install always asks.
+  const localCard={...infoCard,request:{...infoCard.request,operation:'pc.local',args:{action:'bench',engine:'llamacpp-1',model:'q',bench:'speed-short'}}};
+  await mount(simple(el(PcCard,{card:localCard,invoke:async(cmd,args)=>cmd==='pc_poll'?{requests:[localCard],outcomes:{}}:decisions.push({cmd,args}),refresh:async()=>{}})));
+  assert.equal(document.querySelector('h3').textContent,'Builder asks to use the local model engines: Run the bench speed-short on q (llamacpp-1).');
+  assert.equal(document.querySelector('[aria-label="PC task folder"]'),null);
+  await click(button('Allow bench for this task'));assert.equal(decisions.at(-1).args.decision,'allow_task');assert.equal(decisions.at(-1).args.taskFolder,'');
+  await unmount();
+  // 2026-12-02: Auto or Yolo given on a hardware or Local card can take a folder, so later commands in it do not ask.
+  await mount(simple(el(PcCard,{card:{...localCard,mode:'yolo'},invoke:async(cmd,args)=>decisions.push({cmd,args}),refresh:async()=>{}})));
+  assert.ok(document.querySelector('[aria-label="PC task folder"]'),'a folder can be given with yolo');
+  await click(button('Save PC access'));
+  await click(document.querySelector('input[type="checkbox"]'));await click(button('Enable PC yolo for this agent and task'));
+  assert.equal(decisions.at(-1).cmd,'pc_set_mode');assert.equal(decisions.at(-1).args.mode,'yolo');assert.ok(decisions.at(-1).args.taskFolder.length>0);
+  await unmount();
+  const installCard={...localCard,protected_reason:'Installing an engine downloads and adds software to this PC.',request:{...localCard.request,args:{action:'install',flavour:'cpu'}}};
+  await mount(simple(el(PcCard,{card:installCard,invoke:async(cmd,args)=>decisions.push({cmd,args}),refresh:async()=>{}})));
+  assert.match(document.querySelector('h3').textContent,/Install the newest llama\.cpp build \(cpu\)/);
+  assert.ok(button('Approve'));assert.equal([...document.querySelectorAll('button')].some(b=>/for this task/.test(b.textContent)),false);
   await unmount();
 
   rememberDefaultTitle('d','Assistant · fixture');
@@ -137,7 +156,7 @@ async function type(value,id='composer') {const box=document.getElementById(id);
   await click(button('Open in Builder instead'));
   const created=calls.filter(c=>c.cmd==='portal_conversation_new').at(-1);assert.equal(created.args.faceId??created.args.face_id,'builder');
   assert.equal(document.getElementById('composer').value,handoff.brief);assert.equal(calls.filter(c=>c.cmd==='portal_send').length,0);
-  await click(button('Send to Bob'));assert.equal(calls.filter(c=>c.cmd==='portal_conversation_rename').length,0,'explicit seeded name stays named');
+  await click(button('Send'));assert.equal(calls.filter(c=>c.cmd==='portal_conversation_rename').length,0,'explicit seeded name stays named');
   await unmount();
   await mount(el(PortalApp,{invoke,profiles:null,onProfiles:()=>{}}));
   await click([...document.querySelectorAll('.conversation-list button')].find(b=>b.textContent.includes('Assistant')));
@@ -146,7 +165,7 @@ async function type(value,id='composer') {const box=document.getElementById(id);
   // Reload before the first send verifies durable default-title provenance.
   await unmount();await mount(el(PortalApp,{invoke,profiles:null,onProfiles:()=>{}}));
   await click([...document.querySelectorAll('.conversation-list button')].find(b=>b.textContent.includes('Assistant')));
-  await type('  Name from the first message\nSecond line');await click(button('Send to Bob'));
+  await type('  Name from the first message\nSecond line');await click(button('Send'));
   assert.equal(calls.filter(c=>c.cmd==='portal_conversation_rename').at(-1).args.title,'Name from the first message');
   await unmount();
   console.log('GL8 UI: PASS (compact merge/labels/failure/expand, strict action cards/streaming/durable single add, unsent hand-off, first-message naming/reload, pc.info approval)');

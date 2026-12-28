@@ -67,7 +67,7 @@ async function proof(){await input('Owner password','synthetic-password');await 
   reset();await mount(keys());await store();assert.match(text(),/Saved\./);assert.ok(!text().includes('Sent'));await unmount();
   for(const mode of ['unsupported','refusal','expiry','false','badFingerprint','wrongProvider','noReceipt']){
     reset({mode});await mount(keys());await store();assert.ok(!text().includes('Saved.'));assert.equal(hits.filter(h=>h.cmd==='portal_secret_set_v2').length,1);clean();
-    if(mode==='expiry'){assert.match(text(),/owner_session_invalid/);state.mode='success';await store();assert.ok(field("Confirm it's you"));await proof();assert.match(text(),/Saved\./);}
+    if(mode==='expiry'){assert.match(text(),/Please sign in again/);state.mode='success';await store();assert.ok(field("Confirm it's you"));await proof();assert.match(text(),/Saved\./);}
     await unmount();
   }
   reset({active:false});await mount(keys());await store();assert.ok(field("Confirm it's you"));clean();await proof();assert.match(text(),/Saved\./);await unmount();
@@ -102,7 +102,7 @@ async function proof(){await input('Owner password','synthetic-password');await 
   await input('Policy draft',JSON.stringify(policy));state.active=false;await click('Save approval policy');assert.ok(field("Confirm it's you"));
   await click('Cancel');assert.equal(hits.filter(h=>h.cmd==='portal_policy_set_v2').length,0);await unmount();
   reset({policyBadReceipt:true});await mount(editor());await click('Read approval policy');await input('Policy draft',JSON.stringify(policy));await click('Save approval policy');
-  assert.ok(!text().includes('Policy saved'));assert.match(text(),/invalid_receipt/);const badSent=hits.find(h=>h.cmd==='portal_policy_set_v2').args;
+  assert.ok(!text().includes('Policy saved'));assert.match(text(),/Could not verify the receipt/);const badSent=hits.find(h=>h.cmd==='portal_policy_set_v2').args;
   state.policyBadReceipt=false;await click('Reconcile policy change');assert.deepEqual(hits.filter(h=>h.cmd==='portal_policy_set_v2').at(-1).args,badSent);assert.match(text(),/Policy saved/);await unmount();
   // Each absent operation affects its own feature; capability reasons are displayed.
   for(const op of ['secrets.set','settings.status','policy.get','policy.set']){
@@ -111,16 +111,16 @@ async function proof(){await input('Owner password','synthetic-password');await 
     await mount(keys(cat));if(op==='secrets.set')assert.equal(field(`New key for ${PROVIDER}`),null);else assert.ok(!button('Store key').disabled);await unmount();
     await mount(editor(cat));assert.equal(button('Read approval policy').disabled,op==='policy.get');if(op!=='policy.get')await click('Read approval policy');if(op==='policy.set')assert.ok(button('Save approval policy').disabled);await unmount();
   }
-  reset();const cat=catalog();cat.capabilities.operations['secrets.set'].available=false;cat.capabilities.operations['secrets.set'].reason='installed_helper_unavailable';await mount(keys(cat));assert.ok(button('Store key').disabled);assert.match(text(),/installed_helper_unavailable/);await unmount();
+  reset();const cat=catalog();cat.capabilities.operations['secrets.set'].available=false;cat.capabilities.operations['secrets.set'].reason='installed_helper_unavailable';await mount(keys(cat));assert.ok(button('Store key').disabled);assert.match(text(),/This option is unavailable/);await unmount();
   for(const op of ['policy.get','policy.set']){
     reset();const cat=catalog();cat.capabilities.operations[op].available=false;cat.capabilities.operations[op].reason=`fixture_${op}_unavailable`;
-    await mount(editor(cat));assert.match(text(),new RegExp(`fixture_${op}_unavailable`));assert.equal(button('Read approval policy').disabled,op==='policy.get');
+    await mount(editor(cat));assert.match(text(),/This option is unavailable/);assert.equal(button('Read approval policy').disabled,op==='policy.get');
     if(op==='policy.set'){await click('Read approval policy');assert.ok(button('Save approval policy').disabled);}await unmount();
   }
   reset({mode:'timeout'});await mount(keys());await store();await unmount();const noStatus=catalog();delete noStatus.capabilities.operations['settings.status'];await mount(keys(noStatus));assert.ok(button('Check storage receipt').disabled);await unmount();
   for(const identity of [{sub:'fixture-owner',token_type:'agent',owner_controls_eligible:true},{sub:'foreign',token_type:'portal',owner_controls_eligible:false}]){
     reset();await mount(React.createElement(SettingsView,{client,invoke:async()=>[],hello:{identity},catalog:catalog(),profiles:null,onProfiles:()=>{},onReconnect:()=>{},appearance:DEFAULT_APPEARANCE,onAppearance:()=>{},pendingApprovals:0}));
-    await click('Keys & sign-ins');assert.equal(field(`New key for ${PROVIDER}`),null);await click('Approvals & scope');assert.equal(field('Policy draft'),null);await unmount();
+    await click('Keys & sign-ins');assert.equal(field(`New key for ${PROVIDER}`),null);await click('Approvals');assert.equal(field('Policy draft'),null);await unmount();
   }
   console.log('settings controls UI: PASS (stored receipt, refusal, unsupported, expiry, proof/cancel, cleared fields and snapshots, malformed receipts, navigation/client/eligibility races, no replay, safe status/remount, policy conflict/reconciliation, attachment rules, per-op old servers, nonowners)');
 })().catch(e=>{console.error(e);process.exit(1);});

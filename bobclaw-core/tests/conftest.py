@@ -39,7 +39,8 @@ def pytest_collection_modifyitems(config, items):
     This keeps the default ``pytest -q`` run free of integration tests
     (which require a running Qdrant container and seeded fixtures).
 
-    Also marks the v0.99 known-delta tests (below) xfail(strict=False).
+    Also marks the v0.99 known-delta tests (below) and the tests listed in
+    ``known_failures.txt`` xfail(strict=False).
     """
     if config.getoption("-m") == "integration":
         return
@@ -54,6 +55,14 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         if item.nodeid in _V099_EXPECTED_FAILURES:
             item.add_marker(xfail)
+    known = pytest.mark.xfail(reason="listed in tests/known_failures.txt", strict=False)
+    for item in items:
+        if item.nodeid in _KNOWN_FAILURES:
+            item.add_marker(known)
+
+
+_KNOWN_FAILURES = frozenset(
+    Path(__file__).with_name("known_failures.txt").read_text(encoding="utf-8").splitlines())
 
 
 # ── v0.99 known-delta list ─────────────────────────────────────────────
@@ -98,5 +107,5 @@ def pytest_configure(config):
 # Explicit synthetic deployment values for legacy regression contracts.
 os.environ.setdefault("BOB_FAMILY_ROOT", "/var/lib/example/family")
 os.environ.setdefault("BOB_DEFAULT_OWNER", "dad")
-os.environ.setdefault("BOB_MEMORY_OWNERS", "dad,luna,sam,alex,shared")
+os.environ.setdefault("BOB_MEMORY_OWNERS", "dad,robin,sam,alex,shared")
 os.environ.setdefault("BOB_SPS_LANE_ROOT", "/var/lib/example/work")

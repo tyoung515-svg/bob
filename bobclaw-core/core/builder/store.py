@@ -1,12 +1,67 @@
 """Durable conversation modes, exact approvals, session allowances and undo bytes."""
-import base64
+import asyncio
 import time
 import uuid
-import zlib
+import logging
 
+from core.execution.attention import describe
 from core.execution.models import ExecutionError, canonical, digest, integer, request_key
 from core.execution.store import decoded
+from core.portal_resources import ResourceError
 from .policy import MODES, YOLO_NOTICE
+
+ARCHIVED = 'This project is archived. Bring it back to change files or go back.'
+
+
+def source_label(row, current=None):
+    if row['workflow_run_id']:
+        return "the workflow '" + (row['workflow'] or row['title'] or 'Untitled')[:100] + "'"
+    if row['conversation_id'] == current:
+        return 'this chat'
+    return "the chat '" + (row['title'] or 'Untitled')[:100] + "'"
+
+
+def first_change(row):
+    if row.get('interrupted'):
+        return row['interrupted']
+    op = row['summary']
+    if op in ('fs_edit','fs_write','fs_delete'):
+        return {'fs_edit':'Edit ', 'fs_write':'Write ', 'fs_delete':'Delete '}[op] + (row['path'] or 'a file')
+    if op == 'checkpoint_restore' or row['turn_id'].startswith('restore-'):
+        return 'Go back to a version'
+    if op == 'shell_run':
+        return describe('builder', {'detail':{'command':row['command']}})['title'].rstrip('?')
+    return 'Earlier version'
+
+
+def interrupted_last(rows, undone):
+    """Newest first, as given, but copies around a going back that broke off come last.
+
+    Its own copy was made before it began and is complete. A copy made after it broke off
+    holds a mix, until something else is changed or another going back gets to its end.
+    """
+    ordered, half, open_ = [], [], []
+    mixed = False
+    for row in map(dict, reversed(rows)):
+        undo = undone.get(row['id'])
+        if mixed:
+            row['interrupted'] = 'Half-way state, made while going back was interrupted'
+            half.append(row)
+        else:
+            ordered.append(row)
+        if undo is None:
+            mixed = False
+        elif undo['execution_state'] == 'completed':
+            mixed = False
+            open_.clear()
+        elif undo['execution_state'] == 'unknown' or undo['requests']:
+            if not mixed:
+                row['interrupted'] = 'Everything as it was before going back'
+                open_.append(row['id'])
+            mixed = True
+        # A going back that changed nothing leaves everything as it was.
+    ordered.sort(key=lambda row: row['id'] not in open_)
+    return ordered[::-1] + half[::-1]
 
 
 class BuilderStore:
@@ -23,12 +78,15 @@ class BuilderStore:
         run_bound = workflow and workflow.stage['conversation_id']==str(conversation) and workflow.record['initiator']==auth.as_dict()
         if auth.token_type == 'agent' and not run_bound:
             raise ExecutionError('not_found', 404)
-        row = await (connection or self.pool).fetchrow('''SELECT c.project_id FROM conversations c
-            LEFT JOIN projects p ON p.id=c.project_id WHERE c.id=$1 AND c.user_id=$2
-            AND (c.project_id IS NULL OR (p.user_id=$2 AND p.is_archived=FALSE))
+        row = await (connection or self.pool).fetchrow('''SELECT c.project_id,p.is_archived FROM conversations c
+            LEFT JOIN projects p ON p.id=COALESCE(c.project_id,(to_jsonb(c)->>'archived_project_id')::uuid)
+                AND p.user_id=$2 WHERE c.id=$1 AND c.user_id=$2
+            AND (c.project_id IS NULL OR p.id IS NOT NULL)
             AND COALESCE(to_jsonb(c)->>'is_archived','false')='false' ''', conversation, auth.owner)
         if not row:
             raise ExecutionError('conversation_project_required', 404)
+        if row.get('is_archived'):
+            raise ExecutionError('builder_project_binding_changed', 409, ARCHIVED)
         return conversation, row['project_id']
 
     async def mode(self, auth, conversation_id, *, connection=None):
@@ -139,12 +197,16 @@ class BuilderStore:
     async def reconcile(self, auth, mode, *, connection=None):
         """Read-side convergence never approves or dispatches an old proposal."""
         c = connection or self.pool
+        # A parked approval (O1) outlives its Builder session; the parked-wait sweep
+        # owns its deadline so its notice is queued with it.
         await c.execute('''UPDATE builder_approvals SET state='expired',result=$6::jsonb
             WHERE lane=$1 AND owner=$2 AND conversation_id=$3 AND state='pending'
-            AND (expires_at<=$4 OR session_id<>$5)''',auth.lane,auth.owner,mode['conversation_id'],
+            AND (decision_key IS NOT NULL OR (parked_at IS NULL AND (expires_at<=$4 OR session_id<>$5)))''',auth.lane,auth.owner,mode['conversation_id'],
             time.time(),mode['session_id'],canonical({'status':'expired','error':{'code':'approval_expired_or_scope_ended'},
                 'detail':'This proposal expired or its task scope ended. Request a fresh proposal; nothing was replayed.'}))
-        await c.execute('''UPDATE builder_approvals SET execution_state='unknown',result=$5::jsonb
+        await c.execute('''UPDATE builder_approvals SET execution_state='unknown',result=COALESCE(result,'{}'::jsonb)||$5::jsonb||
+            CASE WHEN result ? 'rollback_checkpoint_id' THEN jsonb_build_object('detail',
+                'Going back was interrupted. Some files are not back yet. Say "go back" again to finish.') ELSE '{}'::jsonb END
             WHERE lane=$1 AND owner=$2 AND conversation_id=$3 AND execution_state='running'
             AND COALESCE(execution_until,extract(epoch FROM created_at)+690)<=$4''',
             auth.lane,auth.owner,mode['conversation_id'],time.time(),canonical({'status':'unknown','end_turn':True,
@@ -154,12 +216,16 @@ class BuilderStore:
     def card(row):
         from .display import approval_display
         detail = decoded(row['detail'])
+        if detail.get('operation') == 'checkpoint_restore':
+            detail['path'] = 'this project'
         return {'schema_version':1, 'approval_id':row['id'], 'conversation_id':str(row['conversation_id']),
                 'agent':'builder',
                 'kind':row['kind'], 'summary':row['summary'], 'detail':detail,
                 'display':approval_display(row, detail),
+                'about':describe('builder', {'payload':decoded(row.get('payload')) or {}, 'detail':detail}),
                 'mode':row['mode'], 'expires_at':row['expires_at'],
-                'session_until':row.get('session_until')}
+                'session_until':row.get('session_until'),
+                **({'parked_at':row['parked_at']} if row.get('parked_at') is not None else {})}
 
     async def allowances(self, auth, row):
         values = await self.pool.fetch('''SELECT allowance FROM builder_allowances WHERE lane=$1
@@ -167,23 +233,117 @@ class BuilderStore:
             auth.lane, auth.owner, row['conversation_id'], row['session_id'])
         return [v['allowance'] for v in values]
 
-    async def checkpoint(self, auth, row, turn_id, root):
+    async def versions(self, auth, row):
+        rows = await self.pool.fetch("""
+            SELECT b.id,b.turn_id,b.created_at,b.conversation_id,c.title,
+                   b.snapshot->>'generation' AS generation,b.snapshot->>'kind' AS kind,
+                   m.workflow_run_id,r.workflow_state->'run'->>'name' AS workflow,
+                   a.summary,a.detail->>'path' AS path,a.detail->>'command' AS command
+            FROM builder_checkpoints b
+            LEFT JOIN conversations c ON c.id=b.conversation_id AND c.user_id=b.owner
+            LEFT JOIN builder_modes m USING(lane,owner,conversation_id)
+            LEFT JOIN agent_runs r ON (r.lane,r.owner,r.id)=(b.lane,b.owner,m.workflow_run_id)
+            LEFT JOIN LATERAL (
+                SELECT summary,detail FROM builder_approvals
+                WHERE lane=b.lane AND owner=b.owner AND project_id=b.project_id
+                  AND conversation_id=b.conversation_id AND turn_id=b.turn_id AND state='allowed'
+                ORDER BY created_at,id LIMIT 1
+            ) a ON true
+            WHERE b.lane=$1 AND b.owner=$2 AND b.project_id=$3
+            ORDER BY b.created_at DESC,b.id DESC LIMIT 100""", auth.lane,auth.owner,row['project_id'])
+        undone = await self.pool.fetch("""
+            SELECT result->>'rollback_checkpoint_id' AS id,execution_state,
+                   COALESCE((result->>'requests')::int,0) AS requests FROM builder_approvals
+            WHERE lane=$1 AND owner=$2 AND project_id=$3 AND summary='checkpoint_restore'
+              AND execution_state IN ('completed','unknown','stopped','failed')
+              AND result ? 'rollback_checkpoint_id'""", auth.lane,auth.owner,row['project_id'])
+        return interrupted_last(rows, {r['id']:r for r in undone})
+
+    async def other_changes(self, auth, row, identifier, changed_paths):
+        # A reply can alternate writes with another chat after its first checkpoint.
+        rows = await self.pool.fetch("""
+            SELECT DISTINCT a.conversation_id,c.title,m.workflow_run_id,a.detail->>'command' AS command,
+                   a.payload->'args'->>'path' AS path,
+                   r.workflow_state->'run'->>'name' AS workflow
+            FROM builder_checkpoints b
+            JOIN builder_approvals a ON (a.lane,a.owner,a.project_id)=(b.lane,b.owner,b.project_id)
+            LEFT JOIN conversations c ON c.id=a.conversation_id AND c.user_id=a.owner
+            LEFT JOIN builder_modes m ON (m.lane,m.owner,m.conversation_id)=(a.lane,a.owner,a.conversation_id)
+            LEFT JOIN agent_runs r ON (r.lane,r.owner,r.id)=(a.lane,a.owner,m.workflow_run_id)
+            WHERE b.id=$1 AND b.lane=$2 AND b.owner=$3 AND b.project_id=$4
+              AND a.conversation_id<>$5 AND (a.execution_state='completed' OR
+                  (a.summary='shell_run' AND a.execution_state='stopped' AND
+                   (a.result @> '{"started":true}' OR (NOT a.result ? 'started' AND a.result->'execution_ids'->>0 IS NOT NULL))) OR
+                  (a.summary='shell_run' AND a.execution_state='failed' AND a.result ? 'exit_code'))
+              AND a.summary IN ('fs_edit','fs_write','fs_delete','shell_run','checkpoint_restore')
+              AND (a.created_at>b.created_at OR (a.turn_id=b.turn_id AND a.conversation_id=b.conversation_id) OR EXISTS(
+                  SELECT 1 FROM builder_checkpoints later WHERE later.lane=b.lane AND later.owner=b.owner
+                    AND later.project_id=b.project_id AND later.turn_id=a.turn_id AND later.created_at>b.created_at))
+            ORDER BY a.conversation_id""", identifier,auth.lane,auth.owner,row['project_id'],row['conversation_id'])
+        from .policy import read_only_command
+        return list(dict.fromkeys(source_label(r) for r in rows
+                                  if (not r['path'] or r['path'] in changed_paths)
+                                  and (not r['command'] or not read_only_command(r['command']))))
+
+    async def snapshot(self, auth, row, identifier, *, connection=None):
+        frozen = await (connection or self.pool).fetchval('''SELECT snapshot FROM builder_checkpoints WHERE id=$1
+            AND lane=$2 AND owner=$3 AND project_id=$4''',
+            identifier, auth.lane, auth.owner, row['project_id'])
+        if frozen is None:
+            raise ExecutionError('checkpoint_not_found', 404)
+        return decoded(frozen)
+
+    async def checkpoint(self, auth, row, turn_id, root, *, restore=False, receipt=None, target=None):
+        """The caller serializes this project without borrowing a database connection."""
+        from .versions import Versions, warning, NO_BACKUP, LOW_SPACE
+        receipt = receipt if receipt is not None else {}
+        scope = (auth.lane, auth.owner, row['project_id'], turn_id)
         existing = await self.pool.fetchval('''SELECT id FROM builder_checkpoints WHERE lane=$1
-            AND owner=$2 AND project_id=$3 AND turn_id=$4''', auth.lane,auth.owner,row['project_id'],turn_id)
-        if existing:
+            AND owner=$2 AND project_id=$3 AND turn_id=$4''', *scope)
+        if existing and not restore:
             return existing
-        import asyncio
-        from .files import checkpoint_snapshot
-        frozen = await asyncio.to_thread(checkpoint_snapshot, root)
-        frozen['blobs'] = {sha:base64.b64encode(zlib.compress(data)).decode() for sha,data in frozen['blobs'].items()}
-        frozen['encoding'] = 'zlib-base64'
-        encoded = canonical(frozen)
-        # Restore must fit one immutable, bounded worker request. Fail before
-        # the original mutation if an incompressible snapshot cannot be undone.
-        if len(encoded.encode()) > 800000:
-            raise ExecutionError('checkpoint_transport_limit',413)
-        identifier = uuid.uuid4().hex
-        return await self.pool.fetchval('''INSERT INTO builder_checkpoints
-            (id,lane,owner,conversation_id,project_id,turn_id,snapshot) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb)
-            ON CONFLICT(lane,owner,project_id,turn_id) DO UPDATE SET turn_id=EXCLUDED.turn_id RETURNING id''',
-            identifier,auth.lane,auth.owner,row['conversation_id'],row['project_id'],turn_id,encoded)
+        if existing:
+            turn_id = 'restore-' + uuid.uuid4().hex
+        if not restore and await self.pool.fetchval('''SELECT EXISTS(SELECT 1 FROM builder_approvals
+            WHERE lane=$1 AND owner=$2 AND project_id=$3 AND turn_id=$4 AND conversation_id=$5
+            AND (detail->>'no_backup'='true' OR result->>'warning' LIKE 'There is no way back%'))''',
+            *scope, row['conversation_id']):
+            return None
+
+        def capture():
+            versions = Versions.project(*scope[:3])
+            ref, manifest = versions.capture(root, target) if target else versions.capture(root)
+            ref['entry_count'] = len(manifest['entries']) + len(manifest['omitted'])
+            notice = warning(manifest['omitted'])
+            if notice:
+                ref['coverage'] = digest(notice)
+            return ref, manifest, notice
+
+        try:
+            ref, manifest, notice = await asyncio.to_thread(capture)
+            previous = None
+            if notice:
+                previous = await self.pool.fetchval('''SELECT snapshot->>'coverage' FROM builder_checkpoints
+                    WHERE lane=$1 AND owner=$2 AND conversation_id=$3 AND project_id=$4
+                    ORDER BY created_at DESC LIMIT 1''', auth.lane, auth.owner, row['conversation_id'], row['project_id'])
+            identifier = uuid.uuid4().hex
+            saved = await self.pool.fetchval('''INSERT INTO builder_checkpoints
+                (id,lane,owner,conversation_id,project_id,turn_id,snapshot) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb)
+                ON CONFLICT(lane,owner,project_id,turn_id) DO UPDATE SET turn_id=EXCLUDED.turn_id RETURNING id''',
+                identifier,auth.lane,auth.owner,row['conversation_id'],row['project_id'],turn_id,canonical(ref))
+        except Exception as exc:
+            if getattr(exc, 'code', '') in ('task_stopped','checkpoint_damaged'):
+                raise
+            logging.getLogger(__name__).warning('Builder checkpoint unavailable (%s)', type(exc).__name__)
+            message = NO_BACKUP
+            if getattr(exc, 'code', '') == 'version_disk_space' or getattr(exc, 'errno', None) == 28:
+                message += ' ' + LOW_SPACE
+            if restore:
+                raise ExecutionError('checkpoint_unavailable', 503, message) from None
+            receipt['warning'] = message
+            return None
+        if notice and previous != ref['coverage']:
+            receipt['warning'] = notice
+        if restore:
+            receipt.update(current=manifest, rollback_checkpoint_id=saved)
+        return saved

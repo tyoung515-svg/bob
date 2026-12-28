@@ -1,3 +1,4 @@
+import { ListState } from './ListState';
 import { ReadFaultText } from './provider-restart';
 // Memory (owner request 2026-11-02): a flat file explorer and a 3D brain over
 // the server's central memory, health flags in both, and an agent beside it to
@@ -7,7 +8,7 @@ import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react'
 import type { PortalClient } from './portal-client';
 import type { NativeInvoke } from '../workbench/workbench-client';
 import { EmbedderLine } from './EmbedderSetup';
-import { toPortalError, txt } from './portal-protocol';
+import { toPortalError, recordText } from './portal-protocol';
 import type { Hello, MemoryStatus, PortalError } from './portal-protocol';
 import { FLAG_LABEL, buildTree, describeAll, expectedTotal, health, loadAll } from './memory';
 import type { Flag, MemItem, TreeNode } from './memory';
@@ -24,13 +25,13 @@ const CATEGORIES = ['note', 'fact', 'preference', 'project'];
 
 export function MemoryExplorer({
   client,
-  cache,
+  cache, refresh,
   operations,
   onAsk,
   invoke,
 }: {
   client: PortalClient;
-  cache: MemoryCache;
+  cache: MemoryCache; refresh?:number;
   operations?: Hello['operations'];
   onAsk: (items: MemItem[], mode: MemoryAsk) => void;
   invoke?: NativeInvoke;
@@ -48,6 +49,7 @@ export function MemoryExplorer({
   const [current, setCurrent] = useState<MemItem | null>(null);
   const [full, setFull] = useState<{ id: string; text: string } | null>(null);
   const [adding, setAdding] = useState<{ content: string; category: string } | null>(null);
+  const [readSummary,setReadSummary]=useState('');
   const [message, setMessage] = useState('');
   const [coverage, setCoverage] = useState(cache.coverage);
   const [mode, setMode] = useState(cache.mode);
@@ -73,7 +75,7 @@ export function MemoryExplorer({
       setCoverage(coverage);
       setMode(mode);
       Object.assign(cache, { items: described, status: nextStatus, calls, coverage, mode, at: Date.now() });
-      setMessage(`Loaded ${described.length} memories in ${calls} read-only ${mode === 'list' ? 'pages' : 'searches (legacy partial coverage)'}.`);
+      setReadSummary(`Read ${described.length} memories in ${calls} ${calls===1?'request':'requests'}.`);
     } catch (e) {
       if (alive.current) setError(toPortalError(e));
     } finally {
@@ -81,16 +83,18 @@ export function MemoryExplorer({
     }
   }, [client, cache, operations]);
 
+  const previous = useRef(refresh);
   useEffect(() => {
-    if (!cache.items) void load();
-  }, [cache, load]);
+    if (!cache.items || previous.current !== refresh) void load();
+    previous.current = refresh;
+  }, [cache, load, refresh]);
 
   async function select(item: MemItem) {
     setCurrent(item);
     setFull(null);
     try {
       const read = await client.memoryRead(item.source_id, 12000);
-      if (alive.current) setFull({ id: item.source_id, text: typeof read.content === 'string' ? read.content : JSON.stringify(read, null, 2) });
+      if (alive.current && typeof read.content === 'string') setFull({ id: item.source_id, text: read.content });
     } catch {
       // The excerpt is still shown; a failed full read is not fatal.
     }
@@ -135,7 +139,7 @@ export function MemoryExplorer({
           <button
             type="button"
             className={`mem-folder${folder === child.path ? ' active' : ''}`}
-            style={{ paddingLeft: 8 + depth * 12 }}
+            style={{ paddingLeft: `calc(var(--gap-8) + ${depth} * var(--gap-12))` }}
             onClick={() => {
               setFolder(child.path);
               if (child.children.length)
@@ -192,7 +196,7 @@ export function MemoryExplorer({
         )}
         <dt>provenance</dt>
         <dd>
-          <code>{txt(current.provenance)}</code>
+          <code>{recordText(current.provenance)}</code>
         </dd>
       </dl>
       <div className="work-on-it">
@@ -226,12 +230,14 @@ export function MemoryExplorer({
         <button type="button" onClick={() => setAdding(adding ? null : { content: '', category: 'note' })}>
           New memory
         </button>
-        <button type="button" onClick={() => void load()} disabled={!!loading}>
-          Refresh
+        <button type="button" className="refresh-icon" aria-label="Refresh" title="Refresh" onClick={() => void load()} disabled={!!loading}>
+          <span className="sr-only">Refresh</span>
         </button>
       </header>
 
-      <div className="mem-health" aria-label="Memory health">
+      <div className="memory-overview"><span>{stats.total} {stats.total===1?'memory':'memories'}</span>
+      <details><summary>Details</summary><div className="mem-health" aria-label="Memory health">
+        <span>{readSummary}</span>
         {error || stats.total === 0 ? (
           <span className="score poor" title="No memories were read, so no score can be given">Health unavailable</span>
         ) : (
@@ -263,7 +269,7 @@ export function MemoryExplorer({
             </button>
           ))}
         {(coverage || status) && (
-          <span className="coverage" title={JSON.stringify(coverage ?? status)}>
+          <span className="coverage">
             {mode === 'search' ? 'Legacy search · partial coverage' : coverage?.enumeration_complete === true ? 'All records in the inspected sources' : 'Inspected sources'}
             {(coverage ?? status)?.complete_corpus === true ? ' · full corpus' : ' · partial corpus'}
             {Array.isArray(coverage?.sources) ? ` · sources: ${coverage.sources.map((kind) => KIND_LABEL[String(kind)] ?? String(kind)).join(', ')}` : ''}
@@ -272,14 +278,14 @@ export function MemoryExplorer({
             {Array.isArray(coverage?.excluded) ? ` · excludes: ${coverage.excluded.join(', ')}` : ''}
           </span>
         )}
-      </div>
+      </div></details></div>
 
       {(loading || error || adding || pickedItems.length > 0) && (
         <div className="mem-bar">
-          {loading && <span className="subtle">{loading}</span>}
-          {error && (
+          {!!shown.length && loading && <span className="subtle">{loading}</span>}
+          {!!shown.length && error && (
             <span role="alert" className="fault-inline">
-              <ReadFaultText client={client} error={error} fallback={<><code>{error.code}</code> {error.detail}</>} />
+              <ReadFaultText client={client} error={error} />
             </span>
           )}
           {adding && (
@@ -345,7 +351,7 @@ export function MemoryExplorer({
                 </button>
               </div>
             ))}
-            {!shown.length && <p className="subtle ide-pad">{loading ? 'Loading…' : 'Nothing here matches.'}</p>}
+            {!shown.length && <ListState loading={!!loading} failed={error} retry={()=>void load()}>{filter ? 'Try a different search.' : 'Choose New memory to save a note.'}</ListState>}
           </div>
           <div className="mem-side">{reader || <p className="subtle ide-pad">Pick a memory to read it, talk about it, or manage it with the agent.</p>}</div>
         </div>
@@ -361,7 +367,7 @@ export function MemoryExplorer({
           </div>
         </div>
       )}
-      <p className="cal-message">{message || 'Reads from central memory on the server. Pick memories and hand them to the agent to talk about or manage.'}</p>
+      {message && <p className="cal-message">{message}</p>}
     </section>
   );
 }

@@ -872,7 +872,7 @@ def test_pane_deny_decides_selected_row_and_surfaces_resume_failure():
 
 def test_approval_hotkeys_fire_while_input_focused():
     """Focus-trap fix (2026-08-21): the plain j/k/a/d letters are chat text while
-    the message input has focus (the default state — the trap hit Travis twice in
+    the message input has focus (the default state — the trap hit the owner twice in
     one session). The ctrl variants must drive the gate from that state."""
     from bobclaw_tui.pollers import Pollers
 
@@ -946,7 +946,7 @@ class _FakeApprovalChat:
 
 
 _APPROVAL_FRAME = {"type": "approval_request", "approval_id": "abc123",
-                   "action": "email_send", "details": {"to": "travis@x.z"}}
+                   "action": "email_send", "details": {"to": "sam@x.z"}}
 
 
 async def _open_prompt(app, fake, pilot):
@@ -957,7 +957,7 @@ async def _open_prompt(app, fake, pilot):
     assert app._pending_decision == {"kind": "chat", "approval_id": "abc123"}
     lines = list(app.query_one("#council", Log).lines)
     assert any(ln.startswith("⚠ approval requested: email_send") for ln in lines)
-    assert any("to=travis@x.z" in ln for ln in lines)
+    assert any("to=sam@x.z" in ln for ln in lines)
 
 
 def test_in_chat_approval_prompt_y_sends_response():

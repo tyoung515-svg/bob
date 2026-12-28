@@ -321,9 +321,9 @@ def chatgpt_status(lane) -> dict:
             'last_refresh': refreshed, 'model_selection_required': codex_signin(auth) and not selected}
 
 
-def visible_openai_models(root: Path, *, lane=None) -> list[str]:
+def visible_openai_models(root: Path, *, lane=None) -> list[dict]:
     from core.backends.openai_codex import OpenAICodexClient
-    return asyncio.run(OpenAICodexClient(lane=lane or read_lane(root)).visible_models())
+    return asyncio.run(OpenAICodexClient(lane=lane or read_lane(root)).model_catalog())
 
 
 def openai_models(name: str, *, lane=None) -> dict:
@@ -341,9 +341,9 @@ def openai_models(name: str, *, lane=None) -> dict:
         result['error'] = {'code': 'chatgpt_models_unavailable',
                            'detail': 'Cannot read ChatGPT models. Retry, or sign in again if the session expired.'}
         return result
-    result.update(ok=True, account_default=models[0], models=[
-        {'slug': slug, 'account_default': i == 0, 'selected': slug == state['selected_model']}
-        for i, slug in enumerate(models)])
+    result.update(ok=True, account_default=models[0]['slug'], models=[
+        {**row, 'account_default': i == 0, 'selected': row['slug'] == state['selected_model']}
+        for i, row in enumerate(models)])
     return result
 
 
@@ -351,8 +351,14 @@ def save_openai_models(root: Path, listing: dict, selected: str) -> None:
     from core.backends.openai_codex_models import enrolled_models
     values = read_env(root / 'lane.env')
     values['OPENAI_CODEX_MODEL'] = selected
-    values['OPENAI_CODEX_MODELS'] = json.dumps(enrolled_models(
-        [row['slug'] for row in listing['models']], selected), separators=(',', ':'))
+    models = enrolled_models([row['slug'] for row in listing['models']], selected)
+    values['OPENAI_CODEX_MODELS'] = json.dumps(models, separators=(',', ':'))
+    efforts = {row['slug']: row['reasoning_efforts'] for row in listing['models']
+               if row['slug'] in models and 'reasoning_efforts' in row}
+    if efforts:
+        values['OPENAI_CODEX_REASONING_EFFORTS'] = json.dumps(efforts, separators=(',', ':'))
+    else:
+        values.pop('OPENAI_CODEX_REASONING_EFFORTS', None)
     save_env(root / 'lane.env', values)
 
 
@@ -388,6 +394,37 @@ def complete_openai_setup(root: Path, *, listing=None) -> dict:
     if not listing['ok']:
         result['model_notice'] = 'ChatGPT sign-in saved. Read the model list and choose a GPT model.'
     return result
+
+
+# The desktop app's relay inside this distro (LT3). Fixed: the lane never takes a
+# model-server address from the caller.
+LOCAL_RELAY_URL = 'http://127.0.0.1:11500'
+LOCAL_MODEL_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}')
+
+
+def set_local(root: Path, model: str | None) -> dict:
+    """Link the lane to the models on the owner's PC; `model` is the default one."""
+    if model is not None and not LOCAL_MODEL_ID.fullmatch(model):
+        raise ValueError('not a model id')
+    path = root / 'lane.env'
+    values = read_env(path)
+    values['LOCAL_URL'] = LOCAL_RELAY_URL
+    if model:
+        values['PREFERRED_LOCAL_MODEL'] = model
+    save_env(path, values)
+    return {'ok': True, 'local_url': LOCAL_RELAY_URL, 'model': values.get('PREFERRED_LOCAL_MODEL')}
+
+
+def unset_local(root: Path) -> dict:
+    path = root / 'lane.env'
+    values = read_env(path)
+    values.pop('LOCAL_URL', None)
+    values.pop('PREFERRED_LOCAL_MODEL', None)
+    cleared = values.get('BOB_LANE_DEFAULT_BACKEND') == 'local'
+    if cleared:
+        values.pop('BOB_LANE_DEFAULT_BACKEND')
+    save_env(path, values)
+    return {'ok': True, 'local_url': None, 'default_cleared': cleared}
 
 
 def set_default(root: Path, backend: str, *, only_if_missing: bool = False) -> str:
@@ -1013,7 +1050,7 @@ def main() -> int:
     commands = parser.add_subparsers(dest='command', required=True)
     for command in ('status', 'openai-login', 'openai-models', 'openai-set-model',
                     'claude-login', 'claude-models', 'claude-set-model', 'claude-logout',
-                    'set-key', 'set-default'):
+                    'set-key', 'set-default', 'set-local', 'unset-local'):
         sub = commands.add_parser(command)
         sub.add_argument('lane', type=validate_name)
         if command in {'openai-set-model', 'claude-set-model'}:
@@ -1022,6 +1059,8 @@ def main() -> int:
             sub.add_argument('provider', choices=DEFAULTS)
         if command == 'set-default':
             sub.add_argument('backend', choices=sorted(SUPPORTED_BACKENDS))
+        if command == 'set-local':
+            sub.add_argument('model', nargs='?')
     args = parser.parse_args()
     require_root()
     if args.command == 'claude-login':
@@ -1055,6 +1094,11 @@ def main() -> int:
     with model_locked(args.lane):
         if args.command == 'set-key':
             emit(set_key(args.lane, args.provider, key))
+        elif args.command in {'set-local', 'unset-local'}:
+            root = lane_root(args.lane)
+            prepare(root)
+            emit(set_local(root, args.model) if args.command == 'set-local' else unset_local(root))
+            systemctl('restart', f'bob-core@{args.lane}.service')
         else:
             root = lane_root(args.lane)
             prepare(root)

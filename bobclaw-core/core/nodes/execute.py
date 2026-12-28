@@ -26,8 +26,10 @@ import redis.asyncio as aioredis
 from core.backends._cost import check_cap, parse_usage, track_cost, usd_for
 from core.backends._lc_openai import TOOL_CAPABLE_BACKENDS, build_chat_openai, tool_backend
 from core.backends.local_router import LocalModelRouter
+from core import owner_clock
 from core.config import config
 from core.roster import get_roster
+from core.backends.provider_failure import ProviderFailure, ReplyError, describe_failure, check_finish
 from core.lane_config import configured_mode, get_lane, require_backend, require_state, LaneConfigurationError
 from core.nodes._l0_events import _append_agent_turn_event
 from core.permissions import check_tool_access, requires_approval, task_requires_approval
@@ -121,6 +123,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 # Captured at import time so a test patching the ClaudeCodeClient class symbol
 # can't subvert the scratch-write guard (it stays the genuine staticmethod).
 from core.backends.claude_code import ClaudeCodeClient as _CCClient
+from core.context.cli import cli_messages as _cli_messages, stdin_prompt
 _cc_is_scratch_write = _CCClient._is_scratch_write
 
 
@@ -376,7 +379,7 @@ def _resolve_cc_edit(
             ],
         }
 
-    # Approve. Honour an edit_content override (Travis tweaked the diff).
+    # Approve. Honour an edit_content override (the owner tweaked the diff).
     diff = (state.get("approval_edit_content") or "").strip() or pending_edit.get("diff", "")
 
     if not config.CC_EDIT_APPLY_ENABLED:
@@ -550,7 +553,8 @@ def _dict_messages_to_lc(messages: list[dict]) -> list:
         role = m.get("role")
         content = m.get("content") or ""
         if role == "system":
-            out.append(SystemMessage(content=content))
+            out.append(SystemMessage(content=content, additional_kwargs=(
+                {"cli_prior": m["cli_prior"]} if "cli_prior" in m else {})))
         elif role == "user":
             out.append(HumanMessage(content=content))
         elif role == "tool":
@@ -580,7 +584,7 @@ def _finish_tool_reply(content, backend, writer, fallback):
                           and isinstance(block.get("text"), str))
     if not isinstance(content, str) or not content.strip():
         content = fallback
-    if writer is not None:
+    if writer is not None and content:
         try:
             writer({"type": "token", "content": content, "backend": backend, "model": None})
         except Exception:
@@ -588,11 +592,38 @@ def _finish_tool_reply(content, backend, writer, fallback):
     return content
 
 
+def _parked_line(content):
+    """The visible reply when a tool result says its request parked, else None."""
+    if not isinstance(content, str) or '"parked"' not in content:
+        return None
+    try:
+        result = json.loads(content)
+    except ValueError:
+        return None
+    if not isinstance(result, dict) or result.get('status') != 'parked' or result.get('end_turn') is not True:
+        return None
+    from core.execution.parking import waiting_line
+    return waiting_line(result)
+
+
+def _parked_note(lines, others):
+    """The turn's closing note: what is waiting, and what else ran in the same step."""
+    note = '\n'.join(lines)
+    if others:
+        note += '\nAlso done in the same step: ' + ', '.join(
+            name + (' (ok)' if ok else ' (failed)') for name, ok in others) + '.'
+    return note
+
+
 class ToolLoopReply(str):
     def __new__(cls, content, step_extensions=0):
         reply = super().__new__(cls, content)
         reply.step_extensions = step_extensions
         return reply
+
+
+class ParkedReply(ToolLoopReply):
+    """A parked request will wake this conversation later."""
 
 
 class ToolRoundLimitReply(ToolLoopReply):
@@ -603,8 +634,13 @@ class ToolRoundLimitReply(ToolLoopReply):
 class ProviderStoppedReply(ToolLoopReply):
     def __new__(cls, content, failure, step_extensions=0):
         reply = super().__new__(cls, content, step_extensions)
+        reply.failure = failure
         reply.stopped_reason = failure.code
         return reply
+
+
+# CLI backends whose turns run on the CC2 bridge inside Bob's tool loop (Codex since FB F4).
+CLI_TURN_BACKENDS = frozenset({'claude_code', 'codex_code'})
 
 
 async def _run_tool_loop(
@@ -614,6 +650,8 @@ async def _run_tool_loop(
     writer,
     model_override=None,
     allow_step_questions=False,
+    effort=None,
+    ledgers=None,
 ) -> str:
     """Bounded tool-calling loop for a tool-enabled face.
 
@@ -630,27 +668,71 @@ async def _run_tool_loop(
     workflow = workflow_current.get()
     allowed = registry.get_allowed_tools(face_id)
     permitted = [t for t in allowed if check_tool_access(face_id, t)]
-    tools = await get_all_tools(permitted)
+    from core.tools import delegate as delegation
+    helper = delegation.depth.get() > 0
+    if helper:
+        # FB F6: a delegated helper never talks to the owner or starts more agents.
+        permitted = [t for t in permitted if t not in delegation.HELPER_EXCLUDED]
+        allow_step_questions = False
+    from core.execution import timer_context
+    from core.tools.wakes import WAKE_TOOL_NAMES
+    tools = await get_all_tools([name for name in permitted
+                                 if name not in WAKE_TOOL_NAMES or timer_context.current.get() is not None])
     if workflow: tools = workflow.filter_tools(tools)
-    if not tools and not workflow and backend != 'claude_code':
+    if not tools and not workflow and backend not in CLI_TURN_BACKENDS:
         raise RuntimeError(f"No bound tools for face '{face_id}'")
 
     from core.faces.prompt import interactive_messages
-    messages = (workflow.messages(messages, tools) if workflow else
-                interactive_messages(messages, face_id, backend, tools))
+    from core.tools.registry import registered_tool_names
+    from core.tools.surface import current_surface, dispatch_request, tool_definition, tool_surface, unavailable
+    from pydantic import ValidationError
+    surface = tool_surface(registry, face_id, backend, tools, workflow=bool(workflow))
+    tools = list(surface.bound)
+    if workflow:
+        messages = workflow.messages(messages, tools)
     summaries = workflow.skill_summaries(registry) if workflow else registry.list_skills(face_id)
     if summaries:
+        from core.skills import INDEX_SUMMARY
+        index = "\n".join(f"- {s['skill_id']}: {s['summary'][:INDEX_SUMMARY]}" for s in summaries)
         messages = [*messages, {"role": "system", "content":
-                    "Available skill summaries (load with skill_view): " + json.dumps(summaries)}]
+                    "Available skill summaries. When one fits the task, load it with skill_view before you start:\n" + index}]
+    if not workflow:
+        messages = interactive_messages(messages, face_id, backend,
+                                        owner=_current_user_id.get(), model=model_override, surface=surface)
     tools_by_name = {t.name: t for t in tools}
-    cli_turn = backend == 'claude_code' and tool_backend(backend)
-    if cli_turn:
+    cli_turn = backend in CLI_TURN_BACKENDS and tool_backend(backend)
+    if cli_turn and backend == 'codex_code':
+        from core.backends.codex_turn import CodexTurn
+        from core.lane_config import configured_mode, get_lane
+        # Same profile rule as the one-shot Codex seat (codex_code.chat).
+        lane = get_lane() if configured_mode() or not model_override else None
+        model = CodexTurn(model=model_override or lane.backends[backend].model,
+                          profile=(lane.values.get('CODEX_PROFILE') if lane else None) or 'gpt',
+                          tools=tools, writer=writer, **({'effort': effort} if effort else {}))
+    elif cli_turn:
         from core.backends.claude_turn import ClaudeTurn
         from core.lane_config import get_lane
-        model = ClaudeTurn(model=model_override or get_lane().backends[backend].model, tools=tools, writer=writer)
+        model = ClaudeTurn(model=model_override or get_lane().backends[backend].model,
+                           tools=tools, writer=writer, **({'effort': effort} if effort else {}))
     else:
         base_model = _build_tool_model(backend, model_override=model_override) if model_override else _build_tool_model(backend)
         model = base_model.bind_tools(tools) if tools else base_model
+        if backend == 'openai_codex' and effort is not None:
+            model = model.bind(effort=effort)
+    from core.tools import results as tool_results
+    # O1b: earlier replies' tool ledgers ride in the newest user message, never the system prompt.
+    offered_handles = set()
+    if ledgers and not workflow and not helper:
+        try:
+            if cli_turn:
+                note = tool_results.ledger_note(ledgers)
+                if note:
+                    messages = [*messages, {"role": "system", "content": "Tool notes: " + note}]
+            else:
+                messages = tool_results.with_ledger(messages, ledgers)
+            offered_handles = tool_results.ledger_handles(ledgers)
+        except Exception:
+            logger.warning('tool ledger note not added; continuing without it', exc_info=True)
     # Same call-time guard as _stream_and_collect: the final backend is known here.
     from core.context import enforce_backend_limits
 
@@ -672,15 +754,36 @@ async def _run_tool_loop(
     builder_token = builder_turn.set(uuid.uuid4().hex)
     from core.tools.conv_tools import begin_history_turn, history_turn
     history_token = begin_history_turn()
-    round_limit = registry.get_face(face_id).tool_loop_max_rounds or config.TOOL_LOOP_MAX_ROUNDS
-    if workflow:
-        round_limit = min(round_limit, workflow.round_limit)
+    round_limit = (workflow.round_limit if workflow else
+                   registry.get_face(face_id).tool_loop_max_rounds or config.TOOL_LOOP_MAX_ROUNDS)
+    from core.execution.agent_turn import BUILDER_EFFECTS
+    from core.builder.summary import activity as builder_activity
     builder_receipts = []
     visible_parts = []
-    completed_steps = []
+    def stopped(failure):
+        text = ''.join(visible_parts)
+        if not text.strip():
+            text = failure.sentence
+        return ProviderStoppedReply(text, failure, step_extensions)
+
+    result_budget = tool_results.TurnBudget(backend, model.model if cli_turn else model_override)
+    can_page = 'result_read' in tools_by_name or 'result_read' in surface.permitted
+    ledger = tool_results.Ledger()
+    try:
+        hygiene_policy = tool_results.policy_for(backend, face_id)
+    except Exception:
+        logger.warning('context hygiene policy unavailable; this turn is not trimmed', exc_info=True)
+        hygiene_policy = None
+    # FB F8: where the context goes and which tools earn their place.
+    from core.tools import telemetry
+    turn_stats = telemetry.ToolStats(face_id, backend, {t.name for t in surface.bound})
+    turn_stats.offered(offered_handles)
+    schema_size = 0 if cli_turn else telemetry.schema_chars(surface.bound)
     step_extensions = 0
     rounds = 0
     round_limit = max(1, int(round_limit))
+    if helper:
+        round_limit = min(round_limit, delegation.HELPER_ROUNDS)
     try:
         while True:
             if rounds >= round_limit * (step_extensions + 1) and not (cli_turn and model.more_tools_in_round):
@@ -708,6 +811,35 @@ async def _run_tool_loop(
                     break
                 step_extensions += 1
             continuing_tool_reply = bool(cli_turn and model.more_tools_in_round)
+            if not cli_turn:
+                # O1b context hygiene. A fault here costs only the trim: the turn goes on unpruned.
+                try:
+                    report = tool_results.hygiene(lc_messages, can_page=can_page,
+                                                  policy=hygiene_policy.at(rounds)) if hygiene_policy else {}
+                except Exception:
+                    logger.warning('context hygiene failed; continuing unpruned', exc_info=True)
+                    turn_stats.hygiene['prune_failed'] += 1
+                    report = {}
+                if report.get('reason'):
+                    result_budget.sync(lc_messages)
+                    turn_stats.stubbed(report)
+                    if writer:
+                        try:
+                            writer({'type': 'context_pruned', 'results': report['results'],
+                                    'arguments': report['arguments'], 'reason': report['reason'],
+                                    'stub_rereads': turn_stats.hygiene['stub_rereads'],
+                                    'stub_recalls': turn_stats.hygiene['stub_recalls']})
+                        except Exception:
+                            logger.debug('context pruned writer raised; continuing', exc_info=True)
+                if not continuing_tool_reply:
+                    parts = telemetry.breakdown(lc_messages, schema_size)
+                    turn_stats.model_call(parts)
+                    # Workflow stages store every event; they keep only the lane file.
+                    if writer and not workflow:
+                        try:  # best-effort, like the activity trail
+                            writer({'type': 'context_breakdown', 'round': rounds + 1, **parts})
+                        except Exception:
+                            logger.debug('context breakdown writer raised; continuing', exc_info=True)
             try:
                 if continuing_tool_reply:
                     # A CLI assistant message can contain several tool calls.
@@ -730,7 +862,6 @@ async def _run_tool_loop(
                     response = await model_call(dispatch, writer=writer,
                         can_retry=lambda: rounds < round_limit * (step_extensions + 1))
             except Exception as exc:
-                from core.backends.provider_failure import describe_failure
                 failure = describe_failure(exc)
                 if failure is None:
                     raise
@@ -741,28 +872,18 @@ async def _run_tool_loop(
                     raise
                 # No tool from this failed call has run. Keep earlier visible text
                 # and the ordinary tool activity trail, without replaying effects.
-                from collections import Counter
-                facts = []
                 if cli_turn and model.text:
-                    # The CLI already streamed this text; add only the separator.
-                    visible_parts.append(model.text + '\n\n')
+                    visible_parts.append(model.text)
                     model.text = ''
-                    if writer:
-                        writer({'type': 'token', 'content': '\n\n', 'backend': backend, 'model': model.actual})
-                for ok, label in ((True, 'Completed tool steps'), (False, 'Tool steps that failed')):
-                    counts = Counter(name.replace('_', ' ') for name, success in completed_steps if success == ok)
-                    if counts:
-                        facts.append(label + ': ' + ', '.join(f'{name} ({count})' for name, count in counts.items()) + '.')
-                notice = ' '.join([*facts, failure.sentence, 'Reply "continue" to carry on from the saved progress.'])
-                return ProviderStoppedReply(''.join(visible_parts) + _finish_tool_reply(
-                    notice, backend, writer, notice), failure, step_extensions)
+                return stopped(failure)
             if workflow and not continuing_tool_reply:
                 workflow.begin_tool_reply()
             if backend == 'openai_codex' and writer:
                 metadata = response.response_metadata or {}
                 writer({'type': 'model_observation', 'backend': backend,
                     'model': metadata.get('requested_model') or model_override,
-                    'provider_reported_model': metadata.get('model_name'), 'billing': 'subscription'})
+                    'provider_reported_model': metadata.get('model_name'), 'billing': 'subscription',
+                    **({'reasoning_effort': metadata['reasoning_effort']} if 'reasoning_effort' in metadata else {})})
                 writer({'type': 'model_usage', 'backend': backend,
                     **(response.usage_metadata or {}), 'available': response.usage_metadata is not None,
                     'model': metadata.get('model_name'), 'billing': 'subscription'})
@@ -771,15 +892,22 @@ async def _run_tool_loop(
                 if workflow:
                     from core.builder.summary import assistant_text
                     workflow.final_text = assistant_text(response.content)
-                fallback = "The model returned no visible answer. Please retry or inspect the tool activity."
+                fallback = ""
                 content = response.content
                 if face_id == 'builder':
                     from core.builder.summary import summary, assistant_text
                     content = assistant_text(content)
                     fallback = summary(builder_receipts) or fallback
-                return ToolLoopReply(''.join(visible_parts) + _finish_tool_reply(content, backend,
-                    None if cli_turn and content else writer, fallback), step_extensions)
-
+                answer = _finish_tool_reply(content, backend, None if cli_turn and content else writer, fallback)
+                if not workflow:
+                    try:
+                        check_finish((getattr(response, 'response_metadata', None) or {}).get('finish_reason'))
+                    except ReplyError as exc:
+                        visible_parts.append(answer)
+                        return stopped(exc.failure)
+                    if not answer.strip():
+                        return stopped(ProviderFailure())
+                return ToolLoopReply(''.join(visible_parts) + answer, step_extensions)
             # Providers may put the plan and a question tool call in one round.
             # Publish visible text BEFORE invoking tools (which may park the turn).
             from core.builder.summary import assistant_text
@@ -790,8 +918,19 @@ async def _run_tool_loop(
                 visible_parts.append(_finish_tool_reply(preface + '\n\n', backend, None if cli_turn else writer, ''))
             # Execute the requested tools manually and feed the results back.
             tool_msgs = []
+            # O1: a parked call ends the turn only after the rest of its round ran;
+            # every call the model made keeps its paired tool result.
+            parked_lines, round_others = [], []
             for tc in tool_calls:
                 name, args, cid = tc["name"], tc.get("args", {}), tc.get("id", "")
+                tool = tools_by_name.get(name)
+                request = dispatch_request(name, args) if tool and surface.catalog else None
+                dispatch_error = None
+                if request is not None:
+                    name, args, dispatch_error = request
+                    # A directly bound tool sent through the dispatcher runs too. Answering
+                    # "not available" for memory_save would repeat the 2026-11-29 false report.
+                    tool = surface.permitted.get(name)
                 if cli_turn:
                     model.tool_started(name, args, cid)
                     if workflow and workflow.repairing:
@@ -805,25 +944,60 @@ async def _run_tool_loop(
                         tool_msgs.append(ToolMessage(content=content, tool_call_id=cid, name=name))
                         if cli_turn: model.accept_result(cid, content)
                         continue
-                tool = tools_by_name.get(name)
-                if cli_turn:
+                if name in surface.permitted and (cli_turn or request is not None
+                        or (not workflow and (face_id in {"assistant", "planner"} or surface.catalog))):
                     if not check_tool_access(face_id, name) or name not in registry.get_allowed_tools(face_id):
                         tool = None
-                _emit_tool_activity(writer, phase="start", tool=name, args=_tool_preview(args))
+                preparing = face_id == "builder" and name in BUILDER_EFFECTS
+                _emit_tool_activity(writer, phase="start", tool=name, args=_tool_preview(args),
+                                    **({"outcome": "preparing"} if preparing else {}))
                 started = perf_counter()
+                summary_result = None
                 ok = True
                 if tool is None:
                     ok = False
-                    content = f"Error: tool '{name}' is not available"
+                    if (request is not None and name not in allowed and name not in surface.permitted
+                            and name not in registered_tool_names()):
+                        content = surface.unknown(name)
+                    else:
+                        content = unavailable(name)
                 else:
                     # S2: bind the turn's writer so a tool can publish a mid-turn
                     # question (ask_operator) and wait for the operator's answer.
                     from core.tools.ask import bind_writer, unbind_writer
                     from core.tools.registry import _skill_face_id
                     skill_token = _skill_face_id.set(face_id)
+                    parent_token = delegation.parent_turn.set(dict(
+                        face_id=face_id, backend=backend, model_override=model_override,
+                        effort=effort, writer=writer, tool_call_id=cid))
                     token = bind_writer(writer)
+                    if cli_turn and model.actual:
+                        # Codex reports the resolved model in MCP metadata.
+                        from core.context.windows import cli_window
+                        result_budget.window = cli_window(backend, model.actual)
+                    surface.result_page_cap = result_budget.ceiling("result_read")
+                    surface_token = current_surface.set(surface)
                     try:
-                        content = str(await tool.ainvoke(args))
+                        if dispatch_error is not None:
+                            raise dispatch_error
+                        if name in WAKE_TOOL_NAMES:
+                            call_token = timer_context.call_id.set(cid)
+                            try:
+                                result = await tool.ainvoke(args)
+                            finally:
+                                timer_context.call_id.reset(call_token)
+                        else:
+                            result = await tool.ainvoke(args)
+                        content = str(result)
+                        if (face_id == "builder" and isinstance(result, dict)
+                                and (name == "work_change" or name.startswith(("look_", "wake_timer_")))):
+                            # Keep structured receipts for the fallback without changing
+                            # what the model, activity stream or audit ledger receives.
+                            summary_result = json.dumps({**result, "kind": args.get("kind")}, default=str)
+                        if request is not None and name.startswith("linked__"):
+                            linked_result = json.loads(content)
+                            if linked_result.get("error", {}).get("code") == "invalid_tool_arguments":
+                                content = json.dumps({**linked_result, "definition": tool_definition(tool)})
                     except Exception as exc:
                         if workflow:
                             from core.execution.models import ExecutionError
@@ -838,9 +1012,13 @@ async def _run_tool_loop(
                             continue
                         ok = False
                         content = f"Error executing '{name}': {exc}"
+                        if request is not None and isinstance(exc, ValidationError):
+                            content += "\nTool definition: " + json.dumps(tool_definition(tool))
                     finally:
+                        current_surface.reset(surface_token)
                         unbind_writer(token)
                         _skill_face_id.reset(skill_token)
+                        delegation.parent_turn.reset(parent_token)
                 if workflow:
                     try:
                         await workflow.tool_result(name, content)
@@ -856,14 +1034,32 @@ async def _run_tool_loop(
                     ok=ok,
                     elapsed_ms=int((perf_counter() - started) * 1000),
                     preview=_tool_preview(content),
+                    **(builder_activity(name, content, args) if face_id == "builder" else {}),
                 )
-                if cli_turn: model.accept_result(cid, content)
-                completed_steps.append((name, ok))
+                # Audit and receipts keep the raw result; the model gets the budgeted copy.
+                model_content = result_budget.admit(name, content, can_page=can_page)
+                if cli_turn: model.accept_result(cid, model_content, raw=content)
+                try:
+                    ledger.add(name, args, ok, content, model_content)
+                    if not cli_turn:
+                        turn_stats.regret(name, args, tool_results.call_key(name, args))
+                except Exception:
+                    logger.debug('tool ledger or reread metric not recorded', exc_info=True)
+                turn_stats.tool(name, ok, int((perf_counter() - started) * 1000), len(content),
+                                len(model_content), request is not None)
                 tool_msgs.append(
-                    ToolMessage(content=content, tool_call_id=cid, name=name)
+                    ToolMessage(content=model_content, tool_call_id=cid, name=name)
                 )
+                # O1: an approval, question or PC request that parked ends the turn
+                # normally, releasing its worker slot and turn lease. The owner's
+                # later answer wakes this conversation; workflows never park.
+                parked_line = None if workflow else _parked_line(content)
+                if parked_line:
+                    parked_lines.append(parked_line)
+                    continue
+                round_others.append((name, ok))
                 if face_id == 'builder':
-                    builder_receipts.append((name, content))
+                    builder_receipts.append((name, summary_result or content))
                     try:
                         result = json.loads(content)
                         end_builder_turn = result.get('end_turn') is True
@@ -874,8 +1070,17 @@ async def _run_tool_loop(
                         report = assistant_text(result.get('report')) if name == 'task_finish' else ''
                         if workflow:
                             workflow.final_text = report or summary(builder_receipts)
-                        return ToolLoopReply(''.join(visible_parts) + _finish_tool_reply(
-                            report, backend, writer, summary(builder_receipts)), step_extensions)
+                        finished = _finish_tool_reply(report, backend, writer,
+                                                      summary(builder_receipts, waiting=bool(parked_lines)))
+                        if parked_lines:
+                            note = _parked_note(parked_lines, [])
+                            finished += _finish_tool_reply('\n\n' + note, backend, writer, note)
+                        reply_type = ParkedReply if parked_lines else ToolLoopReply
+                        return reply_type(''.join(visible_parts) + finished, step_extensions)
+            if parked_lines:
+                note = _parked_note(parked_lines, round_others)
+                return ParkedReply(''.join(visible_parts) + _finish_tool_reply(
+                    note, backend, writer, note), step_extensions)
             if workflow and not (cli_turn and model.more_tools_in_round):
                 workflow.finish_tool_reply()
             lc_messages.append(response)
@@ -884,7 +1089,6 @@ async def _run_tool_loop(
         if cli_turn and model.interrupted_tool_error is not None:
             asyncio.current_task().uncancel()
             if workflow:
-                from core.backends.provider_failure import describe_failure
                 from core.execution.models import ExecutionError
                 failure = describe_failure(model.interrupted_tool_error)
                 if failure:
@@ -894,6 +1098,25 @@ async def _run_tool_loop(
     finally:
         if cli_turn:
             await asyncio.shield(model.close())
+        # O1b: one short line per call, stored by the gateway with the reply. A failure
+        # here never costs the reply.
+        if ledger.rows and writer and not workflow and not helper:
+            try:
+                text = ledger.render(can_page=can_page)
+                if text:
+                    writer({'type': 'tool_ledger', 'text': text})
+            except Exception:
+                turn_stats.hygiene['ledger_failed'] += 1
+                logger.warning('tool ledger not saved; the reply is kept', exc_info=True)
+        try:
+            stats = turn_stats.record()
+            stats['helper'] = helper
+            stats['workflow'] = bool(workflow)
+            telemetry.save(stats)
+            if writer and stats['tools'] and not workflow:
+                writer(stats)
+        except Exception:
+            logger.debug('tool stats not recorded', exc_info=True)
         builder_turn.reset(builder_token)
         end_turn(search_turn, search_token)
         history_turn.reset(history_token)
@@ -908,12 +1131,9 @@ async def _run_tool_loop(
     # The model's visible progress text has already been streamed above. Keep it
     # in history, followed by an explicit unfinished notice, without raw results
     # or another model call beyond the existing limit.
-    notice = ('I reached the limit of steps for one reply before finishing. '
-              'Reply "continue" to carry on.')
-    return ToolRoundLimitReply(''.join(visible_parts) + _finish_tool_reply(notice, backend, writer, notice), step_extensions)
+    return ToolRoundLimitReply(''.join(visible_parts) or ProviderFailure('steps_limit').sentence,
+                               step_extensions)
 
-
-# ── Backend transport ────────────────────────────────────────────────────────
 
 def _cli_spawn_posture(model_override: Optional[str] = None) -> dict:
     """Posture for the STATELESS CLI-subprocess branches (fan-out workers,
@@ -954,7 +1174,7 @@ def _face_spawn_posture(posture: dict, state: dict) -> dict:
     return {**posture, "spawn_context": descriptor}
 
 
-def _messages_to_prompt(messages: list[dict]) -> str:
+def _messages_to_prompt(messages: list[dict], *, backend=None, model=None, pc=False) -> str:
     """Collapse a message list into the single prompt string the ``claude`` CLI
     takes via ``-p``.
 
@@ -963,6 +1183,8 @@ def _messages_to_prompt(messages: list[dict]) -> str:
     minimal — it carries the splice context + the latest user turn, not a full
     re-statement of the project.
     """
+    if backend in CLI_TURN_BACKENDS or backend == "claude_alternate":
+        return stdin_prompt(messages, backend, model=model, pc=pc)
     system_parts = [
         m.get("content", "")
         for m in messages
@@ -1157,7 +1379,7 @@ async def _default_send_to_backend(
         # descriptor — council seats), never the repo cwd + its charter.
         client = ClaudeCodeClient()
         result = await client.chat(
-            prompt=_messages_to_prompt(messages),
+            prompt=_messages_to_prompt(messages, backend=backend, model=model_override),
             resume_session_id=None,
             posture=_cli_spawn_posture(),
         )
@@ -1190,7 +1412,7 @@ async def _default_send_to_backend(
         # block in execute_node, CX-2/CX-3.)
         client = CodexCodeClient()
         result = await client.chat(
-            prompt=_messages_to_prompt(messages),
+            prompt=_messages_to_prompt(messages, backend=backend, model=model_override),
             resume_session_id=None,
             posture=_codex_lane_posture(model_override),
         )
@@ -1229,25 +1451,11 @@ async def _default_send_to_backend(
     backends = await _router.discover()
     best = _router.get_best_backend(backends)
     if not best:
-        return (
-            "[No local backend available — start Ollama or LM Studio "
-            "and retry, or configure a cloud backend.]"
-        )
-
-    try:
-        full = ""
-        async for chunk in _router.chat(
-            messages, model=model_override, backend=best
-        ):
-            full += chunk
-        return full
-    except RuntimeError as exc:
-        # Per-request model override was given but the backend can't honor it
-        # (model not installed, or no backend available at all). Surface the
-        # clean error string to the user instead of letting a 400 stack trace
-        # out of the WS path. Routed through the same "[No local backend ...]"
-        # pattern as the no-backend case so downstream consumers can match it.
-        return f"[No local backend available: {exc}]"
+        raise ReplyError(ProviderFailure("model_offline"))
+    full = "".join([part async for part in _router.chat(messages, model=model_override, backend=best)])
+    if not full.strip():
+        raise ReplyError()
+    return full
 
 
 # Injectable reference for tests
@@ -1319,6 +1527,8 @@ async def _default_stream_to_backend(
     messages: list[dict],
     backend: str,
     model_override: Optional[str] = None,
+    *,
+    effort=None,
 ) -> AsyncIterator[str]:
     """Yield assistant text deltas for *backend* as they arrive.
 
@@ -1339,7 +1549,8 @@ async def _default_stream_to_backend(
     require_backend(backend, model_override)
     if backend == "openai_codex":
         from core.backends.openai_codex import OpenAICodexClient
-        async for delta in OpenAICodexClient().stream_chat(messages, model=model_override, writer=_get_stream_writer()):
+        async for delta in OpenAICodexClient().stream_chat(
+                messages, model=model_override, writer=_get_stream_writer(), effort=effort):
             yield delta
         return
     if backend == "claude_api":
@@ -1464,7 +1675,7 @@ async def _default_stream_to_backend(
         # (execute_node's state-aware block threads that); clean-scratch spawn
         # context by default.
         async for delta in ClaudeCodeClient().stream_chat(
-            prompt=_messages_to_prompt(messages),
+            prompt=_messages_to_prompt(messages, backend=backend, model=model_override),
             resume_session_id=None,
             posture=_cli_spawn_posture(),
         ):
@@ -1490,7 +1701,7 @@ async def _default_stream_to_backend(
         # Message-level streaming (one whole block). Stateless fallback: no resume;
         # the litellm model name is threaded via model_override.
         async for delta in CodexCodeClient().stream_chat(
-            prompt=_messages_to_prompt(messages),
+            prompt=_messages_to_prompt(messages, backend=backend, model=model_override),
             resume_session_id=None,
             posture=_codex_lane_posture(model_override),
         ):
@@ -1534,20 +1745,9 @@ async def _default_stream_to_backend(
     backends = await _router.discover()
     best = _router.get_best_backend(backends)
     if not best:
-        yield (
-            "[No local backend available — start Ollama or LM Studio "
-            "and retry, or configure a cloud backend.]"
-        )
-        return
-    try:
-        async for delta in _router.chat(
-            messages, model=model_override, backend=best
-        ):
-            yield delta
-    except RuntimeError as exc:
-        # Mirror _default_send_to_backend: surface a clean error string instead
-        # of letting a 400 stack trace escape the stream.
-        yield f"[No local backend available: {exc}]"
+        raise ReplyError(ProviderFailure('model_offline'))
+    async for delta in _router.chat(messages, model=model_override, backend=best):
+        yield delta
 
 
 # Injectable reference for tests
@@ -1576,6 +1776,8 @@ async def _stream_and_collect(
     backend: str,
     model_override: Optional[str],
     writer,
+    *,
+    effort=None,
 ) -> str:
     """Drive ``_stream_to_backend``, emit each delta via *writer*, return full text."""
     # The final backend is known here (after routing and any 429 fallback): trim the prior-conversation
@@ -1594,7 +1796,8 @@ async def _stream_and_collect(
             from core.execution.provider_retry import model_call
 
             async def collect():
-                return [d async for d in _stream_to_backend(messages, backend, model_override)]
+                return [d async for d in _stream_to_backend(
+                    messages, backend, model_override, **({'effort': effort} if effort is not None else {}))]
 
             import asyncio
             from time import monotonic
@@ -1609,7 +1812,7 @@ async def _stream_and_collect(
                                                 can_retry=lambda: not required.get())
             except TimeoutError:
                 from core.backends.openai_codex import provider_failure
-                raise provider_failure(event_type='transport.turn_timeout', fallback='model_provider_error') from None
+                raise provider_failure(event_type='transport.turn_timeout', fallback='model_timeout') from None
             for delta in buffered:
                 yield delta
         else:
@@ -1635,7 +1838,7 @@ async def _stream_and_collect(
                 logger.debug("stream writer raised; continuing", exc_info=True)
     response = "".join(parts)
     if not response.strip():
-        raise ValueError("empty_response: backend stream returned no usable text")
+        raise ReplyError()
     return response
 
 
@@ -1656,6 +1859,7 @@ async def execute_node(state: "AgentState") -> dict:
     # node attributes its USD to the right flight via the spend contextvar. Task-local
     # (rebound each turn); the fan-out path binds per-worker in worker_node.
     bind_flight_from_state(state)
+    owner_clock.current.set(owner_clock.valid(state.get("owner_zone")))
 
     # ── CC approved-edit apply path (C4) ────────────────────────────────────
     # If a planner-cc-edit turn parked a proposed diff and the user just made a
@@ -1748,6 +1952,22 @@ async def execute_node(state: "AgentState") -> dict:
     if _locale_directive is not None:
         messages.insert(0, _locale_directive)
 
+    effort = None
+    if backend == state.get('model_effort_backend'):
+        chosen_effort = state.get('model_effort')
+        if backend == 'claude_code':
+            from core.model_choices import CLAUDE_EFFORTS
+            if chosen_effort in CLAUDE_EFFORTS:
+                effort = chosen_effort
+        elif backend in {'openai_codex', 'codex_code'}:
+            from core.backends.openai_codex_models import effort_levels
+            if effort_levels((chosen_effort,)):
+                if backend == 'openai_codex':
+                    from core.backends.openai_codex import ReasoningEffort
+                    effort = ReasoningEffort(chosen_effort)
+                else:
+                    effort = chosen_effort
+
     # ── Opt-in LangChain tool-calling loop (P0) ──────────────────────────────
     if state.get("agent_service_single_turn"):
         # One exact model call, no tools, TTL pins, hidden decomposition or fallback.
@@ -1772,7 +1992,8 @@ async def execute_node(state: "AgentState") -> dict:
                 # Reasoning effort is per-turn; the client validates it against a
                 # fixed set before it can reach a shell string.
                 _alternate_client.EFFORT = (state.get("model_effort") or "").strip().lower()
-                response = await _alternate_client.chat(_messages_to_prompt(messages))
+                response = await _alternate_client.chat(_messages_to_prompt(
+                    _cli_messages(messages, state.get("cli_history")), backend=backend, model=state["model_override"], pc=True))
                 writer = _get_stream_writer()
                 if writer is not None:
                     writer({"type": "token", "content": response,
@@ -1783,14 +2004,18 @@ async def execute_node(state: "AgentState") -> dict:
                 _pc_client = (ClaudePCSonnetClient() if _pc_model == "claude-sonnet-5-5"
                               else ClaudePCHaikuClient() if _pc_model == "claude-haiku-5-5"
                               else ClaudePCClient())
-                response = await _pc_client.chat(_messages_to_prompt(messages))
+                response = await _pc_client.chat(_messages_to_prompt(
+                    _cli_messages(messages, state.get("cli_history")), backend=backend, model=state["model_override"], pc=True))
                 writer = _get_stream_writer()
                 if writer is not None:
                     writer({"type": "token", "content": response,
                             "backend": backend, "model": _pc_model})
             else:
+                if backend in CLI_TURN_BACKENDS:
+                    messages = _cli_messages(messages, state.get("cli_history"))
                 response = await _stream_and_collect(
-                    messages, backend, state.get("model_override"), _get_stream_writer()
+                    messages, backend, state.get("model_override"), _get_stream_writer(),
+                    **({'effort': effort} if backend == 'openai_codex' and effort is not None else {}),
                 )
             await _append_agent_turn_event(state, assistant_response=response)
             return {"messages": [{"role": "assistant", "content": response}],
@@ -1801,7 +2026,7 @@ async def execute_node(state: "AgentState") -> dict:
     # Only fires for a tool-enabled face on a tool-capable backend. Every other
     # face/backend combination falls through to the existing transport below.
     if (_is_tool_enabled(state.get("face_id", "assistant"), backend)
-            or backend == 'claude_code' and tool_backend(backend)):
+            or backend in CLI_TURN_BACKENDS and tool_backend(backend)):
         writer = _get_stream_writer()
         from core.execution.chat_context import bind as bind_work, current as work_current
         work_token = bind_work(state)
@@ -1809,6 +2034,10 @@ async def execute_node(state: "AgentState") -> dict:
         workflow_token = bind_workflow(state)
         from core.execution.pc_context import bind as bind_pc, current as pc_current
         pc_token = bind_pc(state)
+        from core.execution import timer_context
+        timer_token = timer_context.current.set(state.get("timer_context"))
+        from core.tools.look import turn_origin
+        origin_token = turn_origin.set(state.get("turn_origin"))
         user_token = _current_user_id.set(state.get("user_id"))
         conv_token = _current_conversation_id.set(state.get("conversation_id"))
         from core.execution.chat_records import request_id as chat_request_id
@@ -1827,10 +2056,14 @@ async def execute_node(state: "AgentState") -> dict:
             state.get("conversation_id") or ""
         )
         try:
+            if backend in CLI_TURN_BACKENDS:
+                messages = _cli_messages(messages, state.get("cli_history"))
             response = await _run_tool_loop(
                 messages, backend, state.get("face_id", "assistant"), writer,
                 model_override=state.get('model_override'),
                 allow_step_questions=state.get('step_questions_allowed') is True,
+                **({'effort': effort} if effort else {}),
+                **({'ledgers': state['tool_ledgers']} if state.get('tool_ledgers') else {}),
             )
             await _append_agent_turn_event(state, assistant_response=response)
             return {
@@ -1838,7 +2071,11 @@ async def execute_node(state: "AgentState") -> dict:
                 "approval_required": False,
                 "approval_response": None,
                 "error": None,
-                **({"stopped_reason": response.stopped_reason} if isinstance(response, (ToolRoundLimitReply, ProviderStoppedReply)) else {}),
+                **({"stopped_reason": response.stopped_reason,
+                    "failure": (response.failure if isinstance(response, ProviderStoppedReply)
+                                else ProviderFailure('steps_limit')).public()}
+                   if isinstance(response, (ToolRoundLimitReply, ProviderStoppedReply)) else {}),
+                **({"parked": True} if isinstance(response, ParkedReply) else {}),
                 "step_extensions": getattr(response, "step_extensions", 0),
             }
         except Exception as exc:
@@ -1848,6 +2085,8 @@ async def execute_node(state: "AgentState") -> dict:
             work_current.reset(work_token)
             workflow_current.reset(workflow_token)
             pc_current.reset(pc_token)
+            timer_context.current.reset(timer_token)
+            turn_origin.reset(origin_token)
             _current_conversation_id.reset(conv_token)
             chat_request_id.reset(request_token)
             memory_tool_face_id.reset(m_face_token)
@@ -1858,7 +2097,8 @@ async def execute_node(state: "AgentState") -> dict:
     # the actual bound schemas inside _run_tool_loop; other interactive transports
     # bind no native tools. Neither block is returned as a state/history delta.
     from core.faces.prompt import interactive_messages
-    messages = interactive_messages(messages, state.get("face_id") or "assistant", backend)
+    messages = interactive_messages(messages, state.get("face_id") or "assistant", backend,
+                                    owner=state.get('user_id'), model=state.get('model_override'))
 
     # ── Workspace-aware OpenCode dispatch ────────────────────────────────────
     if backend == "opencode_serve":
@@ -1873,6 +2113,10 @@ async def execute_node(state: "AgentState") -> dict:
                 messages,
                 workspace_dir=workspace,
             )
+            if not response.strip():
+                raise ReplyError()
+            if writer := _get_stream_writer():
+                writer({"type": "token", "content": response, "backend": backend})
             await _append_agent_turn_event(state, assistant_response=response)
             return {
                 "messages": [{"role": "assistant", "content": response}],
@@ -1886,6 +2130,8 @@ async def execute_node(state: "AgentState") -> dict:
             if configured_mode() and not _eligible_fallback(state):
                 return await _execution_failure(state, exc)
             backend = state.get("escalation_backend") or _execute_fallbacks.opencode_unavailable
+        except Exception as exc:
+            return await _execution_failure(state, exc)
 
     # ── State-aware Claude Code dispatch (planning tier) ─────────────────────
     # CC needs per-call state the stateless transport can't see: the resume
@@ -1899,6 +2145,8 @@ async def execute_node(state: "AgentState") -> dict:
 
         posture = state.get("cc_posture") or {}          # C2 puts the face's flags here
         posture = _face_spawn_posture(posture, state)    # face spawn_context: block
+        if effort:
+            posture = {**posture, 'extra_args': [*posture.get('extra_args', []), '--effort', effort]}
         conversation_id = (state.get("conversation_id") or "").strip()
         resume_id = state.get("cc_resume_session_id")
         # Continuity (C3): resume this conversation's prior CC session if known.
@@ -1913,7 +2161,8 @@ async def execute_node(state: "AgentState") -> dict:
         )
         try:
             result = await client.chat(
-                prompt=_messages_to_prompt(messages),
+                prompt=_messages_to_prompt(_cli_messages(messages, state.get("cli_history")), backend=backend,
+                                           model=posture.get("model") or state.get("model_override")),
                 resume_session_id=resume_id,
                 posture=posture,
             )
@@ -1945,7 +2194,7 @@ async def execute_node(state: "AgentState") -> dict:
                 return await _execution_failure(state, exc)
             backend = state.get("escalation_backend") or _execute_fallbacks.claude_throttled
             # Was SILENT — log it so a "why didn't my edit apply" is diagnosable.
-            logger.warning("claude_code throttled (%s); escalating to %s", exc, backend)
+            logger.warning("claude_code throttled; escalating to %s", backend)
             # The proposed EDIT is a file on disk (proposed_*.diff), independent of the
             # chat reply. If a scratch-write planning turn already wrote one, CAPTURE it
             # here rather than losing it to the escalation backend (which has no scratch
@@ -1968,6 +2217,8 @@ async def execute_node(state: "AgentState") -> dict:
                     }
                     out.update(cc_approval)
                     return out
+        except Exception as exc:
+            return await _execution_failure(state, exc)
         else:
             session_id = client.last_session_id or result.get("session_id")
             if conversation_id and session_id:
@@ -2003,7 +2254,7 @@ async def execute_node(state: "AgentState") -> dict:
     # stateless transport can't see. agy owns the conversation uuid (we capture
     # it after the turn), so resume is by that uuid via the agy_sessions sidecar.
     if backend == "agy_code":
-        from core.backends.agy_code import AntigravityClient, AgyError, AgyThrottled
+        from core.backends.agy_code import AntigravityClient, AgyThrottled
         from core.agy_sessions import _lookup_agy_session, _record_agy_session
 
         posture = state.get("agy_posture")
@@ -2054,19 +2305,8 @@ async def execute_node(state: "AgentState") -> dict:
             if configured_mode() and not _eligible_fallback(state):
                 return await _execution_failure(state, exc)
             backend = state.get("escalation_backend") or _execute_fallbacks.agy_throttled
-        except AgyError as exc:
-            # Non-throttle failure (timeout, missing binary, or a capture race
-            # that survived the retry). Degrade gracefully like the generic /
-            # tool-loop paths instead of letting it escape execute_node.
-            logger.warning("agy_code turn failed: %s", exc)
-            msg = f"Execution error: {exc}"
-            await _append_agent_turn_event(state, assistant_response=msg)
-            return {
-                "messages": [{"role": "assistant", "content": msg}],
-                "approval_required": False,
-                "approval_response": None,
-                "error": (str(exc) or type(exc).__name__),
-            }
+        except Exception as exc:
+            return await _execution_failure(state, exc)
         else:
             agy_uuid = client.last_session_id or result.get("session_id")
             if conversation_id and agy_uuid:
@@ -2088,7 +2328,7 @@ async def execute_node(state: "AgentState") -> dict:
     # thread_id (captured after the turn), resumed via the codex_sessions sidecar.
     # The planner-codex face's posture (profile glm + brief) BINDS here.
     if backend == "codex_code":
-        from core.backends.codex_code import CodexCodeClient, CodexError, CodexThrottled
+        from core.backends.codex_code import CodexCodeClient, CodexThrottled
         from core.codex_sessions import _lookup_codex_session, _record_codex_session
 
         posture = state.get("codex_posture")
@@ -2103,9 +2343,11 @@ async def execute_node(state: "AgentState") -> dict:
                 posture = {}
         if configured_mode():
             posture = {**posture, "profile": get_lane().values.get("CODEX_PROFILE", "gpt")}
-            configured_model = get_lane().require("codex_code").model
+            configured_model = state.get('model_override') or get_lane().require("codex_code").model
             if configured_model:
-                posture.setdefault("model", configured_model)
+                posture['model'] = configured_model
+        if effort is not None:
+            posture = {**posture, 'effort': effort}
         posture = _face_spawn_posture(posture, state)  # face spawn_context: block
         conversation_id = (state.get("conversation_id") or "").strip()
         resume_id = state.get("codex_resume_session_id")
@@ -2118,7 +2360,8 @@ async def execute_node(state: "AgentState") -> dict:
         )
         try:
             result = await client.chat(
-                prompt=_messages_to_prompt(messages),
+                prompt=_messages_to_prompt(_cli_messages(messages, state.get("cli_history")), backend=backend,
+                                           model=posture.get("model") or state.get("model_override")),
                 resume_session_id=resume_id,
                 posture=posture,
             )
@@ -2142,18 +2385,8 @@ async def execute_node(state: "AgentState") -> dict:
                 return await _execution_failure(state, exc)
             backend = state.get("escalation_backend") or _execute_fallbacks.codex_throttled
             logger.warning("codex_code throttled; escalating to %s", backend)
-        except CodexError as exc:
-            # Non-throttle failure (timeout, missing binary, proxy down). Degrade
-            # gracefully like the agy / generic paths instead of escaping the node.
-            logger.warning("codex_code turn failed: %s", exc)
-            msg = f"Execution error: {exc}"
-            await _append_agent_turn_event(state, assistant_response=msg)
-            return {
-                "messages": [{"role": "assistant", "content": msg}],
-                "approval_required": False,
-                "approval_response": None,
-                "error": (str(exc) or type(exc).__name__),
-            }
+        except Exception as exc:
+            return await _execution_failure(state, exc)
         else:
             thread_id = client.last_session_id or result.get("session_id")
             if conversation_id and thread_id:
@@ -2193,7 +2426,8 @@ async def execute_node(state: "AgentState") -> dict:
         pin = None if configured_mode() else await _check_escalation_pin(backend)
         effective_backend = pin or backend
         response = await _stream_and_collect(
-            messages, effective_backend, model_override, writer
+            messages, effective_backend, model_override, writer,
+            **({'effort': effort} if backend == effective_backend == 'openai_codex' and effort is not None else {}),
         )
         await _append_agent_turn_event(state, assistant_response=response)
         return {
@@ -2254,7 +2488,7 @@ async def execute_node(state: "AgentState") -> dict:
                 return await _execution_failure(state, exc)
             escalation = state.get("escalation_backend") or _execute_fallbacks.pi_error
             logger.warning(
-                "pi_code unavailable (%s); escalating to %s", exc, escalation,
+                "pi_code unavailable (%s); escalating to %s", type(exc).__name__, escalation,
             )
             try:
                 response = await _stream_and_collect(
@@ -2275,27 +2509,25 @@ async def execute_node(state: "AgentState") -> dict:
 async def _execution_failure(state: dict, exc: Exception) -> dict:
     tid = state.get('turn_id') or uuid.uuid4().hex
     state = {**state, 'turn_id': tid}
-    from core.backends.provider_failure import describe_failure
+    from core.execution.models import ExecutionError
+    from core.backends.provider_failure import stop_code
     failure = describe_failure(exc)
-    if failure is not None:
+    if isinstance(exc, ExecutionError) and (code := stop_code(exc.code)):
+        failure = ProviderFailure(code)
+    if failure is None:
+        safe = RuntimeError(type(exc).__name__)
+        logger.exception('Execution failed conversation_id=%s turn_id=%s face=%s backend=%s',
+                         state.get('conversation_id'), tid, state.get('face_id'), state.get('backend'),
+                         exc_info=(type(safe), safe, exc.__traceback__))
+        failure = ProviderFailure('internal_error')
+    else:
         failure.log()
-        message = failure.sentence
-        await _append_agent_turn_event(state, assistant_response=message, error_msg=failure.code)
-        return {"messages": [{"role": "assistant", "content": message}],
-                "error": failure.code, "error_type": failure.code, "turn_id": tid,
-                "stopped_reason": failure.code,
-                "approval_required": False, "approval_response": None}
-    error = type(exc).__name__
-    # Preserve stack frames without exception arguments, chains or message contents.
-    safe = RuntimeError(error)
-    logger.exception('Execution failed conversation_id=%s turn_id=%s face=%s backend=%s',
-                     state.get('conversation_id'), tid, state.get('face_id'), state.get('backend'),
-                     exc_info=(type(safe), safe, exc.__traceback__))
-    face = 'Builder' if state.get('face_id') == 'builder' else 'Execution'
-    message = f'{face} hit an internal error ({error}) — turn {tid}; details in the server log.'
-    await _append_agent_turn_event(state, assistant_response=message, error_msg=error)
-    return {"messages": [{"role": "assistant", "content": message}],
-            "error": error, "error_type": error, "turn_id": tid,
+    # Keep the pre-existing diagnostic for lane admission, separate from public copy.
+    error = 'model_unavailable' if isinstance(exc, LaneConfigurationError) else failure.code
+    await _append_agent_turn_event(state, assistant_response=failure.sentence, error_msg=error)
+    return {"messages": [{"role": "assistant", "content": failure.sentence}],
+            "error": error, "error_type": failure.code, "turn_id": tid,
+            "failure": failure.public(), "stopped_reason": failure.code,
             "approval_required": False, "approval_response": None}
 
 

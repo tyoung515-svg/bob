@@ -1,8 +1,10 @@
+import { Protected } from './look/Protected';
+import { ApprovalCard } from './ApprovalCard';
 import { ReadFaultText } from './provider-restart';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { PortalClient, GrantIssue } from './portal-client';
 import type { Catalog, JobGrantPolicy, GrantProposal, OwnerChallenge, OwnerSession, RunDetail } from './portal-protocol';
-import { isRateLimited, toPortalError, txt } from './portal-protocol';
+import { isRateLimited, portalMessage, toPortalError, recordText } from './portal-protocol';
 import { canonical, executionRefused, greater, integerInput, mutationDone, mutationKey, operationReason, pendingMutation, validInteger, jobGrantReason, jobTimeReason } from './durable-runs';
 import type { RunDraft } from './durable-runs';
 import { PermissionSummary } from './PermissionSummary';
@@ -13,6 +15,9 @@ const cancelled = () => JSON.stringify({ code: 'owner_cancelled', detail: 'Owner
 
 // No credentials in React state, journals, summaries or error messages. The
 // uncontrolled DOM inputs are erased synchronously before native IPC starts.
+/** The button of a request that was answered with no. */
+export const DENY = 'Deny';
+
 function ConfirmOwner({ review, client, onClose }: { review: Review; client: PortalClient; onClose: () => void }) {
   const password = useRef<HTMLInputElement>(null);
   const totp = useRef<HTMLInputElement>(null);
@@ -39,9 +44,11 @@ function ConfirmOwner({ review, client, onClose }: { review: Review; client: Por
   const live = useRef(true);
   const clear = () => { if (password.current) password.current.value = ''; if (totp.current) totp.current.value = ''; };
   useEffect(() => {
+    live.current = true;
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => { live.current = false; clearInterval(timer); clear(); };
   }, []);
+  const denies = review.label === DENY;
   const budget = review.proposal?.coverage.request.budget;
   const invalidJob = (jobSeconds !== '' && !validInteger(jobSeconds)) || (jobCeiling !== '' && (!validInteger(jobCeiling) || (validInteger(jobSeconds) && greater(jobSeconds, jobCeiling)))) || (validInteger(jobSeconds) && greater(jobSeconds, 3600) && !jobExtended) || ((jobSeconds !== '' || jobCustom || jobExtended || jobCeiling !== '') && (!jobCoverage || !!jobReason));
   const invalid = invalidJob || !!ceiling && (!validInteger(ceiling) || (budget && greater(budget.start_calls, ceiling)));
@@ -61,6 +68,13 @@ function ConfirmOwner({ review, client, onClose }: { review: Review; client: Por
       }
       if (!live.current) throw cancelled();
       actionStarted = true;
+      // The approval itself may take minutes. Return focus to the chat so
+      // Stop remains reachable once identity has been confirmed.
+      if (review.operation === 'builder.approve') {
+        onClose();
+        void review.resolve().catch(review.reject);
+        return;
+      }
       await review.resolve(review.proposal ? { coverage_kind: kind, auto_escalate: escalate, call_ceiling: ceiling ? integerInput(ceiling) : null, expires_at: expiry ? new Date(expiry).toISOString() : null, ...(jobAvailable && jobCoverage && !jobReason ? { allow_extended_jobs: jobExtended, allow_custom_job_limit: jobCustom, job_override_seconds: jobSeconds ? integerInput(jobSeconds) : null, job_seconds_ceiling: jobCeiling ? integerInput(jobCeiling) : null, job_auto_escalate: jobAuto } : {}) } : undefined);
       if (live.current) onClose();
     } catch (e) {
@@ -70,30 +84,34 @@ function ConfirmOwner({ review, client, onClose }: { review: Review; client: Por
       // A failed/uncertain proof is never resent. A fresh explicit submit needs
       // a fresh challenge. Preserve mutation keys for unknown action outcomes.
       if (typed.retry_after) setRetryAt(Date.now() + typed.retry_after * 1000);
-      setError(isRateLimited(typed) ? typed.detail : `${typed.code}${typed.retry_after ? ` · Retry-After: ${typed.retry_after} seconds` : ''}. ${typed.code === 'timeout_no_reply' || typed.code === 'transport_unavailable' ? 'Outcome unknown. Close and reconcile the action before retrying.' : proof ? 'Confirm again with a fresh authenticator code.' : 'Review the action and confirm again.'}`);
+      setError(isRateLimited(typed) ? typed.detail : `${portalMessage(typed)}${typed.retry_after ? ` Try again in ${typed.retry_after} seconds.` : ''} ${typed.code === 'timeout_no_reply' || typed.code === 'transport_unavailable' ? 'Outcome unknown. Close and reconcile the action before retrying.' : proof ? 'Confirm again with a fresh authenticator code.' : 'Review the action and confirm again.'}`);
       if (!actionStarted) {
         try { const next = await review.refreshChallenge(); setChallenge(next); setProof(next.confirmation_mode !== 'signed_in_user'); } catch { review.reject(e); onClose(); }
       } else { review.reject(e); onClose(); }
     } finally { clear(); if (live.current) setBusy(false); }
   }
-  return <div className="owner-modal-backdrop"><section className="set-card owner-modal" role="dialog" aria-modal="true" aria-label="Confirm it's you">
-    <h2>{review.operation.startsWith('builder.') && review.needsProof ? 'Confirm owner session' : challenge.confirmation_mode === 'signed_in_user' ? 'Review permission' : review.proposal ? 'Allow long run' : "Confirm it's you"}</h2>
-    {review.operation.startsWith('builder.') && review.needsProof && <p>Confirm your identity to authorize this action.</p>}
-    {challenge.confirmation_mode === 'signed_in_user' && <p>Approve this action using your current signed-in session.</p>}
-    <PermissionSummary value={challenge.summary} />
+  return <Protected label="Confirm permission" cancel={()=>{if (!busy) {clear(); review.reject(cancelled()); onClose();}}}><div className="owner-modal-backdrop"><section className="set-card owner-modal" role="dialog" aria-modal="true" aria-label="Confirm it's you">
+    <h2>{denies ? "Confirm it's you" : review.operation.startsWith('builder.') && review.needsProof ? 'Allow changes from this PC?' : challenge.confirmation_mode === 'signed_in_user' ? 'Review permission' : review.proposal ? 'Allow long run' : "Confirm it's you"}</h2>
+    {denies ? <p>Bob will not do this. Confirm once, so that he knows the answer comes from you. While you stay signed in, he will not ask again.</p> :
+      review.operation.startsWith('builder.') && review.needsProof && <p>Confirm to let Bob carry out your choice. While you stay signed in, you can approve more changes without confirming who you are each time.</p>}
+    {!review.operation.startsWith('builder.') && challenge.confirmation_mode === 'signed_in_user' && <p>Approve this action using your current signed-in session.</p>}
+    {denies ? null : review.operation.startsWith('builder.') && review.needsProof ?
+      <details><summary>What this allows</summary><PermissionSummary value={challenge.summary} /></details> :
+      <PermissionSummary value={challenge.summary} />}
     {review.proposal && <>
+      <ApprovalCard about={review.proposal.about} raw={review.proposal.coverage.request}/>
       <label>Approval coverage <select aria-label="Approval coverage" value={kind} disabled={busy || !!saved} onChange={e => setKind(e.target.value as 'task' | 'project')}>
         <option value="task">This task</option><option value="project" disabled={!review.proposal.coverage.request.project_id}>Future matching tasks in this project</option>
       </select></label>
       <p>Team: {review.proposal.coverage.request.team} · Project: {review.proposal.coverage.request.project_id ?? 'none'}</p>
-      <p>Models and initiating scope: {txt(review.proposal.coverage.snapshot)} · {txt(review.proposal.coverage.initiator)}</p>
+      <p>Models and initiating scope: {recordText(review.proposal.coverage.snapshot)} · {recordText(review.proposal.coverage.initiator)}</p>
       <p>Starting allowance: {budget?.start_calls} calls · {budget?.wall_mode === 'none' ? 'No time limit, call budget only' : `${budget?.wall_seconds} seconds (${budget?.wall_mode})`}</p>
       <label><input type="checkbox" aria-label="Approval auto escalation" checked={escalate} disabled={busy || !!saved} onChange={e => setEscalate(e.target.checked)} /> Automatic escalation {escalate ? 'on' : 'off'}</label>
       <label>Per-run call ceiling <input aria-label="Approval call ceiling" inputMode="numeric" value={ceiling} disabled={busy || !!saved} onChange={e => setCeiling(e.target.value)} placeholder="No ceiling" /></label>
       <p>{ceiling ? `Per-run ceiling: ${ceiling}` : 'No ceiling'}</p>
       <label>Approval expiry <input aria-label="Approval expiry" type="datetime-local" value={expiry} disabled={busy || !!saved} onChange={e => setExpiry(e.target.value)} /></label><p>{expiry || 'No expiry'}</p>
       {!jobAvailable ? <fieldset disabled><legend>Job-time options</legend>Unavailable · coming with build jobs</fieldset> : <fieldset disabled={busy || !!saved || !!jobReason || !jobCoverage}><legend>Job-time options</legend>
-        <p>Reviewed job coverage: {JSON.stringify(jobCoverage ?? null, null, 2)}</p>
+        <p>Reviewed job coverage: {recordText(jobCoverage ?? null)}</p>
         {!jobCoverage && <p>No job coverage in this proposal. A call-only grant cannot authorize job overrides.</p>}
         {jobReason && <p role="status">{jobReason}</p>}
         <label>Job time <select aria-label="Approval job tier" value={jobCustom || (jobSeconds && !['900','1800','3600'].includes(jobSeconds)) ? 'custom' : jobSeconds} onChange={e => { setJobCustom(e.target.value === 'custom'); if (e.target.value !== 'custom') setJobSeconds(e.target.value); }}>
@@ -111,7 +129,7 @@ function ConfirmOwner({ review, client, onClose }: { review: Review; client: Por
     {error && <p role="alert">{error}</p>}{invalid && <p role="alert">Use a canonical integer ceiling at least as large as the starting allowance.</p>}
     <button type="button" disabled={busy || invalid || now < retryAt} onClick={() => void submit()}>{review.label}</button>
     <button type="button" disabled={busy} onClick={() => { clear(); review.reject(cancelled()); onClose(); }}>Cancel</button>
-  </section></div>;
+  </section></div></Protected>;
 }
 
 export function useOwnerAction(client: PortalClient, catalog?: Catalog | null, requireConfirmation = false, context?: string) {
@@ -182,6 +200,12 @@ export function OwnerSessionIndicator({ client, catalog, eligible }: { client: P
   const [session, setSession] = useState<OwnerSession>({ active: false });
   const [error, setError] = useState('');
   const [now, setNow] = useState(Date.now());
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const control = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const generation = useRef(0);
+  const menuId = useId();
   useEffect(() => {
     setSession({ active: false });
     if (!eligible || operationReason(catalog, 'owner.status')) return;
@@ -190,11 +214,12 @@ export function OwnerSessionIndicator({ client, catalog, eligible }: { client: P
     const read = async () => {
       if (!live || reading || document.visibilityState === 'hidden' || Date.now() < next) return;
       reading = true;
+      const started = generation.current;
       try {
         const r = await client.ownerStatus();
-        if (live) { setSession(r.owner_session); setNow(Date.now()); setError(''); failures = 0; next = Date.now() + 30000; }
+        if (live && started === generation.current) { setSession(r.owner_session); setNow(Date.now()); setError(''); failures = 0; next = Date.now() + 30000; }
       } catch (e) {
-        if (live) {
+        if (live && started === generation.current) {
           const error = toPortalError(e);
           setError(JSON.stringify(error));
           next = Date.now() + Math.max((error.retry_after ?? 30) * 1000, Math.min(120000, 30000 * 2 ** failures++)) + Math.random() * 1000;
@@ -206,18 +231,47 @@ export function OwnerSessionIndicator({ client, catalog, eligible }: { client: P
     return () => { live = false; clearInterval(timer); document.removeEventListener('visibilitychange', read); };
   }, [client, catalog, eligible]);
   useEffect(() => {
-    const clear = () => setSession({ active: false });
+    const clear = () => { generation.current++; setSession({ active: false }); setOpen(false); };
     window.addEventListener('bob-owner-invalidated', clear);
     return () => window.removeEventListener('bob-owner-invalidated', clear);
   }, []);
-  if (!eligible) return null;
-  if (!session.active || (session.expires_at ?? 0) * 1000 <= now) return error ? <aside className="owner-session" role="alert">Owner session: <ReadFaultText client={client} error={error} fallback={error.startsWith('{') ? 'Reconnecting' : error} /></aside> : null;
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: PointerEvent) => { if (!control.current?.contains(event.target as Node)) setOpen(false); };
+    window.addEventListener('pointerdown', close);
+    return () => window.removeEventListener('pointerdown', close);
+  }, [open]);
+  const confirmed = eligible && session.active && (session.expires_at ?? 0) * 1000 > now;
+  const currentError = eligible ? error : '';
+  useEffect(() => { if (!confirmed) setOpen(false); }, [confirmed]);
   async function lock(logout = false) {
+    setBusy(true);
+    generation.current++;
     try { if (logout) await client.ownerLogout(); else await client.ownerLock(); }
-    catch (e) { setError(toPortalError(e).code); }
-    finally { setSession({ active: false }); }
+    catch (e) { setError(JSON.stringify(toPortalError(e))); }
+    finally { generation.current++; setSession({ active: false }); setOpen(false); setBusy(false); }
   }
-  return <aside className="owner-session">Confirmed as owner · {Math.ceil(((session.expires_at ?? 0) * 1000 - now) / 60000)} min left · <button title={operationReason(catalog, 'owner.lock')} disabled={!!operationReason(catalog, 'owner.lock')} onClick={() => void lock()}>Lock</button><button title={operationReason(catalog, 'owner.logout')} disabled={!!operationReason(catalog, 'owner.logout')} onClick={() => void lock(true)}>Log out</button>{error && <span role="alert"><ReadFaultText client={client} error={error} fallback={error.startsWith('{') ? 'Reconnecting' : error} /></span>}</aside>;
+  const label = confirmed ? 'Confirmed as owner' : 'PC access locked';
+  const lockReason = operationReason(catalog, 'owner.lock'), logoutReason = operationReason(catalog, 'owner.logout');
+  return <div className="owner-control" ref={control} onKeyDown={event => {
+    if (event.key === 'Escape' && open) { event.stopPropagation(); setOpen(false); trigger.current?.focus(); }
+  }}>
+    {confirmed || currentError ? <button ref={trigger} type="button" className="owner-trigger" aria-expanded={open}
+      aria-controls={open ? menuId : undefined} aria-label={'Owner · ' + label} title="Owner"
+      onClick={() => setOpen(!open)}><OwnerGlyph />{label}</button> :
+      <span className="owner-trigger" aria-label="PC access locked" title="Owner"><OwnerGlyph />PC access locked</span>}
+    {open && (confirmed || currentError) && <div id={menuId} className="owner-menu">
+      {confirmed && <>
+        <button type="button" title={lockReason} disabled={busy || !!lockReason} onClick={() => void lock()}>Lock</button>
+        <button type="button" title={logoutReason} disabled={busy || !!logoutReason} onClick={() => void lock(true)}>Log out</button>
+      </>}
+      {currentError && <p role="alert"><ReadFaultText client={client} error={currentError} fallback={portalMessage(currentError)} /></p>}
+    </div>}
+  </div>;
+}
+
+function OwnerGlyph() {
+  return <svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor"><circle cx="8" cy="5" r="2.5" /><path d="M3 14v-1a5 5 0 0 1 10 0v1" /></svg>;
 }
 
 // Associates nonsecret approval receipts with the mutation they authorize so a

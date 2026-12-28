@@ -32,21 +32,29 @@ async function click(text){const button=[...document.querySelectorAll('button')]
   assert.ok([...document.querySelectorAll('button')].some(b=>b.textContent==='Saved to Library'),'a successful YOLO result keeps its Library status without an approval card');
   assert.equal(apps[0].status,'ready');await unmount();
 
-  const calls=[];const invoke=async(command,args)=>{calls.push({command,args});return {};};
+  const calls=[];const invoke=async(command,args)=>{calls.push({command,args});return command==='pc_poll'?{requests:[{...card,mode:'yolo',protected_reason:'This SSH key needs a fresh native approval.'}],outcomes:{}}:{};};
   const card={request:{id:'request',task_id:'task',agent:'assistant',conversation_id:'conversation',operation:'pc.write',args:{path:'C:\\task\\hello.txt',content:'hello'},expires_at:Date.now()/1000+600},mode:'approve',root:'C:\\task',until:null,protected_reason:null,running:false};
   await mount(PcCard,{card:{...card,root:null},invoke,refresh:async()=>{}});
   assert.equal(document.querySelector('input[aria-label="PC task folder"]').value,'C:\\task','a new request suggests its parent folder');await unmount();
   await mount(PcCard,{card:{...card,root:'\\\\?\\C:\\task'},invoke,refresh:async()=>{}});
   assert.equal(document.querySelector('input[aria-label="PC task folder"]').value,'C:\\task','a native canonical scope round-trips as an ordinary drive path');
-  await click('Set PC mode for this agent and task');assert.equal(calls.at(-1).args.taskFolder,'C:\\task');await unmount();calls.length=0;
+  await click('Save PC access');assert.equal(calls.at(-1).args.taskFolder,'C:\\task');await unmount();calls.length=0;
   await mount(PcCard,{card,invoke,refresh:async()=>{}});assert.equal(calls.length,0,'a queued proposal cannot approve itself');
   const select=document.querySelector('select');await flush(()=>{select.value='yolo';select.dispatchEvent(new Event('change',{bubbles:true}));});
-  await click('Set PC mode for this agent and task');assert.equal(calls.length,0,'PC yolo requires its separate confirmation');
-  assert.match(document.body.textContent,/anything your Windows account can/);const confirm=[...document.querySelectorAll('button')].find(b=>b.textContent==='Enable PC yolo for this agent and task');assert.ok(confirm.disabled);
+  await click('Save PC access');assert.equal(calls.length,0,'PC yolo requires its separate confirmation');
+  assert.match(document.body.textContent,/anything your account on this PC can/);const confirm=[...document.querySelectorAll('button')].find(b=>b.textContent==='Enable PC yolo for this agent and task');assert.ok(confirm.disabled);
   await flush(()=>document.querySelector('input[type=checkbox]').click());await click('Enable PC yolo for this agent and task');
   assert.equal(calls[0].command,'pc_set_mode');assert.equal(calls[0].args.yoloAcknowledged,true);assert.equal(calls[0].args.requestId,'request');await unmount();
+  // "Don't show this again": remembered, PC yolo skips its warning but still sends the acknowledgement.
+  assert.equal(localStorage.getItem('bob:yolo-skip:v1:pc:'),null,'not remembered unless ticked');calls.length=0;
+  await mount(PcCard,{card,invoke,refresh:async()=>{}});{const s2=document.querySelector('select');await flush(()=>{s2.value='yolo';s2.dispatchEvent(new Event('change',{bubbles:true}));});}
+  await click('Save PC access');{const boxes=[...document.querySelectorAll('.owner-modal input[type=checkbox]')];assert.equal(boxes.length,2);assert.match(boxes[1].parentElement.textContent,/Don't show this again/);await flush(()=>{boxes[0].click();boxes[1].click();});}
+  await click('Enable PC yolo for this agent and task');assert.equal(localStorage.getItem('bob:yolo-skip:v1:pc:'),'1');await unmount();calls.length=0;
+  await mount(PcCard,{card,invoke,refresh:async()=>{}});{const s3=document.querySelector('select');await flush(()=>{s3.value='yolo';s3.dispatchEvent(new Event('change',{bubbles:true}));});}
+  await click('Save PC access');assert.doesNotMatch(document.body.textContent,/anything your account on this PC can/,'remembered: no warning');
+  assert.equal(calls[0].command,'pc_set_mode');assert.equal(calls[0].args.yoloAcknowledged,true);await unmount();localStorage.clear();calls.length=0;
   await mount(PcCard,{card:{...card,mode:'yolo',protected_reason:'This SSH key needs a fresh native approval.'},invoke,refresh:async()=>{}});
-  assert.match(document.body.textContent,/Always ask/);const before=calls.length;await click('Allow once on this PC');assert.equal(calls.length,before+1);assert.equal(calls.at(-1).command,'pc_decide');await unmount();
+  assert.match(document.body.textContent,/Always ask/);const before=calls.length;await click('Approve');assert.equal(calls.length,before+2);assert.equal(calls.at(-1).command,'pc_decide');await unmount();
   const idleCalls=[];const idleInvoke=async(command,args)=>{idleCalls.push({command,args});return command==='pc_poll'?{requests:[],outcomes:{one:{status:'done',agent:'assistant'}}}:{revoked:true};};
   await mount(PcModeRow,{invoke:idleInvoke,queue:{requests:[],outcomes:{}},refresh:async()=>{},conversationId:'conversation'});await click('Revoke PC access in this conversation');
   assert.ok(idleCalls.some(c=>c.command==='pc_revoke'&&c.args.conversationId==='conversation'),'an idle task grant stays revocable without another agent request');await unmount();

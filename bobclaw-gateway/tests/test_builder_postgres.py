@@ -32,7 +32,7 @@ def tmp_path(tmp_path_factory):
 async def builder(pg,tmp_path,monkeypatch):
     store=Store(pg,'lane');await store.initialize()
     project=uuid.uuid4();conversation=uuid.uuid4()
-    await pg.execute('INSERT INTO projects(id,user_id) VALUES($1,$2)',project,'owner')
+    await pg.execute("INSERT INTO projects(id,user_id,name) VALUES($1,$2,'Fixture')",project,'owner')
     await pg.execute('INSERT INTO conversations(id,user_id,project_id) VALUES($1,$2,$3)',conversation,'owner',project)
     root=tmp_path/'projects'/str(project);root.mkdir(parents=True)
     (tmp_path/'project-folders.json').write_text(json.dumps([{'attachment_id':str(uuid.uuid4()),'owner':'owner',
@@ -54,6 +54,8 @@ async def builder(pg,tmp_path,monkeypatch):
         return {'stdout':canonical({'adapter':'builder-command/1','result':result}).encode(), 'stderr':b'',
                 'returncode':0,'cleanup':'idle_proved','execution_id':uuid.uuid4().hex,'execution_seconds':.01}
     import core.worker.client as client
+    monkeypatch.setattr(client,'configuration',lambda: {
+        'workspaces':{'projects':str(tmp_path/'projects')},'run_workspace_root':str(tmp_path/'run-workspaces')})
     monkeypatch.setattr(client,'execute_async',worker)
     return SimpleNamespace(pg=pg,service=Builder(pg),auth=auth,owner=elevated,root=root,
                            conversation=str(conversation),project=project,calls=calls)
@@ -134,7 +136,7 @@ async def test_foreign_lane_owner_binding_drift_and_expiry_fail_closed(builder):
     result=await h.service.approve(h.owner,{'approval_id':aid,'decision':'allow_once','request_key':'expired'})
     assert result['state']=='expired' and not h.calls
     replacement=uuid.uuid4()
-    await h.pg.execute('INSERT INTO projects(id,user_id) VALUES($1,$2)',replacement,'owner')
+    await h.pg.execute("INSERT INTO projects(id,user_id,name) VALUES($1,$2,'Fixture')",replacement,'owner')
     await h.pg.execute('UPDATE conversations SET project_id=$2 WHERE id=$1',uuid.UUID(h.conversation),replacement)
     with pytest.raises(ExecutionError,match='builder_project_binding_changed'):
         await h.service.store.mode(h.auth,h.conversation)

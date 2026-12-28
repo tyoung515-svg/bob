@@ -16,11 +16,11 @@ LIB = Path(__file__).resolve().parents[1] / 'lib'
 
 @pytest.mark.parametrize('split', [False, True], ids=['legacy', 'split'])
 @pytest.mark.parametrize('shared_limits,lane_limits,expected', [
-    ({}, {}, ('600', '300')),
+    ({}, {}, ('1200', '600')),
     ({'RATE_LIMIT_PER_MINUTE': '900', 'RATE_LIMIT_BURST': '450'}, {}, ('900', '450')),
     ({'RATE_LIMIT_PER_MINUTE': '900', 'RATE_LIMIT_BURST': '450'},
      {'RATE_LIMIT_PER_MINUTE': '120', 'RATE_LIMIT_BURST': '75'}, ('120', '75')),
-    ({}, {'RATE_LIMIT_BURST': '80'}, ('600', '80')),
+    ({}, {'RATE_LIMIT_BURST': '80'}, ('1200', '80')),
 ])
 def test_generated_gateway_defaults_preserve_explicit_configuration(monkeypatch, split,
                                                                    shared_limits, lane_limits, expected):

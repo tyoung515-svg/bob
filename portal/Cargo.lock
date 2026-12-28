@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "bob-engine"
-version = "0.99.1"
+version = "0.99.2"
 dependencies = [
  "libc",
  "rusqlite",

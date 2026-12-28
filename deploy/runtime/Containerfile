@@ -52,14 +52,16 @@ ENV LANG=en_US.UTF-8 UV_PYTHON_INSTALL_DIR=/opt/python UV_PYTHON_PREFERENCE=only
 COPY --from=binaries /out/ /usr/local/bin/
 COPY --from=binaries /llama-runtime/ /opt/llama/
 COPY . /opt/bob/
-RUN ln -s /opt/llama/llama-server /usr/local/bin/llama-server && \
+# Installed source must be root-owned and writable by root only: bob_source_read and
+# bob_source_search refuse anything else. Do not rely on the modes the build context arrived with.
+RUN chown -R root:root /opt/bob && chmod -R go-w /opt/bob &&     test -z "$(find /opt/bob -perm /022 ! -type l -print -quit)" &&     ln -s /opt/llama/llama-server /usr/local/bin/llama-server && \
     install -o root -g root -m 0755 /opt/bob/deploy/runtime/fetch-checked.sh /usr/local/bin/fetch-checked && \
     printf '/opt/llama\n' > /etc/ld.so.conf.d/bob-llama.conf && ldconfig && \
     install -D -m 0755 /opt/bob/deploy/runtime/check-embedder-backend.sh /usr/local/libexec/bob/check-embedder-backend && \
     /usr/local/libexec/bob/check-embedder-backend && \
     test -x /usr/bin/kmod && \
     uv python install 3.13 && uv venv --python 3.13 /opt/bob/.venv && \
-    uv pip install --python /opt/bob/.venv/bin/python -r /opt/bob/bobclaw-core/requirements.txt -r /opt/bob/bobclaw-gateway/requirements.txt && \
+    uv pip install --python /opt/bob/.venv/bin/python -r /opt/bob/bobclaw-core/requirements.txt -r /opt/bob/bobclaw-gateway/requirements.txt -r /opt/bob/bobclaw-telegram/requirements-runtime.txt -r /opt/bob/bobclaw-phone/requirements-runtime.txt && \
     /opt/bob/.venv/bin/python -c 'import site,pathlib; pathlib.Path(site.getsitepackages()[0],"bob-core.pth").write_text("/opt/bob/bobclaw-core\n")' && \
     uv pip install --python /opt/bob/.venv/bin/python pytest && \
     npm install --prefix /opt/bob-mcp --save-exact @modelcontextprotocol/server-filesystem@2025.8.21 @playwright/mcp@0.0.40 playwright@1.56.0-alpha-1758750661000 playwright-core@1.56.0-alpha-1758750661000 && \
@@ -74,7 +76,7 @@ RUN ln -s /opt/llama/llama-server /usr/local/bin/llama-server && \
     install -m 0755 /opt/bob/deploy/runtime/bin/bob-firstboot \
         /opt/bob/deploy/runtime/bin/bob-lane /opt/bob/deploy/runtime/bin/bob-health \
         /opt/bob/deploy/runtime/bin/bob-embedder /opt/bob/deploy/runtime/bin/bob-broker \
-        /opt/bob/deploy/runtime/bin/bob-model /opt/bob/deploy/runtime/bin/bob-settings /opt/bob/deploy/runtime/bin/bob-token-renew \
+        /opt/bob/deploy/runtime/bin/bob-model /opt/bob/deploy/runtime/bin/bob-link /opt/bob/deploy/runtime/bin/bob-channel /opt/bob/deploy/runtime/bin/bob-settings /opt/bob/deploy/runtime/bin/bob-token-renew \
         /opt/bob/deploy/runtime/bin/bob-project-folder /opt/bob/deploy/runtime/bin/bob-runtime /usr/local/bin/ && \
     install -m 0644 /opt/bob/deploy/runtime/systemd/*.service /opt/bob/deploy/runtime/systemd/*.timer /opt/bob/deploy/runtime/systemd/*.socket /etc/systemd/system/ && \
     install -m 0644 /opt/bob/deploy/runtime/config/wsl.conf /etc/wsl.conf && \

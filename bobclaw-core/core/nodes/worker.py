@@ -316,6 +316,8 @@ async def worker_node(sub_state: dict) -> dict:
     # metered backend call attributes its USD to the right flight. Covers all branches.
     from core.telemetry.spend import bind_flight_from_state
     bind_flight_from_state(sub_state)
+    from core import owner_clock
+    owner_clock.current.set(owner_clock.valid(sub_state.get("owner_zone")))
     # ── Build pipeline branch (Feature 2): a build Send carries a contract. ──
     if sub_state.get("build_contract") is not None:
         return await _build_worker(sub_state)
@@ -355,7 +357,8 @@ async def worker_node(sub_state: dict) -> dict:
         messages.insert(0, {"role": "system", "content": f"Prior context:\n{bullets}"})
     if sub_state.get("interactive_face") and not sub_state.get("agent_service_single_turn"):
         from core.faces.prompt import interactive_messages
-        messages = interactive_messages(messages, sub_state["face_id"], backend)
+        messages = interactive_messages(messages, sub_state["face_id"], backend,
+                                        owner=sub_state.get('user_id'), model=sub_state.get('model_override'))
     start = time.monotonic()
 
     # L0.2: emit the mid-run "running" state BEFORE the backend call so a monitor sees

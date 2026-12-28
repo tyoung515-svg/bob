@@ -34,7 +34,7 @@ def lane(monkeypatch, tmp_path):
     monkeypatch.setattr(m, "PERSONAL_READ_PATH", Path("/var/lib/example/family/dad/MEMORY.md"))
     docs = tmp_path / "docs"
     docs.mkdir()
-    (docs / "note.md").write_text("SPS proprietary zebra thermal note", encoding="utf-8")
+    (docs / "note.md").write_text("proprietary zebra thermal note", encoding="utf-8")
     monkeypatch.setitem(m.LANE, "ledger", tmp_path / "work_notes.jsonl")
     monkeypatch.setitem(m.LANE, "docs", docs)
     monkeypatch.setattr(m, "_embed", lambda text: [0.1] * m.DIM)

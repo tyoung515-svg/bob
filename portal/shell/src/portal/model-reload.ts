@@ -6,12 +6,12 @@ export const MODEL_RETRY_MS = [500, 1000, 2000, 3000, 5000];
 const restarts = new WeakMap<NativeInvoke, { generation: number; until: number }>();
 export const modelGeneration = (invoke: NativeInvoke) => restarts.get(invoke)?.generation ?? 0;
 export const modelRestarting = (invoke: NativeInvoke) => Date.now() < (restarts.get(invoke)?.until ?? 0);
-export function beginModelRestart(invoke: NativeInvoke) {
-  restarts.set(invoke, { generation: modelGeneration(invoke) + 1, until: Date.now() + 65000 });
+export function beginModelRestart(invoke: NativeInvoke, windowMs = 65000) {
+  restarts.set(invoke, { generation: modelGeneration(invoke) + 1, until: Date.now() + windowMs });
 }
 export function transientModelRead(error: unknown) {
   const { code } = toPortalError(error);
-  return code === 'transport_unavailable' || code === 'timeout_no_reply' || /^gateway_http_5\d\d$/.test(code);
+  return code === 'core_restarting' || code === 'transport_unavailable' || code === 'timeout_no_reply' || /^gateway_http_5\d\d$/.test(code);
 }
 /** Reads only. Never wrap a save, sign-in, send, Start, or another write. */
 export async function retryModelRead<T>(invoke: NativeInvoke, read: () => Promise<T>, always = false): Promise<T> {
@@ -35,7 +35,7 @@ export async function retryModelRead<T>(invoke: NativeInvoke, read: () => Promis
 /** The broker can return a partial catalog with HTTP failures in warnings. */
 export function checkedModelCatalog(catalog: Catalog): Catalog {
   const warning = catalog.capabilities?.warnings?.find(line =>
-    /^(faces|models|backends|capabilities|execution_v2): (transport_unavailable|timeout_no_reply|gateway_http_5\d\d)$/.test(line));
+    /^(faces|models|backends|capabilities|execution_v2): (core_restarting|transport_unavailable|timeout_no_reply|gateway_http_5\d\d)$/.test(line));
   if (warning) throw { code: warning.split(': ')[1], detail: 'The model catalog could not be loaded. ' + warning };
   return catalog;
 }

@@ -17,6 +17,7 @@ from typing import Callable, Literal
 
 from langchain_core.tools import BaseTool, tool
 
+from core import owner_clock
 from core.mcp.client import get_mcp_tools as _get_mcp_tools
 from core.tools.conv_tools import conv_expand, conv_search, conversations_find, conversations_read
 from core.tools.memory_tools import memory_recall, memory_save, memory_retire, memory_correct
@@ -28,15 +29,28 @@ from core.tools.builder_tools import BUILDER_TOOLS
 from core.tools.pc_tools import PC_TOOLS
 from core.tools.web import web_fetch, web_search
 from core.tools.workflows import WORKFLOW_TOOLS
+from core.tools.wakes import WAKE_TOOLS
+from core.tools.look import LOOK_TOOLS
+from core.tools.shared_work import WORK_TOOLS as SHARED_WORK_TOOLS
 from core.tools.inspection import INSPECTION_TOOLS
+from core.tools.handoffs import HANDOFF_TOOLS
+from core.tools.agent_models import MODEL_TOOLS
+from core.tools.results import result_read
+from core.tools.skill_tools import skill_manage
+from core.tools.delegate import delegate
+from core.tools.compute import calc, units, datetime_calc, count
 
 
 @tool
 def get_server_time() -> str:
-    """Return the current UTC ISO 8601 timestamp followed by its weekday name."""
+    """Return the current ISO 8601 time and weekday where the owner is, and in UTC. Only UTC when their zone is unknown."""
     now = datetime.now(timezone.utc)
-    weekday = ('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday')[now.weekday()]
-    return f"{now.isoformat()} ({weekday})"
+    here = owner_clock.tz()
+
+    def text(at):
+        weekday = ('Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday')[at.weekday()]
+        return f"{at.isoformat()} ({weekday})"
+    return f"{text(now.astimezone(here))} for the owner in {here.key}; {text(now)} in UTC" if here else text(now)
 
 
 _skill_face_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
@@ -156,8 +170,13 @@ async def pipe_call(op: str, args: RunGetArgs) -> dict:
 
 # Tool-id → LangChain tool instance. New native tools register here.
 NATIVE_TOOLS: dict[str, Callable] = {
+    **{t.name: t for t in MODEL_TOOLS},
     **{t.name: t for t in INSPECTION_TOOLS},
+    **{t.name: t for t in HANDOFF_TOOLS},
     **{t.name: t for t in WORKFLOW_TOOLS},
+    **{t.name: t for t in WAKE_TOOLS},
+    **{t.name: t for t in LOOK_TOOLS},
+    **{t.name: t for t in SHARED_WORK_TOOLS},
     **{t.name: t for t in PC_TOOLS},
     **{t.name: t for t in BUILDER_TOOLS},
     "work_catalog": work_catalog,
@@ -187,6 +206,13 @@ NATIVE_TOOLS: dict[str, Callable] = {
     "web_fetch": web_fetch,
     "web_search": web_search,
     "ask_operator": ask_operator,
+    "result_read": result_read,
+    "skill_manage": skill_manage,
+    "delegate": delegate,
+    "calc": calc,
+    "units": units,
+    "datetime_calc": datetime_calc,
+    "count": count,
 }
 
 
@@ -199,6 +225,12 @@ def get_tools(allowed: list[str]) -> list[Callable]:
     return [t for name, t in NATIVE_TOOLS.items() if name in allowed]
 
 
+def registered_tool_names() -> set[str]:
+    """Known native and already discovered MCP names, without contacting a server."""
+    from core.mcp import client
+    return set(NATIVE_TOOLS) | {t.name for t in client._MCP_TOOLS or ()}
+
+
 async def get_all_tools(allowed: list[str]) -> list[BaseTool]:
     """Return native tools plus MCP tools permitted by *allowed* tool IDs.
 
@@ -207,7 +239,11 @@ async def get_all_tools(allowed: list[str]) -> list[BaseTool]:
     cost and remain fully testable without MCP dependencies.
     """
     native = get_tools(allowed)
-    non_native_allowed = [name for name in allowed if name not in NATIVE_TOOLS]
+    from core.linked_server import linked_tools
+    linked = [t for t in linked_tools() if t.name in allowed]
+    native = list(native) + linked
+    non_native_allowed = [name for name in allowed
+                          if name not in NATIVE_TOOLS and not name.startswith('linked__')]
     if not non_native_allowed:
         return list(native)
 

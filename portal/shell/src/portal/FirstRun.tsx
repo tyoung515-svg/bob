@@ -1,8 +1,9 @@
+import { Protected } from './look/Protected';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import type { NativeInvoke } from '../workbench/workbench-client';
-import { toPortalError } from './portal-protocol';
-import { ServerConnection } from './SettingsView';
+import { portalMessage } from './portal-protocol';
+import { ServerConnection, connectionMode } from './SettingsView';
 import { RecoveryActions } from './RecoveryActions';
 import { ModelSetup } from './ModelSetup';
 import { EmbedderSetup } from './EmbedderSetup';
@@ -12,19 +13,21 @@ type RuntimeStatus = {
   wsl: 'ok' | 'missing' | 'needs_wsl2' | 'error'; distro_installed: boolean;
   firstboot: boolean; lanes: string[]; healthy: boolean; detail: string;
 };
+/** Matches the native runtime commands' refusal on hosts without the WSL installer (runtime.rs WINDOWS_ONLY). */
+const WINDOWS_ONLY = /runtime install, upgrade and lane creation are available on Windows/i;
 type Progress = { step: string; detail: string };
 type LaneReceipt = { otpauth: string; core: number; gateway: number };
 
 function AuthenticatorQR({ uri }: { uri: string }) {
   const result = useMemo(() => {
     try { return { matrix: qrMatrix(uri), error: '' }; }
-    catch (error) { return { matrix: null, error: String(error) }; }
+    catch (error) { return { matrix: null, error: portalMessage(error) }; }
   }, [uri]);
   if (!result.matrix) return <p role="alert">{result.error}</p>;
   const size = result.matrix.length + 8;
   const path = result.matrix.flatMap((row, y) => row.flatMap((dark, x) => dark ? [`M${x + 4},${y + 4}h1v1h-1z`] : [])).join('');
   return <svg role="img" aria-label="Authenticator QR code" viewBox={`0 0 ${size} ${size}`} width="300" height="300" shapeRendering="crispEdges">
-    <rect width={size} height={size} fill="white" /><path d={path} fill="black" />
+    <rect width={size} height={size} fill="var(--paper)" /><path d={path} fill="var(--print)" />
   </svg>;
 }
 
@@ -43,6 +46,10 @@ export function FirstRun({ invoke, onConnect }: { invoke: NativeInvoke; onConnec
   const [existing, setExisting] = useState<string | null>(null);
   const [laneChoice, setLaneChoice] = useState<'existing' | 'new'>('existing');
   const [picked, setPicked] = useState('');
+  // The runtime installer is Windows-only. Elsewhere (Linux) the native layer refuses with a
+  // sentence that points at Settings → Connection, which first run cannot reach, so the connection
+  // form is offered here instead of a dead end that only leads back to Welcome.
+  const [windowsOnly, setWindowsOnly] = useState(false);
   const password = useRef<HTMLInputElement>(null);
   const confirm = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -50,19 +57,22 @@ export function FirstRun({ invoke, onConnect }: { invoke: NativeInvoke; onConnec
     const unlisten = listen<Progress>('runtime://progress', (event) => {
       if (alive) setProgress((steps) => [...steps, event.payload]);
     });
-    void unlisten.catch((reason) => { if (alive) setError(toPortalError(reason).detail); });
+    void unlisten.catch((reason) => { if (alive) setError(portalMessage(reason)); });
     return () => { alive = false; void unlisten.then((off) => off(), () => {}); };
   }, []);
   async function check() {
     setBusy(true); setError('');
     try { setStatus(await invoke<RuntimeStatus>('runtime_status')); }
-    catch (reason) { setError(toPortalError(reason).detail); }
+    catch (reason) {
+      const detail = portalMessage(reason);
+      if (WINDOWS_ONLY.test(detail)) setWindowsOnly(true); else setError(detail);
+    }
     finally { setBusy(false); }
   }
   async function install() {
     setBusy(true); setError(''); setProgress([]);
     try { setStatus(await invoke<RuntimeStatus>('runtime_install')); }
-    catch (reason) { setStatus(null); setError(toPortalError(reason).detail); }
+    catch (reason) { setStatus(null); setError(portalMessage(reason)); }
     finally { setBusy(false); }
   }
   async function addLane(form: HTMLFormElement) {
@@ -78,7 +88,7 @@ export function FirstRun({ invoke, onConnect }: { invoke: NativeInvoke; onConnec
       const pending = invoke<LaneReceipt>('runtime_add_lane', { name, password: pass.value });
       pass.value = ''; confirmation.value = '';
       setReceipt(await pending);
-    } catch (reason) { setError(toPortalError(reason).detail); }
+    } catch (reason) { setError(portalMessage(reason)); }
     finally { pass.value = ''; confirmation.value = ''; setBusy(false); }
   }
   // Only names the runtime itself reported are ever offered; there is no free text on this path.
@@ -92,18 +102,23 @@ export function FirstRun({ invoke, onConnect }: { invoke: NativeInvoke; onConnec
       // which lane this desktop connects to: the lane is neither created nor modified.
       await invoke('portal_connection_set', { mode: 'this_pc', lane: chosen });
       setExisting(chosen); setStep('embedder');
-    } catch (reason) { setError(toPortalError(reason).detail); }
+    } catch (reason) { setError(portalMessage(reason)); }
     finally { setBusy(false); }
   }
   const ready = !!receipt || !!existing;
-  return <main className="portal first-run"><div className="set-body"><section className="set-card" aria-label="Welcome to Bob">
+  return <main className="portal first-run"><div className="set-body"><Protected label="Set up Bob"><section className="set-card" aria-label="Welcome to Bob">
     <h1>Welcome to Bob</h1>
     {!choice && <><p>Choose where Bob will run.</p><div className="row-actions">
       <button className="primary" onClick={() => { setChoice('pc'); void check(); }}>Set up Bob on this PC</button>
       <button onClick={() => setChoice('server')}>Connect to a Bob server</button>
     </div></>}
     {choice === 'server' && <ServerConnection invoke={invoke} serverOnly onSaved={() => onConnect('server')} />}
-    {choice === 'pc' && <>
+    {choice === 'pc' && windowsOnly && <>
+      <h2>Bob on this PC</h2>
+      <p>Automatic setup is unavailable on this computer. Start the Bob runtime container yourself, then choose <strong>This PC</strong> and enter its lane. You can also connect to a Bob server instead.</p>
+      <ServerConnection invoke={invoke} onSaved={(payload) => onConnect(connectionMode(payload) ?? undefined)} />
+    </>}
+    {choice === 'pc' && !windowsOnly && <>
       {busy && <p role="status">{progress.length ? 'Setting up Bob…' : 'Please wait…'}</p>}
       {!!progress.length && <ol aria-label="Installation progress">{progress.map((step, i) => <li key={i}>{step.detail}</li>)}</ol>}
       {!ready && status && <>
@@ -156,7 +171,7 @@ export function FirstRun({ invoke, onConnect }: { invoke: NativeInvoke; onConnec
       {ready && step === 'connect' && <><h2>Ready to connect</h2>{existing && <p>Bob will connect to the existing lane <strong>{existing}</strong>.</p>}<p>{skipped ? 'Chat needs a model. Connect one later in Settings → Models.' : 'Your model is connected.'}</p><button className="primary" onClick={() => onConnect('this_pc')}>Connect</button></>}
     </>}
     {error && <><p className="caveat" role="alert">{error}</p><RecoveryActions invoke={invoke} /></>}
-    {choice && !busy && !ready && <button onClick={() => { setChoice(null); setError(''); setProgress([]); }}>Back</button>}
-    {choice === 'pc' && !status && !busy && <button onClick={() => void check()}>Retry</button>}
-  </section></div></main>;
+    {choice && !busy && !ready && <button onClick={() => { setChoice(null); setError(''); setProgress([]); setWindowsOnly(false); }}>Back</button>}
+    {choice === 'pc' && !windowsOnly && !status && !busy && <button onClick={() => void check()}>Retry</button>}
+  </section></Protected></div></main>;
 }

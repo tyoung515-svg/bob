@@ -19,7 +19,7 @@ global.setInterval=window.setInterval=interval; global.clearInterval=window.clea
 global.requestAnimationFrame=fn=>timeout(fn,16);
 const clone=x=>JSON.parse(JSON.stringify(x));
 const faces=['assistant','builder','fixer'].map(id=>({id,name:id[0].toUpperCase()+id.slice(1)}));
-const base=path.resolve(__dirname,'../../../../runs/golive/workflow-fixtures');
+const base=path.resolve(__dirname,'fixtures/workflow');
 const fixture=name=>JSON.parse(fs.readFileSync(path.join(base,name+'.result.json'),'utf8'));
 let root,calls,operations,approvals,queue,proposals,runs,failures,history,serial=0,experience='simple',againRefusal=false,cap=false;
 const sessions=[{id:'a',face_id:'assistant',title:'Plan the garden'},{id:'b',face_id:'builder',title:'Build the garden'}];
@@ -93,7 +93,7 @@ async function emptyChecks() {
     reset(mode);await mount();await click(needs());assertPage();
     assert.equal(page().querySelector('h1').textContent,'Nothing needs you right now.');
     assert.match(page().textContent,/not started within 15 minutes runs out/);
-    assert.match(page().textContent,/Last check on opening or with Check again:/);assert.equal(page().querySelectorAll('h2').length,0);
+    assert.match(page().textContent,/Up to date as of/);assert.equal(page().querySelectorAll('h2').length,0);
     assert.equal(needs().querySelector('.rail-badge'),null);assert.equal(needs().getAttribute('aria-label'),'Needs you');
     const before=calls.length;await advance(60000);
     assert.equal(calls.slice(before).filter(c=>c.cmd.startsWith('portal_')).length,0,'no new gateway polling');
@@ -109,7 +109,7 @@ async function questionChecks() {
   await emit('question',{conversation_id:'a',question_id:'q1',question:'Keep making the garden plan?',choices:['Keep going','Stop here'],origin:'step_limit',created_at:new Date(now-120000).toISOString()});
   await click(needs());assertPage();assert.equal(page().querySelector('h1').textContent,'1 thing needs you');
   assert.match(needs().getAttribute('aria-label'),/1 waiting/);assert.equal(needs().querySelector('.rail-badge').dataset.count,'1');
-  const card=cards()[0];assert.match(card.textContent,/BoB asks/);assert.match(card.textContent,/Assistant · Plan the garden/);assert.match(card.textContent,/Keep making the garden plan/);assert.match(card.textContent,/Waiting for 2 minutes/);
+  const card=cards()[0];assert.match(card.textContent,/Bob asks/);assert.match(card.textContent,/Assistant · Plan the garden/);assert.match(card.textContent,/Keep making the garden plan/);assert.match(card.textContent,/Waiting for 2 minutes/);
   await flush(()=>{button('Keep going',card).click();button('Keep going',card).click();});
   assert.equal(count('portal_answer'),1);assert.deepEqual(calls.find(c=>c.cmd==='portal_answer').args,{question_id:'q1',answer:'Keep going'});
   assert.equal(cards().length,0);assert.equal(page().querySelector('h1').textContent,'Nothing needs you right now.');assert.equal(needs().querySelector('.rail-badge'),null);
@@ -124,8 +124,8 @@ async function mixedChecks() {
   assert.deepEqual(cards().map(c=>c.dataset.needId),['approval:approval-1','pc:pc1','question:q2']);
   for(const card of cards())assert.match(card.textContent,/Assistant · Plan the garden|Builder · Build the garden/);
   assert.match(cards()[0].textContent,/Write the garden plan.*Waiting for 10 minutes/s);assert.match(cards()[1].textContent,/Read a file on this PC.*garden.txt.*Waiting for 5 minutes/s);
-  assert.ok(button('Open conversation',cards()[0]));assert.ok(cards()[0].querySelector('summary'));assert.ok(button('Ask to fix',cards()[0]));
-  for(const card of cards().slice(0,2))assert.ok(![...card.querySelectorAll('button')].some(b=>/Approve|Reject|Allow|Deny|Set PC/.test(b.textContent)));
+  assert.ok(button('Open conversation',cards()[0]));assert.ok(cards()[0].querySelector('summary'));assert.ok(button('Ask',cards()[0]));
+  for(const card of cards().slice(0,2))assert.ok(button('Deny',card)&&button('Ask',card)&&button('Approve',card));
   await click(button('Open conversation',cards()[0]));assert.equal(calls.filter(c=>c.cmd==='portal_conversation_open').at(-1).args.id,'b');await advance(16);assert.equal(document.activeElement.id,'approval-approval-1');
   await click(needs());await click(button('Open conversation',cards()[1]));assert.equal(calls.filter(c=>c.cmd==='portal_conversation_open').at(-1).args.id,'b');await advance(16);assert.equal(document.activeElement.id,'pc-pc1');
   assert.equal(count('portal_approval_decide'),0);assert.equal(count('pc_decide'),0);
@@ -142,10 +142,13 @@ async function failureChecks() {
 }
 async function workflowChecks() {
   reset();workflowSupport();proposals=[proposal('p1')];const run={...clone(fixture('run-accepted').run),id:'run1',origin_conversation_id:'b',status:'paused',name:'Paused garden plan',updated_at:new Date(now-180000).toISOString(),needs_you:[]};runs=[run];
-  await mount();await click(needs());assertPage();assert.equal(cards().length,2);
+  await mount();
+  const atOpen=count('portal_workflow_runs_v1');
+  await click(needs());assertPage();assert.equal(cards().length,2);
+  assert.ok(count('portal_workflow_runs_v1')>atOpen,'opening Needs you reads the list again');
   assert.match(cards().find(c=>c.dataset.needId==='proposal:p1').textContent,/A workflow waiting to start.*Assistant · Plan the garden.*Make a garden plan.*Waiting for 10 minutes/s);
   assert.match(cards().find(c=>c.dataset.needId==='workflow:run1').textContent,/A workflow that is paused.*Builder · Build the garden.*Paused garden plan.*Waiting for 3 minutes/s);
-  assert.ok(button('Start',page()));assert.ok(button('Resume run',page()));assert.equal(count('portal_workflow_start_v1'),0);assert.equal(count('portal_workflow_resume_v1'),0);
+  assert.ok(button('Approve',page()));assert.ok(button('Resume run',page()));assert.equal(count('portal_workflow_start_v1'),0);assert.equal(count('portal_workflow_resume_v1'),0);
   const before=['portal_workflow_proposals_v1','portal_workflow_runs_v1','portal_workflow_run_v1'].map(count);await click(button('Check again'));
   ['portal_workflow_proposals_v1','portal_workflow_runs_v1','portal_workflow_run_v1'].forEach((cmd,i)=>assert.equal(count(cmd),before[i]+1));
   // An observed run update removes the settled card without an owner refresh.
@@ -153,7 +156,10 @@ async function workflowChecks() {
   await emit('workflow_event',{run_id:'run1',seq:2,revision:3,at:new Date(now).toISOString(),kind:'run_state',payload:{status:'failed',reason:runs[0].reason}});
   assert.equal(cards().length,1);assert.equal(needs().querySelector('.rail-badge').dataset.count,'1');
   assert.match(page().querySelector('.earlier-run').textContent,/Paused garden plan.*This run failed.*different model/s);
-  await advance(5*60000);assert.equal(cards().length,0,'local proposal expiry removes its waiting card');assert.ok(page().querySelector('.earlier-run'),'the ended run remains after waiting items settle');await unmount();
+  const priorReads=count('portal_workflow_runs_v1');
+  await advance(5*60000);
+  assert.ok(count('portal_workflow_runs_v1')>priorReads,'run discovery continues after the known run ends');
+  assert.equal(cards().length,0,'local proposal expiry removes its waiting card');assert.ok(page().querySelector('.earlier-run'),'the ended run remains after waiting items settle');await unmount();
   for(const [historyCapability,againCapability] of [[false,false],[true,false],[true,true]]) {
     reset();workflowSupport(historyCapability,againCapability);proposals=[proposal('expired','expired')];await mount();await click(needs());
     assert.equal(!!page().querySelector('[aria-label="Earlier"]'),historyCapability);assert.equal(!!button('Ask again',page()),againCapability);
@@ -162,7 +168,7 @@ async function workflowChecks() {
     if(againCapability) {
       againRefusal=true;await click(button('Ask again',page()));assert.match(page().textContent,/This workflow was deleted\./);assert.equal(cards().length,0);againRefusal=false;
       await flush(()=>{button('Ask again',page()).click();button('Ask again',page()).click();});
-      assert.equal(count('portal_workflow_propose_again_v1'),2);assert.equal(cards().length,1);assert.ok(button('Start',page()));assert.equal(count('portal_workflow_start_v1'),0);
+      assert.equal(count('portal_workflow_propose_again_v1'),2);assert.equal(cards().length,1);assert.ok(button('Approve',page()));assert.equal(count('portal_workflow_start_v1'),0);
       assert.deepEqual(calls.filter(c=>c.cmd==='portal_workflow_propose_again_v1').at(-1).args,{contract_version:1,proposal_id:'expired'});
     }
     await unmount();
@@ -173,7 +179,7 @@ async function outcomeChecks() {
   reset();workflowSupport();
   const makeRun=(id,status,age,reason=null)=>({...clone(fixture('run-accepted').run),id,status,name:'Garden '+id,reason,created_at:new Date(now-age-60000).toISOString(),updated_at:new Date(now-age).toISOString(),needs_you:[],grant:{id:'g',active:false,expires_at:new Date(now-1000).toISOString()}});
   runs=[makeRun('failed','failed',1000,'The provider returned a different model from the frozen binding.'),makeRun('stopped','stopped',2000,'You stopped the run.'),makeRun('interrupted','interrupted',3000,'Recovery is no longer available.'),makeRun('completed','completed',4000),makeRun('budget','over_budget',5000),makeRun('cancelled','cancelled',6000),makeRun('old','failed',7*86400000+1),makeRun('future','completed',-86400000)];
-  await mount();const discovery=count('portal_workflow_runs_v1'),reads=count('portal_workflow_run_v1');await click(needs());
+  await mount();await click(needs());const discovery=count('portal_workflow_runs_v1'),reads=count('portal_workflow_run_v1');
   const earlier=()=>page().querySelector('[aria-label="Earlier"]'),rows=()=>[...earlier().querySelectorAll('.earlier-run')];
   assert.equal(page().querySelector('h1').textContent,'Nothing needs you right now.');assert.equal(needs().querySelector('.rail-badge'),null);
   assert.deepEqual(rows().map(r=>r.dataset.runId),['failed','stopped','interrupted','completed','budget']);
@@ -184,7 +190,9 @@ async function outcomeChecks() {
   await click(button('Show all',earlier()));assert.deepEqual(rows().map(r=>r.dataset.runId),['failed','stopped','interrupted','completed','budget','cancelled']);
   await click(button('Show fewer',earlier()));assert.equal(rows().length,5);
   assert.equal(count('portal_workflow_runs_v1'),discovery);assert.equal(count('portal_workflow_run_v1'),reads,'Earlier consumes existing summaries only');
-  const before=calls.length;await advance(60000);assert.equal(calls.slice(before).filter(c=>c.cmd.startsWith('portal_')).length,0);
+  const before=calls.length;await advance(60000);
+  assert.deepEqual([...new Set(calls.slice(before).map(c=>c.cmd).filter(cmd=>cmd.startsWith('portal_')))].sort(),
+    ['portal_workflow_proposals_v1','portal_workflow_runs_v1'],'only the workflow lists are polled');
   await click(button('Open the run',rows()[0]));assert.ok(earlier().querySelector('.workflow-run'));assert.match(earlier().querySelector('.workflow-run').textContent,/Garden failed/);assert.equal(count('portal_workflow_run_v1'),reads+1);
   await click(button('Close the run view'));assert.equal(earlier().querySelector('.workflow-run'),null);await unmount();
   // A recoverable interruption remains waiting and stays out of Earlier.
@@ -195,7 +203,7 @@ async function outcomeChecks() {
 async function wordingChecks() {
   reset();workflowSupport(true);const library={...proposal('library'),origin_conversation_id:null,proposed_by:{actor:'owner',via:'owner',token_type:'human'}};proposals=[library];
   await mount();await click(needs());const card=cards()[0];assert.match(card.textContent,/From the Library/);assert.doesNotMatch(card.textContent,/you ·|title was not reported/);assert.match(card.textContent,/Proposed by you/);assert.equal(card.textContent.split('Make a garden plan.').length-1,1);
-  const checkLine=page().querySelector('header > p').textContent;assert.match(checkLine,/Last check on opening or with Check again:.*Live updates also appear here/s);assert.doesNotMatch(checkLine,/Last checked at/);
+  const checkLine=page().querySelector('header > p').textContent;assert.match(checkLine,/^Up to date as of .*Check again$/);
   await advance(1000);await emit('question',{conversation_id:'a',question_id:'fresh-question',question:'An arriving question.',choices:['Yes']});assert.equal(page().querySelector('header > p').textContent,checkLine);assert.equal(cards().length,2);await unmount();
   reset();workflowSupport();proposals=[{...proposal('unknown-conversation'),origin_conversation_id:'unknown'}];await mount();await click(needs());assert.match(cards()[0].textContent,/The conversation title was not reported/);assert.doesNotMatch(cards()[0].textContent,/From the Library/);await unmount();
   reset();workflowSupport(true);proposals=[{...proposal('renewed','expired'),proposed_again_ids:['other']},proposal('previous','expired'),{...proposal('fresh'),previous_proposal_id:'previous'},{...proposal('started','expired'),run_id:'a-run'},proposal('eligible','expired')];

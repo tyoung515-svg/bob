@@ -1,3 +1,5 @@
+import { portalMessage } from './portal-protocol';
+import { Protected } from './look/Protected';
 import { useEffect, useRef, useState } from 'react';
 import type { NativeInvoke } from '../workbench/workbench-client';
 export type Observation = { state: 'healthy' | 'degraded' | 'unreachable' | 'wedged' | 'stopped'; observed: string };
@@ -19,7 +21,7 @@ export function useRepairStatus(invoke: NativeInvoke, enabled = true) {
         const next = await invoke<Repair>('runtime_repair_status');
         if (!next?.observation) throw new Error('Runtime status unavailable: invalid receipt.');
         if (alive) { setStatusError(''); setStatus(old => old?.needs ? { ...old, ...next, needs: old.needs, backup: old.backup } : next); }
-      } catch (reason) { if (alive) { setStatus(null); setStatusError(String(reason)); } }
+      } catch (reason) { if (alive) { setStatus(null); setStatusError(portalMessage(reason)); } }
     };
     refresh.current = read;
     const poll = async () => { await read(); if (alive) timer = setTimeout(() => void poll(), 30000); };
@@ -52,24 +54,24 @@ export function SelfRepair({ invoke, settings = false, onRepaired, control }: { 
         const result = await invoke<Repair>('runtime_repair_start', { shutdownConfirmed: shutdown });
         setStatus(result);if (result.observation.state === 'healthy') onRepaired?.();
       }
-    } catch (e) { setError(String(e)); }
+    } catch (e) { setError(portalMessage(e)); }
     finally { active.current = false; setBusy(false); }
   }
   if (!settings && !busy && !isStuck(status) && !didRepair) return null;
-  return <section className="repair-card" aria-label="Repair BoB" id="repair-card" tabIndex={-1}>
+  return <section className="repair-card" aria-label="Repair Bob" id="repair-card" tabIndex={-1}>
     <p>{status?.observation.observed ?? (statusError ? 'Runtime status unavailable.' : 'Checking runtime status…')}</p>
     {supported ? <button disabled={busy} onClick={() => void run()}>Repair</button>
       : <p>{status?.repairable === false ? 'No automatic repair is available for this runtime. Use the reported status above.' : 'Automatic repair capability is unavailable until supported by runtime status.'}</p>}
     {statusError && <p role="alert">{statusError}</p>}
     {busy && <p role="status">Repairing and checking the result…</p>}
-    {supported && status?.needs === 'shutdown_confirmation' && <><p>Service and BoB restarts did not restore health. The next step stops every WSL distro, including Docker and Ubuntu. Save your work first.</p>
+    {supported && status?.needs === 'shutdown_confirmation' && <><p>Service and Bob restarts did not restore health. The next step stops every WSL distro, including Docker and Ubuntu. Save your work first.</p>
       <button disabled={busy} onClick={() => setConfirm('shutdown')}>Review WSL shutdown</button></>}
     {supported && status?.needs === 'restore_confirmation' && status.backup && <button disabled={busy} onClick={() => setConfirm('restore')}>Review backup restore</button>}
-    {supported && confirm && <div className="owner-modal-backdrop"><div className="set-card owner-modal" role="dialog" aria-modal="true" aria-label={confirm === 'shutdown' ? 'Confirm all WSL shutdown' : 'Confirm backup restore'}>
-      {confirm === 'shutdown' ? <p>This stops all WSL distros, including Docker and Ubuntu, then starts BoB. Continue?</p> :
-        <p>Restore backup {status?.backup?.id}, saved {new Date((status?.backup?.time ?? 0) * 1000).toLocaleString()} at {status?.backup?.path}. This replaces the current BoB space. All projects, messages, memory, model setup and settings changed since that backup will be lost.</p>}
+    {supported && confirm && <Protected label={confirm === 'shutdown' ? 'Confirm all WSL shutdown' : 'Confirm backup restore'} cancel={()=>setConfirm(null)}><div className="owner-modal-backdrop"><div className="set-card owner-modal" role="dialog" aria-modal="true" aria-label={confirm === 'shutdown' ? 'Confirm all WSL shutdown' : 'Confirm backup restore'}>
+      {confirm === 'shutdown' ? <p>This stops all WSL distros, including Docker and Ubuntu, then starts Bob. Continue?</p> :
+        <p>Restore backup {status?.backup?.id}, saved {new Date((status?.backup?.time ?? 0) * 1000).toLocaleString()} at {status?.backup?.path}. This replaces the current Bob space. All projects, messages, memory, model setup and settings changed since that backup will be lost.</p>}
       <button onClick={() => setConfirm(null)}>Cancel</button><button onClick={() => void run(confirm === 'shutdown', confirm === 'restore')}>{confirm === 'shutdown' ? 'Stop all WSL and continue' : 'Restore this named backup and discard later changes'}</button>
-    </div></div>}
+    </div></div></Protected>}
     {!!status?.receipts?.length && <details open={busy}><summary>Repair steps ({status.receipts.length})</summary><ol>{status.receipts.map((r, i) => <li key={i}>{r.step} · exit {r.exit ?? 'unknown'} · {r.verification.state}</li>)}</ol></details>}
     {status?.diagnostics && <p role="status">Sanitized diagnostics saved locally: {status.diagnostics}</p>}
     {status?.needs === 'manual_repair' && <p role="alert">Automatic repair could not establish health. No registered backup is available. Keep the diagnostics for support.</p>}

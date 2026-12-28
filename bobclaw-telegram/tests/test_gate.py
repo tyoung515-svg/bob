@@ -24,7 +24,7 @@ def test_none_refused():
 def test_string_lookalike_refused():
     # the gate never coerces: a string "111" (or a username) is not the id 111
     assert not _cfg().is_allowed("111")
-    assert not _cfg().is_allowed("@travis")
+    assert not _cfg().is_allowed("@sam")
     assert not _cfg().is_allowed(True)  # bool is an int subclass — refuse it too
 
 

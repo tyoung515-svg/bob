@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import type { PortalClient } from './portal-client';
-import { isRateLimited, toPortalError } from './portal-protocol';
+import { isRateLimited, portalMessage, toPortalError } from './portal-protocol';
 
 type Restart = { label: string; until: number; disconnected: boolean };
 const restarts = new WeakMap<PortalClient, Restart>();
@@ -54,5 +54,5 @@ export function ReadFaultText({ client, error, fallback }: { client?: PortalClie
   const message = useProviderRestartMessage(client, error);
   const typed = toPortalError(error);
   if (isRateLimited(typed)) return <>{typed.detail}</>;
-  return <>{message ?? fallback ?? toPortalError(error).detail}</>;
+  return <>{message ?? fallback ?? portalMessage(typed)}</>;
 }

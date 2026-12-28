@@ -2,7 +2,7 @@
 import base64
 from dataclasses import replace
 import json
-from pathlib import Path
+from pathlib import Path, WindowsPath
 from types import SimpleNamespace
 import uuid
 from unittest.mock import AsyncMock
@@ -74,6 +74,70 @@ def test_modes_network_and_expiry(monkeypatch):
     assert decide('suggest','command',detail,allowed)=='propose'
 
 
+def node_check(source, delimiter='NODE'):
+    return f"node <<'{delimiter}'\n{source}\n{delimiter}"
+
+
+NODE_HTML_CHECKS = [
+    node_check("const fs = require('fs'); const assert = require('assert');\n"
+               "assert(fs.readFileSync('index.html', 'utf8').includes('<script>'));"),
+    node_check("const fs = require('node:fs'); const vm = require('node:vm');\n"
+               "const html = fs.readFileSync('./index.html', 'utf8'); new vm.Script(html.match(/<script>(.*?)<\\/script>/s)[1]);"),
+    node_check("const fs = require('fs'), crypto = require('crypto'), assert = require('assert');\n"
+               "assert(crypto.createHash('sha256').update(fs.readFileSync('index.html')).digest('hex'));"),
+]
+
+
+@pytest.mark.parametrize('command', NODE_HTML_CHECKS)
+def test_workflow_auto_scoped_node_heredoc_policy(tmp_path,command):
+    from core.builder.policy import command_scope_reason
+    (tmp_path/'index.html').write_text('<script>1',encoding='utf-8')
+    detail={'command':command,'cwd':'','network':False}
+    assert command_scope_reason(tmp_path,detail,workflow_auto=True) is None
+    assert command_scope_reason(tmp_path,detail)
+    assert decide('auto','command',detail,active_workflow=True)=='run'
+    assert decide('approve','command',detail,active_workflow=True)=='ask'
+    assert decide('suggest','command',detail,active_workflow=True)=='propose'
+    assert decide('auto','command',detail)=='ask'
+    assert decide('auto','command',{**detail,'network':True},active_workflow=True)=='ask'
+    assert decide('auto','command',{**detail,'exact_only_reason':'outside'},active_workflow=True)=='ask'
+    assert decide('auto','workspace',{},active_workflow=True)=='ask'
+    assert command_scope_reason(tmp_path,{**detail,'cwd':'../other'},workflow_auto=True)
+
+
+# The shape of the three checks an early real run made: string
+# literals that start with an escape, long literals full of dots, regex literals.
+# A scan of the script's text refused all three; the worker's Landlock is the boundary.
+REAL_SHAPED_CHECKS = [
+    node_check("const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:assert/strict');\n"
+               "const html = fs.readFileSync('index.html', 'utf8');\n"
+               "const prior = html.replace(/    document\\.querySelector\\('#clear-canvas'\\)[\\s\\S]+?(?=\\n\\n    \\/\\/ RENDER)/, "
+               "\"x\").replace('      if (lastBrushPoint) stampBrush(lastBrushPoint.x, lastBrushPoint.y);\\n', '');\n"
+               "assert.ok(prior.includes('\\n\\n    // RENDER'));"),
+    node_check("const text = '" + "grid.fill(EMPTY); stampBrush(lastBrushPoint.x, lastBrushPoint.y); " * 8 + "';\n"
+               "require('node:assert/strict').ok(text.length > 255);"),
+    "node --check index.html && cat index.html | wc -c",
+    "python3 - <<'PY'\nprint(open('index.html').read()[:20])\nPY",
+]
+
+
+@pytest.mark.parametrize('command', REAL_SHAPED_CHECKS)
+def test_workflow_auto_runs_real_shaped_checks_without_a_card(tmp_path,command):
+    from core.builder.policy import command_scope_reason
+    (tmp_path/'index.html').write_text('<script>1',encoding='utf-8')
+    detail={'command':command,'cwd':'','network':False}
+    assert command_scope_reason(tmp_path,detail,workflow_auto=True) is None
+    assert decide('auto','command',detail,active_workflow=True)=='run'
+    # Everywhere else nothing changed: an interactive session in auto, and a run in approve, still ask.
+    reason=command_scope_reason(tmp_path,detail)
+    plain={**detail,**({'exact_only_reason':reason} if reason else {})}
+    if reason:
+        assert decide('auto','command',plain)=='ask'
+        assert decide('approve','command',plain,active_workflow=True)=='ask'
+    assert decide('auto','command',{**detail,'network':True},active_workflow=True)=='ask'
+    assert command_scope_reason(tmp_path,{**detail,'cwd':'../other'},workflow_auto=True)
+
+
 def run(root, operation, **args):
     return execute({'operation':operation,'args':args,'network':False},root)
 
@@ -96,6 +160,10 @@ def test_any_file_type_unique_edit_delete_and_binary_preview(tmp_path):
 
 @pytest.mark.parametrize('path',['/absolute','../escape','a/../escape','C:/bad','a\\b','.env','a/.git/config'])
 def test_mutations_cannot_escape_project(tmp_path,path):
+    if path in ('C:/bad', 'a\\b') and not isinstance(tmp_path, WindowsPath):
+        run(tmp_path,'fs_write',path=path,content='literal')
+        assert (tmp_path/path).read_text() == 'literal'
+        return
     with pytest.raises((ResourceError,ExecutionError)):
         run(tmp_path,'fs_write',path=path,content='bad')
 
@@ -268,7 +336,7 @@ def test_nonempty_summary_is_factual_and_preserves_apply_card():
     assert summary([]).strip()
     text=summary([('shell_run',json.dumps({'exit_code':1,'truncated':True}))])
     assert 'exit code 1' in text and 'truncated' in text
-    assert 'approval expired' in summary([('fs_write','{"error":{"code":"approval_expired"}}')])
+    assert 'The card expired, so nothing was changed.' == summary([('fs_write','{"error":{"code":"approval_expired"}}')])
     assert 'bob-builder-approval' in summary([('fs_write',json.dumps({'status':'proposed','block':'```bob-builder-approval\n{}\n```'}))])
 
 
@@ -277,7 +345,12 @@ def test_builder_face_keeps_guide_and_checked_tools():
     from core.faces.registry import Face
     path=Path(__file__).parents[1]/'core/faces/templates/builder.yaml'
     face=Face.model_validate(yaml.safe_load(path.read_text()))
-    assert face.tool_loop_max_rounds==100
+    # The template states no number: the limits registry supplies the Builder's rounds
+    # when the agent is loaded, so a raise in the registry reaches it.
+    from core.execution.limits import face_rounds, value
+    assert face.tool_loop_max_rounds is None
+    assert face_rounds('builder')==value('chat.rounds.builder')==400
+    assert face_rounds('builder',explicit=7)==7
     assert {'bob.builder'}==set(face.allowed_skills)
     assert 'bob_guide' in face.allowed_tools
     assert {'fs_write','fs_edit','shell_run','checkpoint_restore','web_search','work_prepare','work_start'}<=set(face.allowed_tools)

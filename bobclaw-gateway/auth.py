@@ -66,10 +66,21 @@ _AGENT_ALLOWED_ROUTES: frozenset[tuple[str, str]] = frozenset(
 
 # Every urllib REST call in portal-broker.py, using the routers' canonical
 # parameter names. Portal access stays default-deny even in household open mode.
-_PORTAL_ALLOWED_ROUTES = frozenset({
+_PHONE_ROUTES = frozenset({
+    ('GET', '/phones'), ('POST', '/phones/invite'), ('POST', '/phones/{id}/allow'),
+    ('PATCH', '/phones/{id}'), ('DELETE', '/phones/{id}'),
+})
+CHAT_WORK_ROUTES = frozenset({
+    ("GET", "/conversations/{conv_id}/queued"),
+    ("PATCH", "/conversations/{conv_id}/queued/{request_id}"),
+    ("DELETE", "/conversations/{conv_id}/queued/{request_id}"),
+    ("PUT", "/conversations/{conv_id}/seen"),
+})
+_PORTAL_ALLOWED_ROUTES = _PHONE_ROUTES | CHAT_WORK_ROUTES | frozenset({
     ("GET", "/health"),
     ("GET", "/auth/status"),
     ("GET", "/bob-guide"),
+    ("GET", "/commands"), ("POST", "/commands/run"),
     ("GET", "/faces"), ("GET", "/models/available"),
     ("GET", "/backends/catalog"), ("GET", "/capabilities"),
     ("GET", "/conversations"), ("POST", "/conversations"),
@@ -77,12 +88,36 @@ _PORTAL_ALLOWED_ROUTES = frozenset({
     ("GET", "/conversations/{conv_id}/messages"),
     ("POST", "/conversations/{conv_id}/rename"),
     ("POST", "/conversations/{conv_id}/project"),
+    ("GET", "/conversations/{conv_id}/preferences"), ("PATCH", "/conversations/{conv_id}/preferences"),
+    ("GET", "/conversations/{conv_id}/waking"), ("POST", "/conversations/{conv_id}/waking"),
+    ("DELETE", "/conversations/{conv_id}/waking/timers/{timer_id}"),
     ("POST", "/chat/questions/{question_id}/answer"),
+    ("GET", "/parked"),
     ("GET", "/approvals"), ("GET", "/approvals/{approval_id}"),
     ("POST", "/approvals/{approval_id}/decide"),
+    ('GET', '/tasks'),
+    ('GET', '/calendar'),
+    ('GET', '/library'),
+    ('GET', '/today'),
+    ('GET', '/decided'),
+    ('GET', '/library/{id}/picture'),
+    ('PATCH', '/projects/{project_id}/board'),
+    ('POST', '/work/undo'),
+    ('POST', '/calendar/{id}/run'),
+    ('PUT', '/library/{id}/picture'),
+    ('POST', '/tasks'),
+    ('PATCH', '/tasks/{id}'),
+    ('DELETE', '/tasks/{id}'),
+    ('POST', '/calendar'),
+    ('PATCH', '/calendar/{id}'),
+    ('DELETE', '/calendar/{id}'),
+    ('POST', '/library'),
+    ('PATCH', '/library/{id}'),
+    ('DELETE', '/library/{id}'),
+    ('POST', '/work/import'),
     ("GET", "/projects"), ("POST", "/projects"),
     ("GET", "/projects/{project_id}"), ("POST", "/projects/{project_id}"),
-    ("DELETE", "/projects/{project_id}"),
+    ("DELETE", "/projects/{project_id}"), ("POST", "/projects/{project_id}/restore"),
     ("GET", "/agent-memory/status"), ("POST", "/agent-memory/search"),
     ("POST", "/agent-memory/read"), ("POST", "/agent-memory/save"),
     ("POST", "/agent-services/runs"), ("GET", "/agent-services/runs/{run_id}"),
@@ -127,7 +162,11 @@ PORTAL_OWNER_READ_ROUTES = frozenset({
     ("POST", "/agent-memory/list"), ("GET", "/files/roots"),
     ("POST", "/files/list"), ("POST", "/files/read"),
 })
-_PORTAL_ALLOWED_ROUTES = _PORTAL_ALLOWED_ROUTES | PORTAL_OWNER_READ_ROUTES
+_PORTAL_ALLOWED_ROUTES = _PORTAL_ALLOWED_ROUTES | PORTAL_OWNER_READ_ROUTES | frozenset({
+    ('GET','/look'), ('PATCH','/look'), ('GET','/look/history'), ('GET','/look/catalog'),
+    ('POST','/look/undo'), ('POST','/look/restore'), ('POST','/look/reset'), ('POST','/look/save'),
+    ('GET','/agents/models'), ('POST','/agents/models/set'), ('POST','/agents/models/clear'),
+})
 _PORTAL_ALLOWED_ROUTES |= frozenset({('POST','/api/builder/{operation}')})
 _PORTAL_ALLOWED_ROUTES |= frozenset({('POST','/api/workspace/browse')})
 # The native client transports requests and signed receipts; this route cannot
@@ -194,7 +233,7 @@ _PROPOSAL_ROUTE = frozenset({("POST", "/agent-services/grant-proposals")})
 _AGENT_ALLOWED_ROUTES |= _PROPOSAL_ROUTE
 _PORTAL_ALLOWED_ROUTES |= _PROPOSAL_ROUTE
 
-# Work-lane tokens (scope may_touch rooted at a lane repo, e.g. the SPS corpus)
+# Work-lane tokens (scope may_touch rooted at a lane repo)
 # are confined to the lane memory routes REGARDLESS of AGENT_INNER_GATES. "open"
 # household mode deliberately skips the allow-list above; that must never widen a
 # work token into the personal surfaces. The lane roots are the same ones
@@ -323,6 +362,7 @@ def create_access_token(user_id: Optional[str] = None) -> str:
     now = datetime.now(timezone.utc)
     payload = {
         "sub": user_id,
+        "jti": uuid.uuid4().hex,
         "iat": now,
         "exp": now + timedelta(minutes=config.ACCESS_TOKEN_MINUTES),
     }
@@ -403,9 +443,13 @@ def decode_access_token(token: str) -> Optional[dict]:
         if (credential_state.enabled() and payload.get('token_type', 'human') == 'human'
                 and payload.get('credential_epoch') != credential_state.loaded_epoch()):
             return None
-        if (credential_state.enabled() and payload.get('token_type') in {'portal', 'agent'}
+        if (credential_state.enabled() and payload.get('token_type') in {'portal', 'agent', 'channel'}
                 and payload.get('service_epoch', 0) != credential_state.active().get('revocation_epoch', 0)):
             return None
+        if payload.get('token_type') == 'channel':
+            from core.channel_state import channel_current
+            if not channel_current(payload):
+                return None
         return payload
     except SettingsError:
         return None
@@ -420,6 +464,11 @@ def decode_access_token(token: str) -> Optional[dict]:
 class CredentialWebSocketResponse(web.WebSocketResponse):
     """Recheck every authenticated frame and close idle stale sockets too."""
     def _generation_current(self):
+        channel = getattr(self, '_channel_claims', None)
+        if channel is not None:
+            from core.channel_state import channel_current
+            if not channel_current(channel):
+                return False
         if not getattr(self, '_credential_guard', False):
             return True
         from core import credential_state
@@ -495,6 +544,9 @@ async def authenticate_ws(
         return None, None
 
     def _is_blocked_agent(payload: dict) -> bool:
+        if payload.get('token_type') == 'channel':
+            return request.path != '/ws/chat' or (payload.get('channel_kind') == 'app'
+                    and not request.get('user', {}).get('device_role'))
         if payload.get("token_type") == "portal":
             return (request.path not in {"/ws/chat", "/ws/approvals"}
                     or lane_from_scope(payload.get("scope")) is not None)
@@ -508,8 +560,14 @@ async def authenticate_ws(
             return await _reject_frame("Invalid or expired token", "invalid_token")
         if _is_blocked_agent(payload):
             return await _reject_frame(
-                "Agent tokens cannot access this endpoint", "forbidden"
+                "This action is not available from this channel." if payload.get('token_type') == 'channel' else "Agent tokens cannot access this endpoint",
+                "channel_not_allowed" if payload.get('token_type') == 'channel' else "forbidden"
             )
+        if payload.get('token_type') == 'channel':
+            from channel_auth import watch
+            if payload.get('channel_kind') == 'app':
+                payload = request['user']
+            watch(ws, payload)
         watch_credential_generation(ws)
         return payload, None
 
@@ -540,9 +598,14 @@ async def authenticate_ws(
         await ws.close(code=4401, message=b"unauthorized")
         return None, None
     if _is_blocked_agent(payload):
+        if payload.get('token_type') == 'channel':
+            return await _reject_frame('This action is not available from this channel.', 'channel_not_allowed')
         await ws.close(code=4401, message=b"unauthorized")
         return None, None
 
+    if payload.get('token_type') == 'channel':
+        from channel_auth import watch
+        watch(ws, payload)
     initial = data if data.get("type") != "auth" else None
     watch_credential_generation(ws)
     return payload, initial
@@ -569,6 +632,36 @@ async def auth_middleware(request: web.Request, handler):
     canonical = getattr(resource, "canonical", None)
     owner_op = OWNER_ROUTE_OPERATIONS.get((request.method, canonical))
     header = request.headers.get("Authorization", "")
+    # Channels are checked before EVERY exemption, owner route and open-mode gate.
+    if header.startswith('Bearer '):
+        channel_claims = decode_access_token(header[7:])
+        if channel_claims and channel_claims.get('token_type') == 'channel':
+            from channel_auth import allowed, refusal, check, DECIDE_ROUTES, DOOR_ROUTES, is_app
+            if is_app(channel_claims):
+                if (request.method, canonical) in DOOR_ROUTES:
+                    if 'X-Bob-Channel-Account' in request.headers:
+                        return refusal()
+                else:
+                    from routers.phones import authenticate_device
+                    if not await authenticate_device(request, channel_claims):
+                        return refusal()
+            if not allowed(channel_claims, request.method, canonical):
+                from channel_auth import APP_DECIDE_ROUTES
+                if is_app(channel_claims) and canonical == '/work/import':
+                    return refusal()
+                if is_app(channel_claims) and (request.method, canonical) in APP_DECIDE_ROUTES:
+                    return refusal('This phone can look but not change this.')
+                if is_app(channel_claims) and channel_claims.get('device_role') == 'chat':
+                    return refusal('This phone cannot make that decision.')
+                if (request.method,canonical) in DECIDE_ROUTES:
+                    return refusal('Decide this in the app.' if channel_claims.get('approvals')!='decide' else
+                        'This lane requires an authenticator; decide this in the app.')
+                return refusal()
+            request['user'] = channel_claims
+            denied = check(request,write=(request.method,canonical) in DECIDE_ROUTES)
+            if denied is not None:
+                return denied
+            return await handler(request)
     # Enforce audience BEFORE public-auth exemptions. Opaque owner bearers can
     # never become generic humans, even on /auth/*, health or unknown routes.
     if ((path == '/settings/password' and request.method == 'POST')
@@ -627,7 +720,7 @@ async def auth_middleware(request: web.Request, handler):
                                 and body["contract_version"] == 2)
             except (ValueError, TypeError):
                 execution_v2 = False
-    if (request.method, canonical) in (PORTAL_OWNER_READ_ROUTES | _PC_TRANSPORT_ROUTES) and payload.get("token_type") != "portal":
+    if (request.method, canonical) in (PORTAL_OWNER_READ_ROUTES | _PC_TRANSPORT_ROUTES | _PHONE_ROUTES) and payload.get("token_type") != "portal":
         return web.json_response({"error": {"code": "scope_denied", "detail": "scope_denied"}}, status=403)
 
     if payload.get("token_type") == "portal":

@@ -98,14 +98,20 @@ export function isDue(occurrence: Occurrence, now = new Date()): boolean {
   return now.getHours() * 60 + now.getMinutes() >= h * 60 + m;
 }
 
+// Keep a deliberately selected day, but roll today forward at midnight.
+export function nextHour(date: string, now = new Date()) {
+  const next = new Date(now);
+  next.setHours(now.getHours() + 1, 0, 0, 0);
+  return {date: date === ymd(now) ? ymd(next) : date, start: String(next.getHours()).padStart(2, '0') + ':00'};
+}
+
 export function newEntry(date: string, who: Who): CalEntry {
   const id = globalThis.crypto?.randomUUID?.() ?? `cal-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   return {
     id,
     title: '',
     who,
-    date,
-    start: '09:00',
+    ...nextHour(date),
     minutes: 30,
     repeat: 'none',
     notes: '',
@@ -143,4 +149,4 @@ export function createCalendarStore(invoke: NativeInvoke) {
   return store;
 }
 
-export type CalendarStore = ReturnType<typeof createCalendarStore>;
+export type CalendarStore = ReturnType<typeof createCalendarStore> & {scope?:string};

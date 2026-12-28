@@ -36,7 +36,7 @@ def runtime():
                 sys.modules[key] = module
 
 
-@pytest.mark.parametrize('name', ['a', 'owner', 'luna-2', 'a' * 32, 'a-'])
+@pytest.mark.parametrize('name', ['a', 'owner', 'robin-2', 'a' * 32, 'a-'])
 def test_valid_names(runtime, name):
     assert runtime.validate_name(name) == name
 
@@ -76,14 +76,14 @@ def test_bridge_respects_other_services(runtime):
 
 def test_environment_and_store_isolation(runtime, tmp_path):
     a = runtime.lane_values('owner', 7835, 7836, 8902, 'safe password', 'TOTP1', 'SECRET1')
-    b = runtime.lane_values('luna-2', 7837, 7838, 8903, 'other password', 'TOTP2', 'SECRET2')
+    b = runtime.lane_values('robin-2', 7837, 7838, 8903, 'other password', 'TOTP2', 'SECRET2')
     for key in ('MEMORY_SQLITE_PATH', 'GATEWAY_SQLITE_PATH', 'BOBCLAW_LEDGER_INSTANCES',
                 'MEMORY_STORES_CONFIG_PATH', 'CC_PROJECT_DIR', 'CC_SCRATCH_ROOT',
                 'AGY_PROJECT_DIR', 'AGY_SCRATCH_ROOT', 'CODEX_PROJECT_DIR', 'CODEX_SCRATCH_ROOT',
                 'CC_SIDECAR_PATH', 'CODEX_HOME', 'CC_CONFIG_DIR', 'AGY_HOME'):
         assert a[key] != b[key]
         assert a[key].startswith('/var/lib/bob/family/owner/bob-memory/')
-        assert b[key].startswith('/var/lib/bob/family/luna-2/bob-memory/')
+        assert b[key].startswith('/var/lib/bob/family/robin-2/bob-memory/')
     assert a['CORE_URL'] == a['BOB_BRIDGE_ENGINE'] == 'http://127.0.0.1:7835'
     assert b['BOBCLAW_GATEWAY_URL'] == 'http://127.0.0.1:7838'
     assert a['BOBCLAW_SECRET'] == a['JWT_SECRET'] == 'SECRET1'
@@ -94,9 +94,9 @@ def test_environment_and_store_isolation(runtime, tmp_path):
     for key in ('MEMORY_L1_EXTRACTION_ENABLED', 'MEMORY_LKS_FIRST', 'MEMORY_SINGLE_QDRANT'):
         assert a[key] == 'false'
     assert a['BOB_DEFAULT_OWNER'] == 'owner'
-    stores = [tomllib.loads(runtime.render_stores(name)) for name in ('owner', 'luna-2')]
+    stores = [tomllib.loads(runtime.render_stores(name)) for name in ('owner', 'robin-2')]
     assert stores[0]['stores']['owner_bob']['acl_allowed_providers'] == ['qdrant_local']
-    assert 'luna-2_bob' in stores[1]['stores']
+    assert 'robin-2_bob' in stores[1]['stores']
     prefixes = [s['providers']['qdrant_local']['collection_prefix'] for s in stores]
     assert len(set(prefixes)) == 2
     path = tmp_path / 'lane.env'
@@ -221,14 +221,14 @@ def test_add_mints_and_rotate_replaces_private_lane_token(runtime, lane_install,
         'may_touch': [f'{data}/family/owner/**', f'{data}/family/shared/**'],
         'may_not_touch': [],
     }
-    runtime.add('luna-2', 'another strong test password')
-    other = claims('luna-2')
+    runtime.add('robin-2', 'another strong test password')
+    other = claims('robin-2')
     assert other['scope'] == {
-        'may_touch': [f'{data}/family/luna-2/**', f'{data}/family/shared/**'],
+        'may_touch': [f'{data}/family/robin-2/**', f'{data}/family/shared/**'],
         'may_not_touch': [f'{data}/family/owner/**'],
     }
     # Retained lanes are also excluded when re-minting.
-    (data / 'family/luna-2/bob-memory/.disabled').touch()
+    (data / 'family/robin-2/bob-memory/.disabled').touch()
     legacy = data / 'family/owner/bob-memory/broker.token'
     legacy.write_text('legacy-lane-bearer')
     old_token = (runtime.PORTAL / 'owner.token').stat().st_ino
@@ -240,11 +240,11 @@ def test_add_mints_and_rotate_replaces_private_lane_token(runtime, lane_install,
     rotated = claims('owner')
     assert rotated['scope'] == {
         'may_touch': [f'{data}/family/owner/**', f'{data}/family/shared/**'],
-        'may_not_touch': [f'{data}/family/luna-2/**'],
+        'may_not_touch': [f'{data}/family/robin-2/**'],
     }
     assert rotated['jti'] != first['jti']
-    assert claims('luna-2')['jti'] == other['jti']
-    assert activations == [('enable', '--now', *runtime.units(name)) for name in ('owner', 'luna-2')]
+    assert claims('robin-2')['jti'] == other['jti']
+    assert activations == [('enable', '--now', *runtime.units(name)) for name in ('owner', 'robin-2')]
     output = capsys.readouterr()
     assert all(token not in output.out + output.err for token in tokens)
 
@@ -317,10 +317,10 @@ def test_rotate_unlinks_legacy_symlink_without_touching_target(runtime, lane_ins
 def test_remove_deletes_portal_files_and_retains_lane_data(runtime, lane_install, monkeypatch, tmp_path, missing):
     data, activations = lane_install
     runtime.add('owner', 'strong test password')
-    runtime.add('luna', 'another strong test password')
+    runtime.add('robin', 'another strong test password')
     root = data / 'family/owner/bob-memory'
     retained = (root / 'lane.env').read_bytes()
-    other_token = (runtime.PORTAL / 'luna.token').read_bytes()
+    other_token = (runtime.PORTAL / 'robin.token').read_bytes()
     (root / 'broker.token').write_text('legacy-lane-bearer')
     if missing:
         for suffix in ('token', 'json'):
@@ -335,15 +335,15 @@ def test_remove_deletes_portal_files_and_retains_lane_data(runtime, lane_install
     assert not (root / 'broker.token').exists()
     assert (root / 'lane.env').read_bytes() == retained
     assert (root / '.disabled').is_file()
-    assert (runtime.PORTAL / 'luna.token').read_bytes() == other_token
-    assert (runtime.PORTAL / 'luna.json').is_file()
+    assert (runtime.PORTAL / 'robin.token').read_bytes() == other_token
+    assert (runtime.PORTAL / 'robin.json').is_file()
 
 
 def test_renew_timer_only_invokes_active_lanes(runtime, lane_install, monkeypatch):
     data, _ = lane_install
     runtime.add('owner', 'strong test password')
-    runtime.add('luna', 'another strong test password')
-    (data / 'family/luna/bob-memory/.disabled').touch()
+    runtime.add('robin', 'another strong test password')
+    (data / 'family/robin/bob-memory/.disabled').touch()
     monkeypatch.setitem(sys.modules, 'lane', runtime)
     spec = importlib.util.spec_from_file_location('_runtime_renew_test', RUNTIME / 'renew.py')
     renew = importlib.util.module_from_spec(spec)
@@ -429,12 +429,12 @@ def test_broker_refuses_bad_lane_before_reading_files(broker, monkeypatch, name)
 
 def test_broker_exact_exec_argv(broker, monkeypatch, tmp_path):
     monkeypatch.setattr(broker, 'PORTAL', tmp_path)
-    (tmp_path / 'luna-2.json').write_text('{"gateway_port": 7840}\n')
+    (tmp_path / 'robin-2.json').write_text('{"gateway_port": 7840}\n')
     expected = ['/opt/bob/.venv/bin/python', '-u', '/opt/bob/portal-broker/portal-broker.py',
-                '--gateway', 'http://127.0.0.1:7840', '--token-file', str(tmp_path / 'luna-2.token'),
+                '--gateway', 'http://127.0.0.1:7840', '--token-file', str(tmp_path / 'robin-2.token'),
                 '--portal-approvals']
-    assert broker.broker_argv('luna-2') == expected
-    monkeypatch.setattr(sys, 'argv', ['bob-broker', 'luna-2'])
+    assert broker.broker_argv('robin-2') == expected
+    monkeypatch.setattr(sys, 'argv', ['bob-broker', 'robin-2'])
     accounts = {'bobapp': SimpleNamespace(pw_uid=1234), 'bob': SimpleNamespace(pw_uid=2345)}
     monkeypatch.setattr(broker.pwd, 'getpwnam', accounts.__getitem__)
     monkeypatch.setattr(broker.os, 'getuid', lambda: 1234)

@@ -196,22 +196,24 @@ async def test_step_question_extends_same_cli(rig, monkeypatch):
 async def test_early_exit_and_malformed_are_fixed_unknown_failures(rig, ending):
     answer = await rig.run([ending])
     assert answer.stopped_reason == 'model_stopped'
-    assert 'unrecognized reason' in answer
+    assert answer == answer.failure.sentence
 
 
 @pytest.mark.parametrize('event,code', [
     ({'error': {'type': 'rate_limit_error', 'retry_after': 2}}, 'model_rate_limited'),
     ({'error': {'code': 'usage_limit_reached', 'resets_at': 2000000000}}, 'model_usage_limit'),
-    ({'result': 'Prompt is too long'}, 'model_context_limit'),
+    ({'error': {'code': 'context_length_exceeded'}}, 'model_context_limit'),
+    ({'result': 'Prompt is too long'}, 'model_stopped'),
     ({'error': {'type': 'overloaded_error'}}, 'model_provider_error'),
-    ({'result': 'Not logged in. Please run /login'}, 'model_auth_rejected'),
+    ({'api_error_status': 401}, 'model_auth_rejected'),
+    ({'result': 'Not logged in. Please run /login'}, 'model_stopped'),
     ({'error': {'code': 'unknown_provider_code'}}, 'model_stopped'),
 ])
 def test_fixed_failure_vocabulary(event, code):
     value = failure(event)
     assert value.code == code
-    if code == 'model_auth_rejected': assert value.sentence == 'Sign in to Claude again'
-    if code == 'model_usage_limit': assert 'UTC' in value.sentence
+    if code == 'model_auth_rejected': assert 'sign-in' in value.sentence
+    if code == 'model_usage_limit': assert value.public()['retry_at'] and 'UTC' not in value.sentence
 
 
 @pytest.mark.asyncio
@@ -309,9 +311,11 @@ async def test_cli_death_cancels_a_pending_approval_before_any_late_effect(rig, 
 @pytest.mark.parametrize('problem,code', [
     ({'error': {'type': 'rate_limit_error'}}, 'model_rate_limited'),
     ({'error': {'code': 'usage_limit_reached', 'resets_at': 2000000000}}, 'model_usage_limit'),
-    ({'result': 'Prompt is too long'}, 'model_context_limit'),
+    ({'error': {'code': 'context_length_exceeded'}}, 'model_context_limit'),
+    ({'result': 'Prompt is too long'}, 'model_stopped'),
     ({'error': {'type': 'api_error'}}, 'model_provider_error'),
-    ({'result': 'Not logged in. Please run /login'}, 'model_auth_rejected'),
+    ({'api_error_status': 401}, 'model_auth_rejected'),
+    ({'result': 'Not logged in. Please run /login'}, 'model_stopped'),
     ({'error': {'code': 'unknown'}}, 'model_stopped'),
 ])
 async def test_each_fixed_failure_through_real_adapter(rig, monkeypatch, problem, code):
@@ -319,14 +323,14 @@ async def test_each_fixed_failure_through_real_adapter(rig, monkeypatch, problem
     reply = await rig.run([{'failure': problem}])
     assert reply.stopped_reason == code
     if code == 'model_auth_rejected':
-        assert 'Sign in to Claude again' in reply
+        assert 'sign-in' in reply
         assert any(kind == 'signed_out' for _, kind, _ in rig.records)
 
 
 @pytest.mark.asyncio
 async def test_partial_text_is_saved_once_when_provider_fails(rig):
     reply = await rig.run([{'text': 'Started'}, {'failure': {'error': {'type': 'api_error'}}}])
-    assert reply.startswith('Started\n\n') and reply.count('Started') == 1
+    assert reply == 'Started'
     assert ''.join(e['content'] for e in rig.frames if e['type'] == 'token') == reply
 
 
@@ -336,7 +340,7 @@ async def test_cli_quota_reset_notification_is_retained_on_fixed_failure(rig):
         'status': 'rejected', 'rateLimitType': 'five_hour', 'resetsAt': '2026-11-18T12:00:00Z'}}},
         {'failure': {'subtype': 'error_during_execution', 'errors': ["You've hit your limit"]}}])
     assert reply.stopped_reason == 'model_usage_limit'
-    assert '2026-11-18 12:00:00 UTC' in reply
+    assert reply.failure.public()['retry_at'] == '2026-11-18T12:00:00+00:00' and 'UTC' not in reply
 
 
 @pytest.fixture(autouse=True)
@@ -345,3 +349,12 @@ def _lane_configured_by_bob(monkeypatch):
     # own sign-in. This rig takes its test faces from the suite's legacy roster,
     # so it switches the path on directly.
     monkeypatch.setattr('core.backends._lc_openai.claude_turns_enabled', lambda: True)
+
+
+@pytest.mark.asyncio
+async def test_prompt_too_long_result_after_generic_assistant_error(rig):
+    reply = await rig.run([{'raw': {'type': 'assistant', 'error': 'invalid_request',
+                                    'message': {'content': [{'type': 'text', 'text': 'PRIVATE'}]}}},
+                           {'failure': {'terminal_reason': 'prompt_too_long'}}])
+    assert reply.stopped_reason == 'model_context_limit'
+    assert 'PRIVATE' not in str(rig.frames)

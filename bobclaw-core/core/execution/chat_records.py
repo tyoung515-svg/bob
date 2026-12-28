@@ -43,7 +43,7 @@ def answer_signature(value, secret):
 
 def valid_answer(value, proof, secret, question_id, now=None):
     now=time.time() if now is None else now
-    return (isinstance(value,dict) and set(value)=={'question_id','user_id','answer','iat','exp'}
+    return (isinstance(value,dict) and set(value) in ({'question_id','user_id','answer','iat','exp'}, {'question_id','user_id','answer','iat','exp','channel_origin'})
         and value['question_id']==question_id and isinstance(value['user_id'],str) and bool(value['user_id'])
         and isinstance(value['answer'],str) and 0<len(value['answer'])<=12000
         and type(value['iat']) is int and type(value['exp']) is int
@@ -73,11 +73,16 @@ async def accept(value):
             if row['answer']!=value['answer']:raise ExecutionError('question_already_answered',409)
             return {'resolved':True,'replayed':True,'conversation_id':str(row['conversation_id'])}
         from core.tools.ask import pending_questions,answer_question
-        if row['expires_at']<=time.time() or row['id'] not in pending_questions():
+        # O1: a parked question has no live turn; its answer wakes the conversation.
+        parked = row.get('parked_at') is not None
+        if row['expires_at']<=time.time() or (row.get('park_outcome') is not None) or (not parked and row['id'] not in pending_questions()):
             raise ExecutionError('question_expired',409)
         content='Operator answer to: '+row['question']+'\n'+value['answer']
         identifier=uuid.uuid5(uuid.NAMESPACE_URL,'bob-question:'+row['id'])
         metadata = {'kind':'operator_answer','question_id':row['id']}
+        if value.get('channel_origin'):
+            metadata['channel_origin'] = value['channel_origin']
+            content = value['answer']
         if row.get('origin'):
             metadata['origin'] = row['origin']
         if row.get('request_id'):
@@ -85,6 +90,14 @@ async def accept(value):
         await c.execute("INSERT INTO messages(id,conversation_id,role,content,metadata) VALUES($1,$2,'user',$3,$4::jsonb) ON CONFLICT(id) DO NOTHING",
             identifier,row['conversation_id'],content,canonical(metadata))
         await c.execute('UPDATE chat_questions SET answer=$2,answered_at=now() WHERE id=$1',row['id'],value['answer'])
+        if parked:
+            # Owed in the answer's own transaction: a failed wake is retried, never lost.
+            await c.execute("UPDATE chat_questions SET park_outcome='answered',wake_due_at=$2 WHERE id=$1",row['id'],time.time())
+    if parked:
+        from .parking import deliver_soon
+        woken=await deliver_soon(POOL,'question',row['id'])
+        return {'resolved':True,'delivered_to_turn':False,'parked':True,'wake_queued':woken,
+                'message_id':str(identifier),'conversation_id':str(row['conversation_id'])}
     # Resolve only after the accepted answer and history row are committed.
     delivered=answer_question(row['id'],value['answer'])
     return {'resolved':True,'delivered_to_turn':delivered,'message_id':str(identifier),'conversation_id':str(row['conversation_id'])}

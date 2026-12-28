@@ -10,45 +10,76 @@ pub fn protected(operation: &str, args: &Value, root: Option<&Path>) -> Option<&
     if operation == "pc.run" {
         return command_screen(args, root);
     }
+    if operation == "pc.local" {
+        return crate::local_pc::always_ask(args);
+    }
     let path = args["path"]
         .as_str()
         .unwrap_or("")
         .replace('\\', "/")
         .to_lowercase();
-    // Always ask, including yolo. This list also covers BoB's local grant/key stores.
-    if path.split('/').any(|s| {
-        matches!(
-            s,
-            ".ssh"
-                | ".secrets"
-                | "secrets"
-                | "credentials"
-                | "vault"
-                | "user data"
-                | "profiles"
-                | "com.canopyseed.bob"
-                | "bob-portal"
-                | "pc-receipts"
-                | ".gnupg"
-        )
-    }) || native_store(&path)
-        || path.contains("/microsoft/protect/")
-        || path.ends_with("/lane.env")
-        || path.ends_with(".key")
-        || path.contains("/bob/config")
-        || path.contains("/bob/keys")
-        || path.contains("/windows/system32/config/")
-        || path.contains("/opera software/")
-        || path.ends_with("/ntuser.dat")
-        || [".pem", ".pfx", ".p12"]
-            .iter()
-            .any(|extension| path.ends_with(extension))
-    {
-        return Some("This path may contain BoB secrets, Windows credentials, browser profiles or SSH keys. It needs a fresh native approval, even in PC yolo.");
+    if secret_store(&format!("/{path}")) || native_store(&path) {
+        return Some("This path is one of BoB's grant or key stores, an SSH or GPG key folder, a Windows credential store or a browser profile. It needs a fresh native approval, even in PC yolo.");
     }
     None
 }
+/// The places that hold secrets or BoB's own authority, named exactly: ordinary
+/// work must not ask in yolo. Plain words such as "profiles", "secrets",
+/// "credentials" or "vault" in a folder name no longer ask; their real locations do.
+/// `text` is lower case with forward slashes: one path, or a whole command line.
+pub fn secret_store(text: &str) -> bool {
+    use std::sync::OnceLock;
+    static RULES: OnceLock<regex::Regex> = OnceLock::new();
+    let rules = RULES.get_or_init(|| {
+        let edge = r#"(?:^|[/\s'"=])"#;
+        let end = r#"(?:$|[/\s'";,)|&])"#;
+        regex::Regex::new(&[
+            // SSH and GPG key folders, BoB's own secrets, grants and receipts.
+            format!(r"{edge}(?:\.ssh|\.gnupg|\.secrets|com\.canopyseed\.bob|bob-portal|pc-receipts){end}"),
+            format!(r"{edge}lane\.env{end}"),
+            r"/bob/(?:config|keys)(?:$|/)".to_string(),
+            // Windows: DPAPI keys, Credential Manager, the registry hives.
+            r"microsoft/(?:protect|credentials|vault)(?:$|/)".to_string(),
+            r"system32/config(?:$|/)".to_string(),
+            format!(r"ntuser\.dat{end}"),
+            // Browser profiles of real browsers.
+            r"(?:chrome|chrome beta|chrome sxs|edge|edge beta|brave-browser|chromium|vivaldi|yandexbrowser)/user data(?:$|/|\s|'|\x22)".to_string(),
+            r"(?:firefox|thunderbird|librewolf|waterfox)/profiles(?:$|/|\s|'|\x22)".to_string(),
+            r"opera software(?:$|/)".to_string(),
+            // Private key files, by their extension at the end of a name.
+            format!(r"\.(?:key|pem|pfx|p12){end}"),
+        ].join("|")).expect("secret store rules")
+    });
+    rules.is_match(text)
+}
 fn command_screen(args: &Value, root: Option<&Path>) -> Option<&'static str> {
+    command_screen_at(args, root, 0)
+}
+/// PowerShell's -EncodedCommand payload is base64 of UTF-16LE text.
+fn decode_encoded(payload: &str) -> Option<String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(payload.trim_matches(['\'', '"'])).ok()?;
+    if bytes.is_empty() || bytes.len() % 2 != 0 {
+        return None;
+    }
+    let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    String::from_utf16(&units).ok().filter(|text| !text.trim().is_empty() && !text.contains('\0'))
+}
+/// Yolo still asks for the few commands that can wreck the
+/// machine itself (Hermes keeps the same kind of hardline list): wiping or reformatting a disk,
+/// deleting backups/shadow copies, changing how Windows boots, shutting it down.
+fn machine_wrecking(tokens: &[String]) -> bool {
+    let has = |s: &str| tokens.iter().any(|t| t == s || t.rsplit('/').next() == Some(s));
+    let any = |names: &[&str]| names.iter().any(|n| has(n));
+    any(&["format-volume", "clear-disk", "initialize-disk", "remove-partition", "diskpart", "diskpart.exe",
+          "bcdedit", "bcdedit.exe", "stop-computer", "restart-computer"])
+        || (any(&["shutdown", "shutdown.exe"])
+            && tokens.iter().any(|t| matches!(t.as_str(), "/s" | "/r" | "/p" | "/h" | "/g" | "-s" | "-r")))
+        || (any(&["format", "format.com"]) && tokens.iter().any(|t| t.len() == 2 && t.ends_with(':')))
+        || (any(&["vssadmin", "vssadmin.exe", "wbadmin", "wbadmin.exe"]) && has("delete"))
+        || (any(&["cipher", "cipher.exe"]) && tokens.iter().any(|t| t.starts_with("/w")))
+}
+fn command_screen_at(args: &Value, root: Option<&Path>, depth: u8) -> Option<&'static str> {
     let words: Vec<String> = args["argv"]
         .as_array()
         .map(|a| {
@@ -60,35 +91,9 @@ fn command_screen(args: &Value, root: Option<&Path>) -> Option<&'static str> {
         .unwrap_or_default();
     let text = words.join(" ");
     // Match stores in script text as well as ordinary path tool arguments.
-    if [
-        ".ssh",
-        ".gnupg",
-        ".secrets",
-        "secrets",
-        "credentials",
-        "vault",
-        "user data",
-        "/profiles",
-        "com.canopyseed.bob",
-        "bob-portal",
-        "pc-receipts",
-        "microsoft/protect",
-        "lane.env",
-        "/bob/config",
-        "/bob/keys",
-        "windows/system32/config",
-        "opera software",
-        "ntuser.dat",
-        ".key",
-        ".pem",
-        ".pfx",
-        ".p12",
-    ]
-    .iter()
-    .any(|s| text.contains(s)) || native_store(&text)
-    {
+    if secret_store(&text) || native_store(&text) {
         return Some(
-            "Command text mentions a protected secret, grant, credential, browser or SSH store.",
+            "Command text names a protected store: a BoB grant or key store, an SSH or GPG key folder, a Windows credential store, a browser profile or a private key file.",
         );
     }
     let tokens = command_tokens(&text);
@@ -111,15 +116,47 @@ fn command_screen(args: &Value, root: Option<&Path>) -> Option<&'static str> {
     {
         return Some("Command text may disable Windows security software.");
     }
-    if tokens.iter().any(|t| {
-        matches!(t.as_str(), "-encodedcommand" | "-enc" | "-e" | "-ec")
-            || t.starts_with("-encodedcommand:")
-            || t.starts_with("-enc:")
-    }) || has("iex")
-        || has("invoke-expression")
-        || text.contains("`")
-    {
-        return Some("Encoded or obfuscated command text needs native review.");
+    // Short forms (-e, -ec, -enc) count only where PowerShell itself is started: elsewhere they
+    // are ordinary switches (sed -e, docker -e). A backtick is PowerShell's escape character and
+    // no longer asks by itself.
+    if machine_wrecking(&tokens) {
+        return Some("Command can wipe or reformat a disk, delete backups, change how Windows starts, or shut the PC down. It needs native review, even in PC yolo.");
+    }
+    let starts_powershell = tokens.iter().any(|t| {
+        matches!(t.rsplit('/').next().unwrap_or(""), "powershell" | "powershell.exe" | "pwsh" | "pwsh.exe")
+    });
+    let encoded_flag = |t: &str| {
+        t == "-encodedcommand" || starts_powershell && matches!(t, "-enc" | "-e" | "-ec")
+    };
+    // FB F4: an encoded script is decoded and screened like any other command instead of always
+    // asking. A payload that cannot be decoded, or an encoded script inside an encoded script, asks.
+    // base64 is case sensitive: the same tokens in their original case.
+    let raw_tokens = command_tokens(
+        &args["argv"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")).unwrap_or_default());
+    for (i, t) in tokens.iter().enumerate() {
+        let original = raw_tokens.get(i).map(String::as_str).unwrap_or("");
+        let inline = if t.starts_with("-encodedcommand:") || starts_powershell && t.starts_with("-enc:") {
+            original.split_once(':').map(|(_, p)| p.to_string())
+        } else {
+            None
+        };
+        let payload = match inline {
+            Some(p) => Some(p),
+            None if encoded_flag(t) => Some(raw_tokens.get(i + 1).cloned().unwrap_or_default()),
+            None => None,
+        };
+        let Some(payload) = payload else { continue };
+        let decoded = if depth == 0 { decode_encoded(&payload) } else { None };
+        let Some(script) = decoded else {
+            return Some("Encoded command text could not be read, so it needs native review.");
+        };
+        let inner = serde_json::json!({"argv": [script], "cwd": args["cwd"]});
+        if let Some(reason) = command_screen_at(&inner, root, depth + 1) {
+            return Some(reason);
+        }
+    }
+    if has("iex") || has("invoke-expression") {
+        return Some("Command text runs a string as code (Invoke-Expression), which needs native review.");
     }
     // Inspect each statement separately. Dynamic/ambiguous deletion targets ask.
     for statement in text.split([';', '&', '|', '\n', '\r']) {
@@ -287,6 +324,11 @@ pub fn in_root(path: &Path, root: &Path) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+    fn encode(script: &str) -> String {
+        use base64::Engine;
+        let bytes: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
     #[test]
     fn command_screen_table_matches_and_non_matches() {
         let root = std::env::temp_dir().join(format!("pc-policy-{}", uuid::Uuid::new_v4()));
@@ -330,6 +372,45 @@ mod tests {
             (format!("rmdir /s \"{}\"", outside.display()), true),
             ("Remove-Item -Recurse $target".into(), true),
             ("Remove-Item -Recurse './trash'".into(), false),
+            // Ordinary work in yolo: a search under a folder named "profiles" must not ask.
+            ("Get-ChildItem -Recurse -File 'C:/Users/owner/AppData/Roaming/opendeck/profiles' | Select-String -Pattern 'llama'".into(), false),
+            ("Get-Content C:/work/app/config/secrets.example.md".into(), false),
+            ("Get-ChildItem C:/work/credentials-ui/src".into(), false),
+            ("Get-ChildItem 'C:/Users/owner/Documents/Vault notes'".into(), false),
+            ("Get-Content C:/Users/owner/keyboard.keymap; Write-Output \"a`tb\"".into(), false),
+            ("sed -e 's/a/b/' x.txt".into(), false),
+            ("docker run -e FOO=1 alpine true".into(), false),
+            ("Get-ChildItem 'C:/Users/owner/AppData/Local/Google/Chrome/User Data/Default'".into(), true),
+            ("Copy-Item C:/Users/owner/AppData/Roaming/Mozilla/Firefox/Profiles/x/logins.json C:/tmp".into(), true),
+            ("Get-ChildItem C:/Users/owner/AppData/Roaming/Microsoft/Protect".into(), true),
+            ("Get-ChildItem C:/Users/owner/AppData/Local/Microsoft/Vault".into(), true),
+            ("type C:/certs/server.pem".into(), true),
+            ("Get-Content \"C:/certs/my.key\"".into(), true),
+            ("cat ~/.ssh/config".into(), true),
+            ("Get-Content C:/Users/owner/.gnupg".into(), true),
+            ("powershell -e AAAA".into(), true),
+            ("pwsh.exe -ec AAAA".into(), true),
+            // FB F4: encoded scripts are decoded and judged like any other command.
+            (format!("powershell -NoProfile -EncodedCommand {}", encode("Get-ChildItem C:/work/app -Recurse")), false),
+            (format!("pwsh -enc {}", encode("Write-Output 'Build ok'")), false),
+            (format!("powershell -EncodedCommand:{}", encode("Get-ChildItem C:/work")), false),
+            (format!("powershell -EncodedCommand {}", encode("Get-Content C:/Users/owner/.ssh/id_rsa")), true),
+            (format!("powershell -EncodedCommand {}", encode("Format-Volume -DriveLetter D")), true),
+            (format!("powershell -enc {}", encode(&format!("powershell -enc {}", encode("Write-Output hi")))), true),
+            // FB F4: the short list that asks even in yolo.
+            ("Format-Volume -DriveLetter D -FileSystem NTFS".into(), true),
+            ("format D: /q".into(), true),
+            ("diskpart /s wipe.txt".into(), true),
+            ("bcdedit /set {current} safeboot minimal".into(), true),
+            ("shutdown /s /t 0".into(), true),
+            ("shutdown.exe /r".into(), true),
+            ("Restart-Computer -Force".into(), true),
+            ("vssadmin delete shadows /all /quiet".into(), true),
+            ("cipher /w:C:/".into(), true),
+            ("shutdown /a".into(), false),
+            ("Get-Volume".into(), false),
+            ("git format-patch -1 HEAD".into(), false),
+            ("vssadmin list shadows".into(), false),
         ];
         for (script, expected) in rows {
             let args = json!({"argv":["-NoProfile","-Command",script],"cwd":root});
@@ -352,6 +433,30 @@ mod tests {
                 protected("pc.read", &json!({"path":path}), None).is_some(),
                 "{path}"
             );
+        }
+        for path in [
+            r"C:\Users\owner\AppData\Roaming\opendeck\profiles",
+            r"C:\Users\owner\AppData\Roaming\opendeck\profiles\n3\Default.json",
+            r"C:\work\secrets-manager\README.md",
+            r"C:\work\credentials\form.tsx",
+            r"C:\Users\owner\Documents\Vault",
+            r"C:\Users\owner\AppData\Local\SomeApp\User Data\settings.json",
+            r"C:\Users\owner\keyboard.keymap",
+            r"C:\Users\owner\project.keys.md",
+        ] {
+            assert!(protected("pc.list", &json!({"path":path}), None).is_none(), "{path}");
+        }
+        for path in [
+            r"C:\Users\owner\.gnupg",
+            r"C:\Users\owner\AppData\Roaming\Mozilla\Firefox\Profiles\abc.default",
+            r"C:\Users\owner\AppData\Local\Microsoft\Edge\User Data",
+            r"C:\Users\owner\AppData\Roaming\Opera Software\Opera Stable",
+            r"C:\Users\owner\AppData\Roaming\Microsoft\Protect\S-1-5",
+            r"C:\Users\owner\NTUSER.DAT",
+            r"C:\certs\server.PFX",
+            r"C:\certs\tls.key",
+        ] {
+            assert!(protected("pc.read", &json!({"path":path}), None).is_some(), "{path}");
         }
         assert!(protected("pc.run", &json!({"argv":["anything"]}), None).is_none());
         assert!(protected("pc.write", &json!({"path":r"C:\task\hello.txt"}), None).is_none());

@@ -106,6 +106,45 @@ async def test_real_workflow_resolver_freezes_origin_face_and_model(registry, mo
         await runtime.resolve(connection, auth, args, definition, 'unused')
 
 
+@pytest.mark.parametrize('filed_in', ['none', 'same', 'other'])
+async def test_proposal_for_an_existing_project_does_not_need_the_chat_filed_in_it(registry, monkeypatch, tmp_path, filed_in):
+    # A rerun proposed from a new chat named an existing
+    # project and was refused twice as conversation_not_found. Real check_resources here.
+    project, origin, other = str(uuid.uuid4()), str(uuid.uuid4()), uuid.uuid4()
+    filed = {'none': None, 'same': uuid.UUID(project), 'other': other}[filed_in]
+
+    class Pool:
+        owned = True
+
+        async def fetchrow(self, sql, identifier, owner):
+            if owner != 'owner' or not self.owned:
+                return None
+            if 'FROM projects' in sql:
+                return {'id': identifier} if str(identifier) == project else None
+            return {'project_id': filed} if str(identifier) == origin else None
+
+    pool = Pool()
+    monkeypatch.setattr('core.portal_resources.load_folders', lambda root: [])
+    monkeypatch.setattr('core.tool_jobs.service.lane_root', lambda: tmp_path)
+    runtime = WorkflowRuntime(SimpleNamespace(store=SimpleNamespace(pool=pool)))
+    connection = SimpleNamespace(fetchrow=AsyncMock(return_value={
+        'face_id': 'assistant', 'backend_preference': 'deepseek_v4_flash', 'model_preference': 'model'}))
+    auth = Authority('lane', 'owner', 'owner', {}, 'portal')
+    definition = dict(inputs={}, workspace={'required': False}, authority={'checks': []}, stages=[])
+    args = dict(inputs={}, project_id=project, origin_conversation_id=origin)
+    # Past both ownership checks: the next refusal is the missing workspace folder of this fixture.
+    with pytest.raises(ExecutionError, match='workspace_not_found'):
+        await runtime.resolve(connection, auth, args, definition, 'unused')
+    # A conversation or project that is not the owner's is still refused.
+    with pytest.raises(ExecutionError, match='conversation_not_found'):
+        await runtime.resolve(connection, auth, {**args, 'origin_conversation_id': str(uuid.uuid4())}, definition, 'unused')
+    with pytest.raises(ExecutionError, match='project_not_found'):
+        await runtime.resolve(connection, auth, {**args, 'project_id': str(uuid.uuid4())}, definition, 'unused')
+    pool.owned = False
+    with pytest.raises(ExecutionError, match='project_not_found'):
+        await runtime.resolve(connection, auth, args, definition, 'unused')
+
+
 @pytest.mark.parametrize('face', ['assistant', 'planner', None])
 async def test_summary_uses_frozen_origin_face_and_legacy_default(registry, face):
     expected = face or 'assistant'

@@ -16,6 +16,8 @@ system_prompt: |
 preferred_backend: ""
 escalation_backend: ""
 allowed_tools:
+  - skill_list
+  - skill_view
   - bob_guide
   - fs_list
   - fs_read

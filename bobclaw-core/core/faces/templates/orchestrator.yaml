@@ -17,7 +17,23 @@ system_prompt: |
   - Hands-on building is the Builder's job and focused Python repair is the Fixer's. The user picks another agent in the Agents list, or the Assistant can offer a hand-off that the user starts with a click.
 preferred_backend: ""
 escalation_backend: ""
+core_tools:
+  - delegate
+  - work_catalog
+  - work_prepare
+  - work_start
+  - work_status
+  - work_cancel
+  - work_team_start
+  - work_run_status
+  - ask_operator
+  - skill_view
+  - bob_guide
+  - memory_recall
+  - get_server_time
 allowed_tools:
+  - delegate
+  - skill_manage
   - bob_guide
   - work_catalog
   - work_prepare

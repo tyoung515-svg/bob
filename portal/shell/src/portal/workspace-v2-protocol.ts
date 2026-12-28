@@ -187,6 +187,7 @@ export type Decision = {
   apply_reason: string;
 };
 export type JobAudit = ToolJobRow & {
+  about?: unknown;
   authority: JobAuthority;
   history: AuditEntry[];
   attachment: string | null;
@@ -199,6 +200,7 @@ export type JobAudit = ToolJobRow & {
   evidence: Record<string, unknown>;
   receipts: Receipts;
   proposal: {
+    about?: unknown;
     digest: string;
     file: string;
     files: ProposalFile[];
@@ -210,6 +212,7 @@ export type JobAudit = ToolJobRow & {
   next_cursor: WireInteger | null;
 };
 export type Proposal = {
+  about?: unknown;
   required_checks?: string[];
   checks_revision?: string;
   job_id: string;

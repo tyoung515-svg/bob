@@ -115,7 +115,7 @@ async def council_node(state: "dict") -> dict:
     # ``make_cost_fn()`` returned None). It now returns a per-token meter, so
     # ``session.total_cost_estimate`` is COMPUTED FROM THE RATE TABLE (same basis the
     # fusion path uses). This is an ESTIMATE, NOT a provider-metered draw (COST-1: the
-    # send seam drops real usage) — Travis must eyeball before any published number
+    # send seam drops real usage) — the owner must eyeball before any published number
     # leans on it.
     #
     # NO cross-node double-count: council_node (sequential shape) and synthesize_node

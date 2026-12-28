@@ -55,8 +55,12 @@ The MCP job contract (`core/worker/mcp_runner.py:main`) enrolls only the local
 `filesystem` and `browser` stdio servers, with no configured remote MCP URLs;
 `profiles.mcp` is therefore empty. Browser tool arguments are not remote-server
 configuration and cannot add allowed hosts. Public web browsing remains denied.
-Remote MCP transport is not implemented by that runner; adding it requires an
-enrolled server configuration/contract and a proxy-capable transport. Chromium
+The worker runner still has no remote MCP servers. Linked Bob servers use a
+separate path made directly by core to one owner-enrolled address, with a fixed
+tool snapshot. The owner enrolls it with bob-link; models and tool arguments
+cannot choose or alter its URL. Core validates and pins each connection address.
+This does not change the worker firewall, egress proxy, profiles or MCP runner,
+and gives the worker no new network route. Chromium
 and Node do not universally honor proxy environment variables, so environment
 injection alone is not evidence of functional remote browsing/MCP. No direct
 egress or fallback is enabled for programs which ignore the proxy.

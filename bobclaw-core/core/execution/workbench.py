@@ -178,6 +178,11 @@ class Workbench:
                 conversation=await c.fetchrow('SELECT backend_preference,model_preference FROM conversations WHERE id=$1 AND user_id=$2',uuid.UUID(args['conversation_id']),auth.owner)
             if not conversation:raise ExecutionError('not_found',404)
             preferences={'backend':conversation['backend_preference'],'model':conversation['model_preference']}
+        from core.lane_config import configured_mode
+        if configured_mode():
+            from core.agent_models import selection, require_selection
+            preferences, source = selection(args['mode'], **preferences)
+            require_selection(args['mode'], preferences, refresh=source == 'agent')
         binding=configured_binding(models,get_lane(),**preferences)
         team_id='direct-'+digest([args['project_id'],binding])[:24]
         definition={'schema_version':1,'id':team_id,'state':'saved','topology':LOOP_TOPOLOGY,

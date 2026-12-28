@@ -1,6 +1,6 @@
 # Contributing
 
-BoB 0.99.1 is a Windows desktop app preview with a Python server and a packaged
+BoB 0.99.2 is a desktop app and an Android app with a Python server and a packaged
 Linux runtime. Workflows and unattended runs remain previews. For installation
 use [AGENTS-SETUP.md](AGENTS-SETUP.md); the commands below are for development.
 
@@ -13,14 +13,16 @@ use [AGENTS-SETUP.md](AGENTS-SETUP.md); the commands below are for development.
 | `portal/shell/` | React/TypeScript UI, Tauri Rust host in `src-tauri/`, and UI harnesses in `harness/`. |
 | `portal/engine/` | Rust engine and integration tests; member of the `portal/` Cargo workspace. |
 | `portal-broker/` | Server-side standard-input/output broker used by the desktop app. |
+| `bob-android/` | The Android app: Kotlin, Jetpack Compose, unit tests, and `tools/` for checks on an emulator. |
+| `bobclaw-phone/` | The phone-link service that the runtime runs for each lane. |
 | `deploy/runtime/` | Runtime image, provisioning, systemd units, worker policy and Linux tests. |
 | `bobclaw-tui/` | Textual terminal client and pytest tests. |
-| `bobclaw-telegram/` | Telegram client of the gateway. |
+| `bobclaw-telegram/` | Telegram and Discord clients of the gateway. |
 | `bobclaw-claude-pipeline/` | Optional older Claude build-session service and its pytest suite. |
 | `deploy/systemd/`, `scripts/` | Deployment templates and launch/install helpers. Some target older layouts; use the current install guide. |
 | `init.sql`, `migrations/` | Postgres schema and journaled migrations. |
 | `docker-compose.yml` | Loopback-published datastores; not the full application runtime. |
-| `bobclaw-app/` | Earlier Kotlin app, incompatible with this release; retained until the mobile app is rebuilt. |
+| `bobclaw-app/` | Earlier Kotlin app, incompatible with this release; replaced by `portal/shell` and `bob-android`. |
 
 `install-bob.ps1` is a retired bootstrap that directs readers to the desktop
 installer. It is not a developer environment installer.
@@ -60,19 +62,21 @@ correctly. These Linux subshells return to the repository root after each suite:
 
 ```bash
 (cd bobclaw-core && "$BOB_DEV_PY" -m pytest tests -q)
-(cd bobclaw-gateway && PYTHONPATH="$BOB_DEV_ROOT/bobclaw-core" \
+(cd bobclaw-gateway && \
+  PYTHONPATH="$BOB_DEV_ROOT/bobclaw-core:$BOB_DEV_ROOT/bobclaw-core/tests" \
   "$BOB_DEV_PY" -m pytest tests -q)
 (cd bobclaw-tui && PYTHONPATH="$BOB_DEV_ROOT/bobclaw-core:$BOB_DEV_ROOT/bobclaw-tui" \
   "$BOB_DEV_PY" -m pytest tests -q)
 ```
 
+Some gateway tests share helpers with the core tests, so that folder is on the path too.
 PowerShell uses a semicolon between Python path entries and explicit directory
 restoration:
 
 ```powershell
 Push-Location bobclaw-core
 try { & $env:BOB_DEV_PY -m pytest tests -q } finally { Pop-Location }
-$env:PYTHONPATH = Join-Path $env:BOB_DEV_ROOT 'bobclaw-core'
+$env:PYTHONPATH = "$env:BOB_DEV_ROOT\bobclaw-core;$env:BOB_DEV_ROOT\bobclaw-core\tests"
 Push-Location bobclaw-gateway
 try { & $env:BOB_DEV_PY -m pytest tests -q } finally { Pop-Location }
 $env:PYTHONPATH = "$env:BOB_DEV_ROOT\bobclaw-core;$env:BOB_DEV_ROOT\bobclaw-tui"
@@ -107,22 +111,36 @@ Do not run them against a working installation just to collect unit-test results
 
 ### What to expect
 
-Not every test passes on a clean checkout yet. Part of the suite was written against
-the packaged runtime and assumes its users, paths and helper programs. Measured for
-0.99.1 on a fresh Ubuntu 24.04 with Python 3.12, using the commands above:
+Not every test passes on a clean checkout yet. Some tests still check older texts, defaults or
+lists, and part of the suite assumes the packaged runtime's users, paths and helper programs.
+These numbers are for **0.99.2**, measured on Linux with Python 3.13, without a database, using
+the commands above:
 
-| Suite | Passed | Failed or errored |
-| --- | ---: | ---: |
-| Core | 6510 | 64 |
-| Gateway | 987 | 54 |
-| Terminal client | 142 | 2 |
-| Runtime, as an ordinary user | 220 | 66 |
-| Runtime, as root | 361 | 1 |
-| App engine (`portal/Cargo.toml`, Linux) | 193 | 32 |
-| App host (`portal/shell/src-tauri`, Windows) | 169 | 0 |
+| Suite | Passed | Known failures | Skipped |
+| --- | ---: | ---: | ---: |
+| Core | 8150 | 74 | 115 |
+| Gateway | 1698 | 10 | 617 |
+| Terminal client | 144 | 0 | 0 |
+| Optional pipeline | 132 | 0 | 0 |
+| Runtime, as an ordinary user | 297 | 93 | 79 |
+| App engine (`portal/Cargo.toml`), with `--no-fail-fast` | 224 | 1 | 0 |
+| App host (`portal/shell/src-tauri`), on Linux | 271 | 9 | 13 |
 
-Judge a change by comparison: run the suite on the unchanged tree first, then on your
-change, and add no new failures. One app-host test,
+Not measured again for 0.99.2: the runtime tests as root (0.99.1: 361 passed, 1 failed) and
+every suite on Windows (0.99.1: the app host passed all of its 169 tests). Most of the skipped
+gateway tests need Postgres; they run when `WORKFLOW_TEST_POSTGRES_URL` names a test database
+that may be overwritten.
+
+The known failures of core and gateway are listed by name in `tests/known_failures.txt` of
+each of the two. Pytest and the GitHub workflow report them as expected failures
+(`xfailed`), so any `FAILED` line there is new. Core also has 21 older expected failures in
+its `conftest.py`. When you repair a test, delete its line.
+`test_wf1_workflow_shell_admission` is sensitive to timing: it can fail on a busy machine
+and passes when run alone. The workflow's Windows job reports its result but does not turn
+the run red yet.
+
+For the other suites, judge a change by comparison: run the suite on the unchanged tree first,
+then on your change, and add no new failures. One app-host test,
 `runtime_upgrade_staging_deadline_covers_blocked_pipe_writes`, is sensitive to timing
 and can fail on a busy machine; it passes when run alone. Making every suite pass on a
 clean checkout is planned before 1.0.
@@ -164,6 +182,18 @@ mocked DOM/transport behavior, not a live WSL import, SSH connection or provider
 sign-in. For a production frontend build run `npm run build`; for the native app
 build use `npm run tauri -- build`. A native build alone does not assemble a
 Windows installer containing a matching runtime bundle.
+
+## Android app
+
+You need JDK 21 and the SDK parts listed in [bob-android/README.md](bob-android/README.md).
+
+```bash
+cd bob-android
+./build.sh                          # debug app
+./build.sh :app:testDebugUnitTest   # unit tests, no phone needed
+```
+
+The unit tests do not cover a real phone, a real network change or a battery saver.
 
 ## Changes and review
 

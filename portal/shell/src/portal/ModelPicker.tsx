@@ -1,4 +1,5 @@
-import type { Catalog, ModelEntry } from './portal-protocol';
+import type { ReactNode } from 'react';
+import type { Catalog, ConversationPreferences, ModelEntry } from './portal-protocol';
 import { pinRefusal, type ChatPin } from './portal-state';
 
 export function providerName(row: ModelEntry): string {
@@ -26,9 +27,10 @@ export function modelName(pin: ChatPin, catalog: Catalog | null): string {
   return (row ? providerName(row) : pin.backend) + ' / ' + (choice?.label || pin.model);
 }
 
-export function ModelPicker({id, catalog, pin, defaultName, defaultModel, disabled, onChange, onRefresh, compact = false}: {
+export function ModelPicker({id, catalog, pin, defaultName, defaultModel, disabled, onChange, onRefresh, compact = false, children}: {
   id: string; catalog: Catalog | null; pin: ChatPin | null; defaultName: string | null; defaultModel?: string | null;
   disabled: boolean; onChange: (pin: ChatPin | null) => void; compact?: boolean; onRefresh?: () => void;
+  children?: ReactNode;
 }) {
   const rows = catalog?.models ?? [];
   const row = pin ? rows.find(row => row.backend === pin.backend) : undefined;
@@ -47,7 +49,7 @@ export function ModelPicker({id, catalog, pin, defaultName, defaultModel, disabl
             const pick = selected?.available ? defaultPick(selected) : null;
             if (pick) onChange(pick);
           }}>
-          <option value="">{!rows.length && catalog && !catalog.backends.length ? 'No model set up' : 'Default · ' + (defaultName ?? 'server/project default')}</option>
+          <option value="">{!rows.length && catalog && !catalog.backends.length ? 'No model set up' : 'Default · ' + (defaultName ?? 'Default model')}</option>
           {pin && !row && <option value={pin.backend} disabled>{pin.backend} · not offered now</option>}
           {rows.map((row, index) => {
             const reason = !row.available ? row.reason ?? 'not available right now' : pinRefusal(row) ?? (!defaultPick(row) ? 'no default model offered' : null);
@@ -59,7 +61,7 @@ export function ModelPicker({id, catalog, pin, defaultName, defaultModel, disabl
       </label>
       <label htmlFor={modelId}>
         <span>Model for next turn</span>
-        {!pin ? <output id={modelId} aria-label="Model for next turn" title={defaultModel ?? undefined}>{defaultModel ?? 'server/project default'}</output> :
+        {!pin ? <output id={modelId} aria-label="Model for next turn" title={defaultModel ?? undefined}>{defaultModel ?? 'Default model'}</output> :
           <select id={modelId} aria-label="Model for next turn" value={pin.model} disabled={disabled || !row?.available || !!pinRefusal(row) || choices.length <= 1 && offered}
             onChange={e => {
               if (disabled || !row?.available || pinRefusal(row)) return;
@@ -70,7 +72,74 @@ export function ModelPicker({id, catalog, pin, defaultName, defaultModel, disabl
             {choices.map(choice => <option key={choice.model} value={choice.model}>{choice.label || choice.model}{choice.default ? ' · default' : ''}</option>)}
           </select>}
       </label>
+      {children}
     </div>
-    {onRefresh && <button type="button" onClick={onRefresh}>Refresh models</button>}
+    {onRefresh && <button type="button" className="refresh-icon" title="Refresh models" aria-label="Refresh models" onClick={onRefresh}><span className="sr-only">Refresh models</span></button>}
+  </div>;
+}
+
+export function choiceName(prefs: ConversationPreferences, item: {name?:string|null;label:string}) {
+  return item.name && prefs.choices.filter(choice => choice.name === item.name).length <= 1 ? item.name : item.label;
+}
+
+export function ConversationModelPicker({ id, shared, preferences, disabled, onChange, onRefresh, compact = false, children }: {
+  id: string; shared?: boolean; preferences: ConversationPreferences | null; disabled: boolean;
+  onChange: (pin: ChatPin | null) => void; onRefresh: () => void; compact?: boolean; children?: ReactNode;
+}) {
+  const effective = preferences?.effective;
+  const choices = preferences?.choices ?? [];
+  const value = (backend: string | null, model: string | null) => JSON.stringify([backend, model]);
+  const current = effective?.source === 'conversation' ? value(effective.backend, effective.model) : '';
+  const offered = choices.some(choice => value(choice.backend, choice.model) === current);
+  if (shared && preferences && effective) {
+    const automatic = preferences.automatic;
+    const automaticName = automatic && choiceName(preferences, automatic);
+    return <div className="chat-choices">
+      <strong>For this chat, from the next reply</strong>
+      <div role="group" aria-label="Model" id={id}>
+        <button type="button" disabled={disabled} aria-pressed={!current} onClick={() => onChange(null)}>
+          Automatic{automaticName && <small>{automaticName}</small>}
+        </button>
+        {current && !offered && <button type="button" disabled aria-pressed="true">
+          {choiceName(preferences,effective)}<small>{effective.reason ?? 'No longer offered'}</small>
+        </button>}
+        {choices.map(choice => {
+          const key = value(choice.backend, choice.model);
+          const where = choice.where === 'home' ? 'At home' : choice.where === 'online' ? 'Online' : '';
+          const hint = [where, choice.reason || (!choice.available && 'Unavailable')].filter(Boolean).join(' · ');
+          return <button type="button" key={key} disabled={disabled || !choice.available} aria-pressed={current === key}
+            onClick={() => onChange({backend:choice.backend,model:choice.model})}>
+            {choiceName(preferences,choice)}{hint && <small>{hint}</small>}
+          </button>;
+        })}
+      </div>
+      {children}
+      <button type="button" onClick={onRefresh}>Refresh models</button>
+    </div>;
+  }
+  return <div className={'provider-model-picker' + (compact ? ' chat-model-picker' : '')}>
+    <div className="provider-model-controls conversation-model-controls">
+      <label htmlFor={id}>
+        <span>Model</span>
+        <select id={id} data-testid={compact ? 'model-routing-entry' : undefined} value={current}
+          disabled={disabled || !preferences} title={effective?.reason ?? effective?.label}
+          onChange={event => {
+            if (!event.currentTarget.value) { onChange(null); return; }
+            const choice = choices.find(choice => choice.available && value(choice.backend, choice.model) === event.currentTarget.value);
+            if (choice) onChange({ backend: choice.backend, model: choice.model });
+          }}>
+          <option value="">{!effective ? 'Conversation model' : current ? 'Use default' : effective.label + ' · default'}</option>
+          {current && !offered && <option value={current} disabled>{effective?.label} · {effective?.reason ?? 'no longer offered'}</option>}
+          {choices.map(choice => {
+            const key = value(choice.backend, choice.model);
+            return <option key={key} value={key} disabled={!choice.available}>
+              {key === current ? effective?.label : choice.label}{!choice.available ? ' · unavailable: ' + (choice.reason ?? 'provider unavailable') : ''}
+            </option>;
+          })}
+        </select>
+      </label>
+      {children}
+    </div>
+    <button type="button" className="refresh-icon" title="Refresh models" aria-label="Refresh models" onClick={onRefresh}><span className="sr-only">Refresh models</span></button>
   </div>;
 }

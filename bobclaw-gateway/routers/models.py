@@ -5,6 +5,9 @@ from app_state import get_user_session
 from config import config
 
 router = web.RouteTableDef()
+from routers.agent_models import router as agent_model_router
+for route in agent_model_router:
+    router.route(route.method, route.path)(route.handler)
 
 
 async def _proxy_json(method: str, path: str):
@@ -34,7 +37,9 @@ async def validate_chat_pin(backend, model):
     try:
         rows = await _proxy_json('GET', '/api/models/available')
     except web.HTTPException:
-        raise ValueError('Cannot check the offered models while the model service is unavailable. Refresh models and try again.') from None
+        from core.backends.provider_failure import ModelChoiceError
+        raise ModelChoiceError('Cannot check the offered models while the model service is unavailable. Refresh models and try again.',
+                               failure_code='model_unreachable') from None
     validate_pin(rows, normalize_backend(backend), model)
 
 

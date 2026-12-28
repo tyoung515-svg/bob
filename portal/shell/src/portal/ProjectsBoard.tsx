@@ -1,10 +1,21 @@
+import { TimedNotice } from './TimedNotice';
+import { PageRow } from './PageRow';
+import { Avatar } from './AgentList';
+import { faceLabel } from './workflow-library';
+import { ListState } from './ListState';
 import { ReadFaultText } from './provider-restart';
 // Projects as a Kanban board (owner request 2026-11-02). Agent teams are the
 // workers; a PM agent works this screen with the owner in the right column.
-// Cards are the server's projects; their columns are kept on this PC.
-import { useCallback, useEffect, useState } from 'react';
+import { changed, workError, type WorkDesk } from './work-desk';
+import { TaskList, dueLabel } from './WorkControls';
+import { stages, word } from './look/resolve';
+import { looks, useLook } from './look/store';
+import type { Column as Stage } from './work-protocol';
+const stage=(id:Column):Stage=>id==='doing'?'in_progress':id;
+const column=(id:Stage|null):Column=>id==='in_progress'?'doing':id??'backlog';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PortalClient } from './portal-client';
-import { toPortalError, txt } from './portal-protocol';
+import { portalMessage, toPortalError, txt } from './portal-protocol';
 import type { Catalog, Conversation, Identity, PortalError, Project } from './portal-protocol';
 import { ownerEligible } from './durable-runs';
 import { ProjectBudget } from './ProjectBudget';
@@ -18,7 +29,7 @@ type SortKey = 'name' | 'status' | 'sessions' | 'updated';
 const COLUMN_RANK: Record<Column, number> = { backlog: 0, planned: 1, doing: 2, review: 3, done: 4 };
 
 export function ProjectsBoard({
-  client,
+  client,desk,openApp,offers,
   store,
   conversations,
   openConversationId,
@@ -29,6 +40,9 @@ export function ProjectsBoard({
   catalog, identity, scope = '',
 }: {
   client: PortalClient;
+  offers?: string[];
+  desk?: WorkDesk|null;
+  openApp?:(id:string)=>void;
   catalog?: Catalog | null;
   identity?: Identity | null;
   scope?: string;
@@ -42,8 +56,31 @@ export function ProjectsBoard({
   onOpenSession: (id: string) => void;
   onAssigned: () => void;
 }) {
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [board, setBoard] = useState<Board>(EMPTY_BOARD);
+  const options = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    function outside(e: MouseEvent) {
+      const menu = options.current;
+      if (menu?.open && !menu.contains(e.target as Node)) menu.open = false;
+    }
+    function escape(e: KeyboardEvent) {
+      const menu = options.current;
+      if (menu?.open && e.key === 'Escape') {
+        menu.open = false;
+        menu.querySelector('summary')?.focus();
+      }
+    }
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('click', outside, true);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('click', outside, true);
+      document.removeEventListener('keydown', escape);
+    };
+  }, []);
+  const [loading,setLoading] = useState(true);
+  const [legacyProjects, setProjects] = useState<Project[]>([]);
+  const [legacyBoard, setBoard] = useState<Board>(EMPTY_BOARD);
   const [error, setError] = useState<PortalError | null>(null);
   const [message, setMessage] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
@@ -51,64 +88,137 @@ export function ProjectsBoard({
   const [over, setOver] = useState<Column | null>(null);
   const [search, setSearch] = useState('');
   const [newName, setNewName] = useState('');
+  const [projectId, setProjectId] = useState(() => crypto.randomUUID());
   const [edit, setEdit] = useState<{ name: string; description: string; instructions: string } | null>(null);
+  const [opened,setOpened] = useState(edit);
   const [busy, setBusy] = useState(false);
   // Board or a plain list of the same server projects; nothing is added to the list that the server did not return.
   const [layout, setLayout] = useState<'board' | 'list'>('board');
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: 'updated', desc: true });
 
+  const {look,patch,safe,narrowTabs}=useLook();
+  const snapshot=desk?.store.snapshot;
+  const shared=snapshot?.projects;
+  const offline=!!desk && !desk.online;
+  const detail=snapshot?.project?.id===selected?snapshot.project:null;
+  const allProjects:Project[]=shared?.map(p=>({...p,description:p.description??'',
+    instructions:detail?.id===p.id?detail.instructions??'':''}))??legacyProjects;
+  const canRestore = desk?.has('projects.restore') ?? offers?.includes('projects.restore');
+  const [archived,setArchived] = useState<Project[]>([]);
+  const [archiveVersion,refreshArchive] = useState(0);
+  useEffect(()=>{
+    let active = true;
+    if (canRestore && !offline) void client.archivedProjects().then(
+      rows=>{ if (active) setArchived(rows); },
+      ()=>{ if (active) setArchived([]); }); // Older brokers reject the filter.
+    return ()=>{ active = false; };
+  },[client,canRestore,offline,archiveVersion]);
+  const projects = allProjects.filter(p=>!p.is_archived && p.status!=='archived');
+  const [undoArchive,setUndoArchive] = useState<Project|null>(null);
+  const board:Board=shared?{columns:Object.fromEntries(shared.map(p=>[p.id,column(p.board_column)])),
+    order:shared.filter(p=>p.board_column).sort((a,b)=>a.board_position!-b.board_position!).map(p=>p.id)}:legacyBoard;
+  const all=COLUMNS.map(c=>({...c,label:word(safe?{}:patch,narrowTabs?'narrow':'wide','board.'+stage(c.id),looks.device)||c.label}));
+  const visible=stages(look).map(id=>all.find(c=>stage(c.id)===id)!);
+  const shift=(id:Column,by:number)=>desk?visible[visible.findIndex(c=>c.id===id)+by]?.id:shiftColumn(id,by);
+  useEffect(()=>{setEdit(null);desk?.selectProject(selected??undefined);},[desk,selected]);
+  function info(id:string) {
+    const card=shared?.find(p=>p.id===id);
+    if(!card) return null;
+    return <>
+      {card.next_task && <span>{card.next_task.title}</span>}
+      <small>{card.tasks.open} open{card.due && ' · '+dueLabel(card.due,look.thread.clock)}</small>
+      {card.activity && <small className="work-activity">{card.activity.is==='needs_you'?'Needs you':'Working'}</small>}
+    </>;
+  }
   const load = useCallback(async () => {
+    if(desk) return desk.refresh();
+    setLoading(true);
     setError(null);
     try {
       setProjects((await client.projects()).items);
     } catch (e) {
       setError(toPortalError(e));
-    }
-  }, [client]);
+    } finally { setLoading(false); }
+  }, [client,desk]);
 
   useEffect(() => {
+    if(desk) return;
     void load();
     store
       .load()
       .then(setBoard)
-      .catch((e: unknown) => setMessage(`The board layout could not be read: ${String(e)}`));
-  }, [load, store]);
+      .catch((e: unknown) => setMessage(`The board layout could not be read: ${portalMessage(e)}`));
+  }, [desk,load,store]);
 
-  async function place(id: string, column: Column) {
+  async function place(id: string, column: Column, before_id:string|null=null) {
+    if(desk) {
+      if(!desk.can('projects.board') || before_id===id) return;
+      const count=shared?.find(x=>x.id===id)?.tasks.open??0;
+      const label=column==='done' ? 'Moved to Done. '+count+' '+(count===1?'task stays':'tasks stay')+' open.' : 'Project moved.';
+      await desk.apply(label,()=>desk.store.move(id,{column:stage(column),before_id}));
+      return;
+    }
     const next = moveCard(board, id, column);
     setBoard(next);
     try {
       await store.save(next);
     } catch (e) {
-      setMessage(`Not saved: ${String(e)}`);
+      setMessage(`Not saved: ${portalMessage(e)}`);
     }
+  }
+
+  async function archive(project:Project, restore=false) {
+    setBusy(true);
+    setError(null);
+    try {
+      if (restore) await client.projectRestore(project.id);
+      else await client.projectDelete(project.id);
+      setSelected(null);
+      refreshArchive(n=>n+1);
+      setUndoArchive(restore ? null : project);
+      setMessage(restore ? 'Project brought back.' : '');
+      await load();
+      onAssigned();
+    } catch(e) { setError(toPortalError(e)); }
+    finally { setBusy(false); }
   }
 
   async function create() {
     const name = newName.trim();
-    if (!name) return;
+    if (!name || busy || (desk && !desk.can('projects.create'))) return;
     setBusy(true);
+    setError(null);
     try {
-      const result = await client.projectSave({ name, description: '', instructions: '' });
+      // Preserve the request ID if a reply is lost after the project was created.
+      const result = desk
+        ? await client.projectCreate({ id:projectId, name, board_column: 'backlog' })
+        : await client.projectSave({ name, description: '', instructions: '' });
+      setProjectId(crypto.randomUUID());
       setNewName('');
       await load();
       if (result.project) {
-        await place(result.project.id, 'backlog');
+        if(!desk) await place(result.project.id, 'backlog');
         setSelected(result.project.id);
       }
       setMessage(`Created “${name}” on the server.`);
     } catch (e) {
-      setError(toPortalError(e));
+      const fault = toPortalError(e);
+      setError(desk ? { ...fault, detail: workError(e) } : fault);
     } finally {
       setBusy(false);
     }
   }
 
   async function saveEdit(project: Project) {
-    if (!edit) return;
+    if (!edit || !opened) return;
+    setError(null);
     setBusy(true);
     try {
-      await client.projectSave({ id: project.id, name: edit.name, description: edit.description, instructions: edit.instructions });
+      if (desk) {
+        const patch = changed(opened, edit);
+        if (Object.keys(patch).length) await client.projectUpdate(project.id,patch);
+      }
+      else await client.projectSave({ id: project.id, name: edit.name, description: edit.description, instructions: edit.instructions });
       setEdit(null);
       await load();
       setMessage(`Saved “${edit.name}” on the server.`);
@@ -142,14 +252,25 @@ export function ProjectsBoard({
 
   const needle = search.trim().toLowerCase();
   const shown = projects.filter((project) => !needle || `${project.name} ${project.description}`.toLowerCase().includes(needle));
+  function sessionSummary(project:Project) {
+    const count=project.conversation_count ?? conversations.filter(c=>c.project_id===project.id).length;
+    const time=project.updated_at ? ago(project.updated_at) : '';
+    const full=time.replace(/^(\d+)([mhd])$/,(_,n,u:string)=>n+' '+({m:'minute',h:'hour',d:'day'} as Record<string,string>)[u]+(n==='1'?'':'s')+' ago');
+    return count+' '+(count===1?'session':'sessions')+(full?', last used '+full:'');
+  }
   const current = projects.find((project) => project.id === selected) ?? null;
-  const sessions = current ? conversations.filter((row) => row.project_id === current.id) : [];
+  const sessions = [...new Map([...(detail?.chats??[]), ...conversations.filter(row=>row.project_id===current?.id)].map(c=>[c.id,c])).values()];
 
+  const controls = current && !offline && <><ProjectBudget simple={look.detail==='simple'} key={`${scope}:${current.id}`} client={client} catalog={catalog} scope={scope} projectId={current.id} owner={ownerEligible(identity, catalog)} />
+          <BuilderNetworkSettings key={`network:${scope}:${current.id}`} client={client} catalog={catalog} scope={scope} projectId={current.id} conversationId={sessions[0]?.id} owner={ownerEligible(identity, catalog)} />
+          </>;
   return (
-    <section className="board" aria-label="Projects board">
+    <section data-look="board" data-id="projects" className={desk?"board work-board":"board"} aria-label="Projects board">
       <header className="cal-toolbar">
         <h2 className="cal-title">Projects</h2>
-        <small className="subtle">{projects.length} on the server</small>
+        <span className="spacer" /><details ref={options} className="project-options"><summary>More</summary><div>
+        {canRestore && !!archived.length && <section><h3>Archived projects</h3>{archived.map(project=>
+          <p key={project.id}>{project.name} <button disabled={busy || offline} onClick={()=>void archive(project,true)}>Bring it back</button></p>)}</section>}
         <div className="seg" role="group" aria-label="Projects layout">
           <button type="button" aria-pressed={layout === 'board'} onClick={() => setLayout('board')}>
             Board
@@ -175,19 +296,22 @@ export function ProjectsBoard({
           }}
         >
           <input aria-label="New project name" placeholder="New project name" value={newName} onChange={(e) => setNewName(e.target.value)} />
-          <button disabled={busy || !newName.trim()}>Add</button>
+          <button disabled={busy || !newName.trim() || !!desk&&!desk.can('projects.create')}>Add</button>
         </form>
-        <button type="button" className="primary" onClick={() => onAskPm(boardSummary(board, projects))}>
-          Ask the PM…
+        </div></details>
+        <button type="button" className="primary" disabled={offline} onClick={() => onAskPm(boardSummary(board, projects))}>
+          Ask the project manager…
         </button>
       </header>
-      {error && (
+      {!projects.length && <ListState loading={desk?desk.loading:loading} failed={error} retry={load}>No projects yet.{' '}
+        <button type="button" onClick={()=>{ if (options.current) { options.current.open = true; options.current.querySelector<HTMLInputElement>('.board-new input')?.focus(); } }}>Add a project</button></ListState>}
+      {!!projects.length && error && (
         <p role="alert" className="fault-inline">
-          <ReadFaultText client={client} error={error} fallback={<><code>{error.code}</code> {error.detail}</>} />
+          {desk ? workError(error) : <ReadFaultText client={client} error={error} />}
         </p>
       )}
 
-      {layout === 'list' && (
+      {!!projects.length && layout === 'list' && (
         <div className="project-list">
           {shown.length ? (
             <table>
@@ -232,12 +356,12 @@ export function ProjectsBoard({
                       </td>
                       <td>
                         <select
-                          aria-label={`Status of ${project.name}`}
+                          disabled={offline} aria-label={`Status of ${project.name}`}
                           value={columnOf(board, project.id)}
                           onClick={(event) => event.stopPropagation()}
                           onChange={(event) => void place(project.id, event.target.value as Column)}
                         >
-                          {COLUMNS.map((column) => (
+                          {all.map((column) => (
                             <option key={column.id} value={column.id}>
                               {column.label}
                             </option>
@@ -250,7 +374,7 @@ export function ProjectsBoard({
                       <td>
                         <button
                           type="button"
-                          onClick={(event) => {
+                          disabled={offline} onClick={(event) => {
                             event.stopPropagation();
                             pickUp(project);
                           }}
@@ -272,12 +396,12 @@ export function ProjectsBoard({
         </div>
       )}
 
-      <div className="board-columns" hidden={layout !== 'board'}>
-        {COLUMNS.map((column) => {
+      <div className="board-columns" style={{gridTemplateColumns:"repeat("+visible.length+", minmax(max(142px,9em),1fr))"}} hidden={!projects.length || layout !== 'board'}>
+        {visible.map((column) => {
           const cards = cardsIn(board, shown, column.id);
           return (
             <div
-              key={column.id}
+              key={column.id} data-id={stage(column.id)}
               className={`board-column ${column.id}${over === column.id ? ' over' : ''}`}
               onDragOver={(event) => {
                 event.preventDefault();
@@ -286,7 +410,7 @@ export function ProjectsBoard({
               onDragLeave={() => setOver((now) => (now === column.id ? null : now))}
               onDrop={(event) => {
                 event.preventDefault();
-                const id = event.dataTransfer.getData('text/plain') || dragging;
+                const id = desk ? dragging : event.dataTransfer.getData('text/plain') || dragging;
                 setOver(null);
                 setDragging(null);
                 if (id) void place(id, column.id);
@@ -294,14 +418,19 @@ export function ProjectsBoard({
             >
               <header title={column.hint}>
                 <h3>{column.label}</h3>
-                <small>{cards.length}</small>
+                <small>{desk?cards.reduce((sum,p)=>sum+(shared?.find(c=>c.id===p.id)?.tasks.open??0),0)+' open':cards.length}</small>
               </header>
               <div className="board-cards">
                 {cards.map((project) => (
                   <article
                     key={project.id}
                     className={`board-card${selected === project.id ? ' selected' : ''}${dragging === project.id ? ' dragging' : ''}`}
-                    draggable
+                    draggable={!offline}
+                    onDrop={desk?event=>{
+                      event.preventDefault();event.stopPropagation();
+                      if(dragging) void place(dragging,column.id,project.id);
+                      setDragging(null);setOver(null);
+                    }:undefined}
                     onDragStart={(event) => {
                       event.dataTransfer.setData('text/plain', project.id);
                       setDragging(project.id);
@@ -310,34 +439,32 @@ export function ProjectsBoard({
                   >
                     <button type="button" className="card-main" onClick={() => setSelected(selected === project.id ? null : project.id)}>
                       <strong>{txt(project.name, 'Untitled project')}</strong>
-                      {project.description && <span className="card-desc">{project.description}</span>}
+                      {desk ? info(project.id) : <>{project.description && <span className="card-desc">{project.description}</span>}
                       <small>
-                        {project.conversation_count} session{project.conversation_count === 1 ? '' : 's'}
-                        {project.updated_at ? ` · ${ago(project.updated_at)}` : ''}
-                        {project.default_face_id ? ` · ${project.default_face_id}` : ''}
-                      </small>
+                        {column.label} · {sessionSummary(project)}
+                      </small></>}
                     </button>
                     <div className="card-actions">
                       <button
                         type="button"
                         aria-label="Move left"
-                        disabled={!shiftColumn(column.id, -1)}
+                        disabled={offline||!shift(column.id, -1)}
                         onClick={() => {
-                          const to = shiftColumn(column.id, -1);
+                          const to = shift(column.id, -1);
                           if (to) void place(project.id, to);
                         }}
                       >
                         ◂
                       </button>
-                      <button type="button" className="pick" onClick={() => pickUp(project)} title="Open a PM session for this project">
+                      <button type="button" disabled={offline} className="pick" onClick={() => pickUp(project)} title="Open a PM session for this project">
                         Pick up
                       </button>
                       <button
                         type="button"
                         aria-label="Move right"
-                        disabled={!shiftColumn(column.id, 1)}
+                        disabled={offline||!shift(column.id, 1)}
                         onClick={() => {
-                          const to = shiftColumn(column.id, 1);
+                          const to = shift(column.id, 1);
                           if (to) void place(project.id, to);
                         }}
                       >
@@ -358,26 +485,38 @@ export function ProjectsBoard({
           <header>
             <h3>{txt(current.name, 'Untitled project')}</h3>
             <small className="subtle">
-              {COLUMNS.find((row) => row.id === columnOf(board, current.id))?.label} · <code>{current.id}</code>
+              {desk?<label>Move to<select disabled={offline} value={columnOf(board,current.id)}
+                onChange={e=>void place(current.id,e.target.value as Column)}>
+                {all.map(c=><option key={c.id} value={c.id}>{c.label}</option>)}</select></label>:
+                <>{COLUMNS.find((row) => row.id === columnOf(board, current.id))?.label} · <code>{current.id}</code></>}
             </small>
             <span className="spacer" />
-            <button type="button" className="primary" onClick={() => pickUp(current)}>
+            <button type="button" className="primary" disabled={offline} onClick={() => pickUp(current)}>
               Pick up with the PM
             </button>
+            {!edit && canRestore && (desk ? desk.has('projects.delete') : offers?.includes('projects.delete')) && <button type="button" disabled={busy || offline}
+              onClick={()=>void archive(current)}>Archive project</button>}
             {!edit && (
-              <button type="button" onClick={() => setEdit({ name: current.name, description: current.description, instructions: current.instructions })}>
+              <button type="button" disabled={!!desk&&(!detail||!desk.can('projects.update'))} onClick={() => {
+                const initial = { name: current.name, description: current.description, instructions: current.instructions };
+                setOpened(initial);
+                setEdit(initial);
+              }}>
                 Edit
               </button>
             )}
-            <button type="button" onClick={() => void assignOpen(current)} disabled={busy || !openConversationId} title="Moves the chat session open on the right into this project">
+            <button type="button" onClick={() => void assignOpen(current)} disabled={busy || !openConversationId || !!desk&&!desk.can('conversations.assign_project')} title="Moves the chat session open on the right into this project">
               Add open chat to project
             </button>
             <button type="button" className="link" onClick={() => setSelected(null)}>
               Close
             </button>
           </header>
-          <ProjectBudget key={`${scope}:${current.id}`} client={client} catalog={catalog} scope={scope} projectId={current.id} owner={ownerEligible(identity, catalog)} />
-          <BuilderNetworkSettings key={`network:${scope}:${current.id}`} client={client} catalog={catalog} scope={scope} projectId={current.id} conversationId={sessions[0]?.id} owner={ownerEligible(identity, catalog)} />
+          {desk?.has('tasks.list') && <TaskList key={current.id} desk={desk} project={current.id} chats={conversations} openChat={onOpenSession}/>}
+          {detail?.app && <button className="link" onClick={()=>openApp?.(detail.app!.id)}>Open {detail.app.name} in Library</button>}
+          {detail?.files && <details><summary>Files · {detail.files.items.length}{detail.files.more?'+':''}</summary>
+            {detail.files.items.map(f=><p key={f.path}>{f.name}</p>)}</details>}
+          {look.detail === 'pro' && controls}
           {edit ? (
             <form
               className="board-edit"
@@ -393,7 +532,7 @@ export function ProjectsBoard({
               <label htmlFor="board-instr">Instructions for the agents</label>
               <textarea id="board-instr" rows={4} value={edit.instructions} onChange={(e) => setEdit({ ...edit, instructions: e.target.value })} />
               <div className="row-actions">
-                <button className="primary" disabled={busy || !edit.name.trim()}>
+                <button className="primary" disabled={offline || busy || !edit.name.trim()}>
                   Save to server
                 </button>
                 <button type="button" onClick={() => setEdit(null)}>
@@ -415,27 +554,34 @@ export function ProjectsBoard({
                   <ul className="board-sessions">
                     {sessions.map((row) => (
                       <li key={row.id}>
-                        <button type="button" className="link" onClick={() => onOpenSession(row.id)}>
-                          {txt(row.title, 'Untitled session')}
-                        </button>{' '}
-                        <small className="subtle">
-                          {row.face_id ?? 'Bob'} · {ago(String(row.updated_at ?? row.created_at ?? ''))}
-                        </small>
+                        <PageRow disabled={offline} item={{
+                          title:txt(row.title, 'Untitled session'),
+                          note:(row.face_id ? faceLabel(row.face_id) : 'Bob') + (row.running ? ' · Working' : ''),
+                          state:ago(String(row.updated_at ?? row.created_at ?? '')),
+                          open:()=>onOpenSession(row.id),
+                        }}>
+                          <Avatar agent={{key:row.face_id ?? '',name:row.face_id ? faceLabel(row.face_id) : 'Bob'}} size={26} status={row.running?'working':'idle'}/>
+                        </PageRow>
                       </li>
                     ))}
                   </ul>
                 ) : (
-                  <p className="subtle">No sessions yet. Pick it up to start one with the PM.</p>
+                  <p className="subtle">No sessions yet. Pick it up to start one with the project manager.</p>
                 )}
               </div>
             </div>
           )}
+          {look.detail === 'simple' && controls && ownerEligible(identity,catalog) &&
+            <details><summary>For experts</summary>{controls}</details>}
         </section>
       )}
-      <p className="cal-message">
-        {message ||
-          'Drag cards between columns or use ◂ ▸. Pick up a project to work it with the PM on the right; agent teams do the work. Columns are saved on this PC; projects live on the server.'}
-      </p>
+      {undoArchive && <TimedNotice key={undoArchive.id} dismiss={()=>setUndoArchive(null)}>
+        Archived “{undoArchive.name}”. <button disabled={busy || offline} onClick={()=>void archive(undoArchive,true)}>Bring it back</button>
+      </TimedNotice>}
+      {message.startsWith('Created ') || message==='Project brought back.' ? <TimedNotice key={message} dismiss={()=>setMessage('')}>{message}</TimedNotice> : <p className="cal-message">
+        {message || (desk?'':
+          'Drag cards between columns or use ◂ ▸. Pick up a project to work with the project manager.')}
+      </p>}
     </section>
   );
 }

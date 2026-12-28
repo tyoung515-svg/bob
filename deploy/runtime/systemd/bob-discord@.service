@@ -1,0 +1,43 @@
+[Unit]
+Description=Bob Discord channel (%i)
+AssertPathExists=/etc/systemd/system/bob-discord@%i.service.d/identity.conf
+After=network-online.target bob-gateway@%i.service
+Wants=network-online.target
+
+[Service]
+User=bob-unprovisioned
+Group=bob-unprovisioned
+SupplementaryGroups=
+UMask=0077
+WorkingDirectory=/opt/bob/bobclaw-telegram
+Environment=BOB_CHANNEL_LANE=%i
+Environment=BOB_CHANNEL_KIND=discord
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/bob/.venv/bin/python -B -m bobclaw_telegram
+Restart=on-failure
+RestartSec=10
+RestartPreventExitStatus=78
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+InaccessiblePaths=-/var/lib/bob/family -/var/lib/bob/secrets -/var/lib/bob-settings -/etc/bob/service-env -/etc/bob/lane-identities
+InaccessiblePaths=-/opt/bob/.secrets
+
+[Install]
+WantedBy=multi-user.target

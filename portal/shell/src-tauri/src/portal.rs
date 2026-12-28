@@ -1,12 +1,12 @@
 //! Native portal transport for the Bob broker over SSH or the local runtime.
 //!
 //! CONTRACT §2: the shell spawns `ssh -o BatchMode=yes -o
-//! StrictHostKeyChecking=yes -o ConnectTimeout=8 bob@<target> python3 -u
+//! StrictHostKeyChecking=yes -o ConnectTimeout=8 -o ServerAliveInterval=5 -o ServerAliveCountMax=3 bob@<target> python3 -u
 //! /opt/bob/portal-broker.py` as an argv array (never a shell
 //! string), speaks one UTF-8 JSON object per line, and forwards asynchronous
 //! `{"event":...}` frames to the webview as `portal://event`.
 //!
-//! The transport is bounded: <=8 requests in flight, <=256 KiB request line,
+//! The transport is bounded: 8 normal requests plus reserved Stops, <=4 MiB request line,
 //! <=1 MiB reply line, 30 s reply deadline (145 s for writes and for the reads
 //! the broker serves with serial fanout -- catalog, projects.list, messages.page
 //! -- which the contract lets block on gateway work). A protocol/EOF fault marks
@@ -35,7 +35,8 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
 pub const EVENT_TOPIC: &str = "portal://event";
-const MAX_REQUEST: usize = 256 * 1024;
+const MAX_CHAT_CONTENT: usize = 1024 * 1024;
+const MAX_REQUEST: usize = 4 * MAX_CHAT_CONTENT;
 // A 5 MiB Builder preview expands to ~7 MiB in base64 plus the JSON frame.
 const MAX_REPLY: usize = 8 * 1024 * 1024;
 const MAX_IN_FLIGHT: usize = 8;
@@ -51,6 +52,22 @@ const SETTINGS_SCHEMA: &str = "portal-settings-v1";
 /// `COMMANDS` proxy list in `windows.rs`: the WSL host must never see a
 /// portal command, and the existing inventory test stays unchanged.
 pub const PORTAL_COMMANDS: &[&str] = &[
+    "portal_phones_list_v1",
+    "portal_phones_invite_v1",
+    "portal_phones_allow_v1",
+    "portal_phones_update_v1",
+    "portal_phones_remove_v1",
+    "portal_look_get_v1",
+    "portal_look_update_v1",
+    "portal_look_undo_v1",
+    "portal_look_history_v1",
+    "portal_look_restore_v1",
+    "portal_look_reset_v1",
+    "portal_look_save_v1",
+    "portal_look_catalog_v1",
+    "portal_agents_models_get_v1",
+    "portal_agents_models_set_v1",
+    "portal_agents_models_clear_v1",
     "portal_workflow_catalog_v1",
     "portal_workflow_list_v1",
     "portal_workflow_get_v1",
@@ -129,19 +146,59 @@ pub const PORTAL_COMMANDS: &[&str] = &[
     "portal_hello",
     "portal_catalog",
     "portal_conversations",
+    "portal_conversation_get",
+    "portal_conversation_seen",
+    "portal_chat_follow",
+    "portal_queue_list",
+    "portal_queue_change",
+    "portal_queue_remove",
     "portal_conversation_new",
     "portal_conversation_open",
     "portal_conversation_rename",
+    "portal_conversation_preferences_get",
+    "portal_conversation_preferences_update",
+    "portal_commands_list",
+    "portal_commands_run",
+    "portal_conversation_waking_get",
+    "portal_conversation_waking_update",
+    "portal_conversation_timer_cancel",
     "portal_conversation_assign_project",
     "portal_messages_more",
     "portal_send",
     "portal_stop",
     "portal_answer",
     "portal_pins",
+    "portal_parked_list",
     "portal_approvals",
     "portal_approval_get",
     "portal_approval_decide",
     "portal_projects",
+    "portal_projects_create",
+    "portal_projects_update",
+    "portal_projects_delete",
+    "portal_projects_restore",
+    "portal_projects_board",
+    "portal_tasks_list",
+    "portal_calendar_list",
+    "portal_calendar_run",
+    "portal_today",
+    "portal_library_list",
+    "portal_library_picture",
+    "portal_library_picture_set",
+    "portal_decided_list",
+    "portal_decided_open",
+    "portal_work_undo",
+    "portal_work_import",
+    "portal_tasks_create",
+    "portal_tasks_change",
+    "portal_tasks_delete",
+    "portal_calendar_create",
+    "portal_calendar_change",
+    "portal_calendar_delete",
+    "portal_library_create",
+    "portal_library_change",
+    "portal_library_delete",
+    "portal_project_get",
     "portal_project_save",
     "portal_memory_status",
     "portal_memory_list",
@@ -188,10 +245,12 @@ pub fn hint_for(code: &str) -> &'static str {
     if code == "rate_limited" || code == "gateway_http_429" {
         return "This request was not applied. Try again in a few seconds.";
     }
+    if code.starts_with("gateway_http_4") {
+        return "Bob's server did not accept this. Look at what is shown now before you try again.";
+    }
     if code.starts_with("gateway_http_") {
-        return "Bob's gateway answered an HTTP error AFTER the request was sent, so the outcome \
-                is unknown and the write may have been applied. Server-side condition, not an app \
-                fault — nothing was retried. Inspect this job's decision/read-back before sending again.";
+        return "Bob's server had a problem after this was sent, so it may or may not have been done. \
+                Look before you try again.";
     }
     match code {
         "transport_unavailable" => {
@@ -353,6 +412,8 @@ type Sink = Arc<dyn Fn(String) + Send + Sync>;
 #[derive(Default)]
 struct Pending {
     dead: bool,
+    stops: std::collections::VecDeque<Vec<u8>>,
+    writes: std::collections::VecDeque<Vec<u8>>,
     replies: HashMap<u64, mpsc::Sender<Reply>>,
 }
 
@@ -360,7 +421,7 @@ struct Pending {
 use std::time::Instant;
 
 pub struct Link {
-    queue: mpsc::SyncSender<Option<Vec<u8>>>,
+    queue: mpsc::SyncSender<Option<()>>,
     #[cfg(windows)]
     child: Mutex<Option<Child>>,
     #[cfg(unix)]
@@ -406,6 +467,18 @@ fn reply_result(value: Value) -> Reply {
             .to_string();
         let mut error: Value = serde_json::from_str(&error_json(&code, detail)).unwrap();
         if let Some(seconds) = value["error"]["retry_after"].as_u64().filter(|n| *n <= 86400) { error["retry_after"] = json!(seconds); }
+        if matches!(code.as_str(), "changed" | "invalid_args" | "nothing_to_undo") {
+            for field in ["field", "fields", "item"] {
+                if let Some(v) = value["error"].get(field) {
+                    error[field] = v.clone();
+                }
+            }
+        }
+        if code == "look_conflict" {
+            if let Some(revision) = value["error"]["revision"].as_u64() {
+                error["revision"] = json!(revision);
+            }
+        }
         if code == "rate_limited" || code == "gateway_http_429" {
             error["applied"] = json!(false);
         } else if let Some(applied) = value["error"]["applied"].as_bool() {
@@ -512,7 +585,7 @@ impl Link {
                 return Err(error_json("transport_unavailable", "portal stdio missing"));
             }
         };
-        let (queue, inbox) = mpsc::sync_channel::<Option<Vec<u8>>>(MAX_IN_FLIGHT);
+        let (queue, inbox) = mpsc::sync_channel::<Option<()>>(2 * MAX_IN_FLIGHT);
         let reader_sink = sink.clone();
         let link = Arc::new(Link {
             queue,
@@ -537,9 +610,14 @@ impl Link {
         // Writer: bounded queue, blocking pipe writes kept off the IPC path.
         let weak_writer = Arc::downgrade(&link);
         std::thread::spawn(move || {
-            while let Ok(Some(mut bytes)) = inbox.recv() {
-                if weak_writer.upgrade().is_none_or(|link|link.pending.lock().unwrap_or_else(|e|e.into_inner()).dead){break}
-                bytes.push(b'\n');
+            while let Ok(Some(())) = inbox.recv() {
+                // Only a frame already on the pipe may precede a waiting Stop.
+                let mut bytes = {
+                    let Some(link) = weak_writer.upgrade() else { break };
+                    let mut pending = link.pending.lock().unwrap_or_else(|e| e.into_inner());
+                    if pending.dead { break; }
+                    pending.stops.pop_front().or_else(|| pending.writes.pop_front()).unwrap()
+                };
                 let sent=pipe.write_all(&bytes).and_then(|_| pipe.flush());
                 for byte in &mut bytes {unsafe{std::ptr::write_volatile(byte,0);}}
                 if sent.is_err() {
@@ -660,7 +738,7 @@ impl Link {
             .map_err(|e| error_json("bad_request", format!("cannot encode `{op}`: {e}")))?;
         if bytes.len() > MAX_REQUEST {
             return Err(bad(&format!(
-                "`{op}` request would be {} bytes; the 256 KiB cap refuses it before dispatch",
+                "`{op}` request would be {} bytes; the 4 MiB cap refuses it before dispatch",
                 bytes.len()
             )));
         }
@@ -677,20 +755,24 @@ impl Link {
                     format!("portal link to {} is closed; nothing was sent", self.target),
                 ));
             }
-            if pending.replies.len() >= MAX_IN_FLIGHT {
+            let stop = op == "chat.stop";
+            let limit = if stop { 2 * MAX_IN_FLIGHT } else { MAX_IN_FLIGHT };
+            if pending.replies.len() >= limit || (!stop && pending.writes.len() >= MAX_IN_FLIGHT) {
                 return Err(error_json(
                     "not_dispatched",
                     "portal link busy: 8 requests already in flight; nothing was sent",
                 ));
             }
             pending.replies.insert(id, sender);
-            if self.queue.try_send(Some(bytes)).is_err() {
+            if self.queue.try_send(Some(())).is_err() {
                 pending.replies.remove(&id);
                 return Err(error_json(
                     "not_dispatched",
                     "portal writer queue is full; nothing was sent",
                 ));
             }
+            // The writer takes the same mutex before consuming the signal.
+            if stop { pending.stops.push_back(bytes); } else { pending.writes.push_back(bytes); }
         }
         // An approved Builder command can spend up to 600 seconds in the
         // isolated worker. Keep its receipt channel alive through that bound.
@@ -735,16 +817,29 @@ fn is_write_op(op: &str) -> bool {
         op,
         "workflows.save" | "workflows.copy" | "workflows.delete" | "workflows.propose" | "workflows.propose_again" | "workflows.grant_start" | "workflows.pause" | "workflows.resume" | "workflows.stop" | "workflows.message" | "workflows.gate"
             | "chat.send"
+            | "conversations.seen" | "queue.change" | "queue.remove"
+            | "commands.run"
+            | "phones.invite" | "phones.allow" | "phones.update" | "phones.remove"
+            | "look.update" | "look.undo" | "look.restore" | "look.reset" | "look.save"
+            | "agents.models.set" | "agents.models.clear"
             | "builder.task.end"
             | "chat.stop"
             | "chat.answer"
             | "conversations.create"
             | "conversations.rename"
+            | "conversations.preferences.update"
+            | "conversations.waking.update"
+            | "conversations.waking.timer.cancel"
             | "conversations.assign_project"
             | "approvals.decide"
+            | "projects.board" | "work.import" | "work.undo"
+            | "tasks.create" | "tasks.change" | "tasks.delete"
+            | "calendar.create" | "calendar.change" | "calendar.delete" | "calendar.run"
+            | "library.create" | "library.change" | "library.delete" | "library.picture_set"
             | "projects.create"
             | "projects.update"
             | "projects.delete"
+            | "projects.restore"
             | "memory.save"
             | "flags.resolve"
             | "runs.start"
@@ -1034,11 +1129,95 @@ fn read_settings_document(root: &Path) -> Result<Value, String> {
     }
 }
 
+pub(crate) fn connected_to_this_pc() -> Result<bool, String> {
+    Ok(read_connection(&data_root())?.mode == "this_pc")
+}
+
 pub(crate) fn local_model_lane() -> Result<String, String> {
     let connection = read_connection(&data_root())?;
     if connection.mode != "this_pc" || !valid_lane(&connection.lane) {
         return Err(bad("Select This PC and a valid lane in Connection settings first"));
     }
+    Ok(connection.lane)
+}
+
+/// Model setup on a server connection (SA1). The app reaches the server's runtime over the
+/// same SSH connection and broker entry as the portal link, in the entry's `--admin` mode:
+/// `ssh … user@host python3 -u <broker> --admin <words…>` (or `--admin-lane`). The words come
+/// from the closed model builders only and are checked again here, because SSH hands them to
+/// the server's shell as one line. Secrets travel on stdin, never in the words.
+pub(crate) struct ServerAdmin {
+    program: String,
+    base: Vec<String>,
+    /// The lane saved in Connection settings, or empty (then the server entry names it).
+    pub(crate) lane: String,
+    /// Identifies this server entry for caching the lane it reports.
+    pub(crate) key: String,
+}
+
+pub(crate) fn valid_admin_word(word: &str) -> bool {
+    let b = word.as_bytes();
+    !b.is_empty() && b.len() <= 200 && b[0] != b'-'
+        && b.iter().all(|c| c.is_ascii_alphanumeric() || b"._:/@+=-".contains(c))
+}
+
+fn server_admin_from(connection: &Connection, config: Option<&Path>) -> Result<Option<ServerAdmin>, String> {
+    if connection.mode != "server" { return Ok(None); }
+    connection.require_server()?;
+    let target = connection.targets().into_iter().next()
+        .ok_or_else(|| bad("Server connection is missing the server host."))?;
+    let mut base = configured_ssh_args(&target, config, connection)?;
+    if base.last().map(String::as_str) == Some("--portal-approvals") { base.pop(); }
+    if !connection.lane.is_empty() && !valid_lane(&connection.lane) {
+        return Err(bad("invalid lane in Connection settings"));
+    }
+    Ok(Some(ServerAdmin {
+        program: ssh_program(),
+        base,
+        lane: connection.lane.clone(),
+        key: format!("{}@{}:{}", connection.user, target, connection.broker),
+    }))
+}
+
+/// `None` unless Connection settings select a Bob server.
+pub(crate) fn server_admin() -> Result<Option<ServerAdmin>, String> {
+    let config = std::env::var_os("BOB_PORTAL_SSH_CONFIG").filter(|value| !value.is_empty()).map(PathBuf::from);
+    server_admin_from(&read_connection(&data_root())?, config.as_deref())
+}
+
+impl ServerAdmin {
+    fn command_with(&self, mode: &str, words: &[String]) -> Result<Command, String> {
+        if words.iter().any(|word| !valid_admin_word(word)) {
+            return Err(bad("invalid server operation"));
+        }
+        let mut command = Command::new(&self.program);
+        command.args(&self.base).arg(mode).args(words);
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000);
+        Ok(command)
+    }
+    /// Run one model operation in the server's runtime.
+    pub(crate) fn command(&self, words: &[String]) -> Result<Command, String> {
+        self.command_with("--admin", words)
+    }
+    /// Ask the server entry which lane it serves.
+    pub(crate) fn lane_command(&self) -> Result<Command, String> {
+        self.command_with("--admin-lane", &[])
+    }
+}
+
+pub(crate) fn local_channel_lane() -> Result<String, String> {
+    let connection = read_connection(&data_root())?;
+    super::runtime::channel_mode_check(&connection.mode)?;
+    if !valid_lane(&connection.lane) { return Err(bad("Select This PC and a valid lane in Connection settings first")); }
+    Ok(connection.lane)
+}
+
+pub(crate) fn local_link_lane() -> Result<String, String> {
+    let connection = read_connection(&data_root())?;
+    super::runtime::link_mode_check(&connection.mode)?;
+    // Keep the same lane/owner boundary as provider key enrollment.
+    if !valid_lane(&connection.lane) { return Err(bad("Select This PC and a valid lane in Connection settings first")); }
     Ok(connection.lane)
 }
 
@@ -1083,6 +1262,10 @@ fn ssh_args(target: &str, connection: &Connection) -> Vec<String> {
         "StrictHostKeyChecking=yes".into(),
         "-o".into(),
         "ConnectTimeout=8".into(),
+        "-o".into(),
+        "ServerAliveInterval=5".into(),
+        "-o".into(),
+        "ServerAliveCountMax=3".into(),
         format!("{}@{target}", connection.user),
         "python3".into(),
         "-u".into(),
@@ -1490,6 +1673,10 @@ impl PortalState {
         if let Ok(mut slot)=self.link.lock(){if slot.as_ref().is_some_and(|old|Arc::ptr_eq(old,&link)){*slot=None;}}
         self.link_for(true,false).and_then(|next|next.call("hello",json!({}),false)).is_ok()
     }
+    #[cfg(windows)]
+    pub(crate) fn pc_has_live_link(&self) -> bool {
+        self.link.lock().is_ok_and(|slot| slot.as_ref().is_some_and(|link| !link.is_dead()))
+    }
     pub(crate) fn pc_call(&self,op:&str,args:Value,write:bool)->Reply{
         if !matches!(op,"pc.pending"|"pc.claim"|"pc.receipt"|"pc.end"){return Err(bad("No PC approval operation exists in the broker"));}
         self.link_for(false,write)?.call(op,args,false)
@@ -1714,6 +1901,22 @@ fn clamp_u64(args: &mut Value, key: &str, default: u64, min: u64, max: u64) {
 
 fn op_for(command: &str) -> Option<(&'static str, bool, &'static [&'static str])> {
     Some(match command {
+        "portal_phones_list_v1" => ("phones.list", false, &[]),
+        "portal_phones_invite_v1" => ("phones.invite", true, &["role"]),
+        "portal_phones_allow_v1" => ("phones.allow", true, &["id"]),
+        "portal_phones_update_v1" => ("phones.update", true, &["id", "name", "role"]),
+        "portal_phones_remove_v1" => ("phones.remove", true, &["id"]),
+        "portal_look_get_v1" => ("look.get", false, &[]),
+        "portal_look_update_v1" => ("look.update", true, &["base_revision", "patch", "note"]),
+        "portal_look_undo_v1" => ("look.undo", true, &["revision"]),
+        "portal_look_history_v1" => ("look.history", false, &[]),
+        "portal_look_restore_v1" => ("look.restore", true, &["revision"]),
+        "portal_look_reset_v1" => ("look.reset", true, &[]),
+        "portal_look_save_v1" => ("look.save", true, &["name"]),
+        "portal_look_catalog_v1" => ("look.catalog", false, &[]),
+        "portal_agents_models_get_v1" => ("agents.models.get", false, &[]),
+        "portal_agents_models_set_v1" => ("agents.models.set", true, &["agent_id", "backend", "model", "expected_revision", "request_key"]),
+        "portal_agents_models_clear_v1" => ("agents.models.clear", true, &["agent_id", "expected_revision", "request_key"]),
         "portal_workflow_catalog_v1" => ("workflows.catalog", true, &["contract_version"]),
         "portal_workflow_list_v1" => ("workflows.list", true, &["contract_version", "cursor", "limit"]),
         "portal_workflow_get_v1" => ("workflows.get", true, &["contract_version", "id", "revision"]),
@@ -1726,7 +1929,7 @@ fn op_for(command: &str) -> Option<(&'static str, bool, &'static [&'static str])
         "portal_workflow_propose_again_v1" => ("workflows.propose_again", true, &["contract_version", "proposal_id"]),
         "portal_workflow_start_v1" => ("workflows.grant_start", true, &["contract_version", "proposal_id", "proposal_revision", "proposal_digest", "request_key", "allow_same_model_review"]),
         "portal_workflow_runs_v1" => ("workflows.runs", true, &["contract_version", "cursor", "limit", "project_id", "status"]),
-        "portal_workflow_run_v1" => ("workflows.run", true, &["contract_version", "run_id", "stage_cursor"]),
+        "portal_workflow_run_v1" => ("workflows.run", true, &["contract_version", "run_id", "stage_cursor", "child_cursor", "child_limit"]),
         "portal_workflow_events_v1" => ("workflows.events", true, &["contract_version", "run_id", "after_seq", "limit"]),
         "portal_workflow_pause_v1" => ("workflows.pause", true, &["contract_version", "run_id", "expected_revision", "request_key"]),
         "portal_workflow_resume_v1" => ("workflows.resume", true, &["contract_version", "run_id", "expected_revision", "wait_id", "request_key"]),
@@ -1750,7 +1953,8 @@ fn op_for(command: &str) -> Option<(&'static str, bool, &'static [&'static str])
         "portal_builder_mode_set_v2" => ("builder.mode.set", true, &["contract_version", "conversation_id", "mode", "expected_revision", "request_key", "yolo_acknowledged"]),
         "portal_builder_approval_get_v2" => ("builder.approval.get", false, &["contract_version", "approval_id"]),
         "portal_builder_approve_v2" => ("builder.approve", true, &["contract_version", "approval_id", "decision", "request_key"]),
-        "portal_builder_preview_v2" | "portal_builder_open_temp_copy_v2" => ("builder.preview", false, &["contract_version", "conversation_id", "path"]),
+        "portal_builder_preview_v2" => ("builder.preview", false, &["contract_version", "conversation_id", "path", "library_id"]),
+        "portal_builder_open_temp_copy_v2" => ("builder.preview", false, &["contract_version", "conversation_id", "path"]),
         "portal_owner_begin_v2" => ("owner.begin", true, &["contract_version", "operation", "resource", "proposal_revision"]),
         "portal_owner_confirm_v2" => ("owner.confirm", true, &["contract_version", "challenge_id", "password", "totp", "confirmation_mode"]),
         "portal_owner_status_v2" => ("owner.status", true, &["contract_version"]),
@@ -1787,13 +1991,28 @@ fn op_for(command: &str) -> Option<(&'static str, bool, &'static [&'static str])
         // gateway fanout (4 REST calls / up to 25 per-project GETs), so they get
         // the patient deadline instead of 30 s.
         "portal_catalog" => ("catalog", true, &[]),
-        "portal_conversations" => ("conversations.list", false, &["limit", "offset"]),
+        "portal_conversations" => ("conversations.list", false, &[
+            "limit", "offset", "known", "q", "face_id", "project_id", "unread", "running", "needs_you",
+        ]),
+        "portal_conversation_get" => ("conversations.get", true, &["id", "full", "known"]),
+        "portal_conversation_seen" => ("conversations.seen", false, &["id", "message_id"]),
+        "portal_chat_follow" => ("chat.follow", false, &["chats"]),
+        "portal_queue_list" => ("queue.list", false, &["id", "limit", "offset", "known"]),
+        "portal_queue_change" => ("queue.change", false, &["id", "request_id", "content", "now"]),
+        "portal_queue_remove" => ("queue.remove", false, &["id", "request_id"]),
         "portal_conversation_new" => (
             "conversations.create",
             false,
-            &["title", "face_id", "model_preference", "project_id"],
+            &["id", "title", "face_id", "model_preference", "project_id"],
         ),
         "portal_conversation_rename" => ("conversations.rename", false, &["id", "title"]),
+        "portal_conversation_preferences_get" => ("conversations.preferences.get", false, &["id", "face_id"]),
+        "portal_conversation_preferences_update" => ("conversations.preferences.update", false, &["id", "face_id", "patch"]),
+        "portal_commands_list" => ("commands.list", false, &[]),
+        "portal_commands_run" => ("commands.run", false, &["text", "conversation_id"]),
+        "portal_conversation_waking_get" => ("conversations.waking.get", false, &["id"]),
+        "portal_conversation_waking_update" => ("conversations.waking.update", false, &["id", "waking", "expected_revision"]),
+        "portal_conversation_timer_cancel" => ("conversations.waking.timer.cancel", false, &["id", "timer_id"]),
         "portal_conversation_assign_project" => {
             ("conversations.assign_project", false, &["id", "project_id"])
         }
@@ -1812,11 +2031,14 @@ fn op_for(command: &str) -> Option<(&'static str, bool, &'static [&'static str])
                 "profile",
                 "locale",
                 "research",
+                "request_id",
+                "when_busy",
             ],
         ),
-        "portal_stop" => ("chat.stop", true, &["conversation_id"]),
+        "portal_stop" => ("chat.stop", true, &["conversation_id", "request_id"]),
         "portal_answer" => ("chat.answer", true, &["question_id", "answer"]),
         "portal_pins" => ("chat.pins", false, &["conversation_id"]),
+        "portal_parked_list" => ("parked.list", false, &[]),
         "portal_approvals" => ("approvals.list", false, &["status", "limit", "offset"]),
         "portal_approval_get" => ("approvals.get", false, &["approval_id"]),
         "portal_approval_decide" => (
@@ -1824,7 +2046,33 @@ fn op_for(command: &str) -> Option<(&'static str, bool, &'static [&'static str])
             true,
             &["approval_id", "decision", "edit_content"],
         ),
-        "portal_projects" => ("projects.list", true, &[]),
+        "portal_projects" => ("projects.list", true, &["limit", "offset", "q", "known", "archived"]),
+        "portal_projects_create" => ("projects.create", true, &["id", "name", "description", "instructions", "default_face_id", "default_backend", "board_column"]),
+        "portal_projects_update" => ("projects.update", true, &["id", "name", "description", "instructions", "default_face_id", "default_backend"]),
+        "portal_projects_delete" => ("projects.delete", true, &["id"]),
+        "portal_projects_restore" => ("projects.restore", true, &["id"]),
+        "portal_projects_board" => ("projects.board", true, &["id", "column", "before_id"]),
+        "portal_tasks_list" => ("tasks.list", true, &["q", "project_id", "done", "limit", "offset", "known"]),
+        "portal_calendar_list" => ("calendar.list", true, &["from", "to", "zone", "kind", "limit", "offset", "known"]),
+        "portal_calendar_run" => ("calendar.run", true, &["id", "date", "run_id"]),
+        "portal_today" => ("today", true, &["date", "zone", "week_from", "known"]),
+        "portal_library_list" => ("library.list", true, &["kind", "q", "limit", "offset", "known"]),
+        "portal_library_picture" => ("library.picture", true, &["id"]),
+        "portal_library_picture_set" => ("library.picture_set", true, &["id", "mime", "sha256", "bytes_b64"]),
+        "portal_decided_open" => ("decided.open", true, &["id", "known"]),
+        "portal_decided_list" => ("decided.list", true, &["date", "zone", "limit", "offset", "known"]),
+        "portal_work_undo" => ("work.undo", true, &["change_id"]),
+        "portal_work_import" => ("work.import", true, &["device", "zone", "calendar", "board", "library"]),
+        "portal_tasks_create" => ("tasks.create", true, &["id", "project_id", "conversation_id", "title", "notes", "due", "done", "before_id"]),
+        "portal_tasks_change" => ("tasks.change", true, &["id", "project_id", "conversation_id", "title", "notes", "due", "done", "before_id", "revision"]),
+        "portal_tasks_delete" => ("tasks.delete", true, &["id"]),
+        "portal_calendar_create" => ("calendar.create", true, &["id", "project_id", "conversation_id", "title", "notes", "start", "zone", "who", "agent", "minutes", "repeat", "every", "until", "remind"]),
+        "portal_calendar_change" => ("calendar.change", true, &["id", "project_id", "conversation_id", "title", "notes", "start", "zone", "who", "agent", "minutes", "repeat", "every", "until", "remind", "revision"]),
+        "portal_calendar_delete" => ("calendar.delete", true, &["id"]),
+        "portal_library_create" => ("library.create", true, &["id", "name", "kind", "status", "summary", "icon", "project_id", "has_command", "used_at"]),
+        "portal_library_change" => ("library.change", true, &["id", "name", "kind", "status", "summary", "icon", "project_id", "has_command", "used_at", "revision"]),
+        "portal_library_delete" => ("library.delete", true, &["id"]),
+        "portal_project_get" => ("projects.get", false, &["id", "full", "known"]),
         "portal_memory_status" => ("memory.status", false, &[]),
         "portal_memory_list" => ("memory.list", false, &["limit", "cursor", "kind"]),
         "portal_files_roots" => ("files.roots", false, &[]),
@@ -2113,6 +2361,13 @@ fn builder_hostname(s: &str) -> bool {
 }
 
 fn validate_builder_payload(op: &str, args: &Value) -> Result<(), String> {
+    if op == "builder.preview" && args.get("library_id").is_some() {
+        if args.get("conversation_id").is_some() || args.get("path").is_some()
+            || !(1..=80).contains(&require_str(args, "library_id")?.chars().count()) {
+            return Err(bad("Choose a library entry."));
+        }
+        return Ok(());
+    }
     let required: &[&str] = match op {
         "builder.mode.get" => &["conversation_id"],
         "builder.task.end" => &["conversation_id"],
@@ -2262,7 +2517,78 @@ fn normalize(command: &str, raw: Value) -> Result<(&'static str, bool, Value), S
             format!("unknown portal command `{command}`; no dispatch"),
         )
     })?;
+    // Null clears a field (including a link or reminder). Keep it distinct
+    // from an omitted PATCH field, and keep imported IDs exactly as written.
+    if op.starts_with("tasks.") || op.starts_with("calendar.") || op.starts_with("library.")
+        || matches!(op, "projects.create" | "projects.update" | "projects.delete" | "projects.restore" | "projects.board"
+            | "work.import" | "work.undo" | "today" | "decided.list" | "decided.open") {
+        let fields = raw.as_object().ok_or_else(|| bad("Check the item."))?;
+        if fields.keys().any(|k| !keys.contains(&k.as_str())) {
+            return Err(bad("Check the item fields."));
+        }
+        if op == "decided.open" {
+            let valid = raw["id"].as_str().and_then(|s| s.split_once(':')).is_some_and(|(kind, id)|
+                matches!(kind, "approval" | "builder" | "question" | "job") && (1..=80).contains(&id.chars().count()));
+            if !valid { return Err(bad("Choose a decision.")); }
+        } else if keys.contains(&"id") && !raw["id"].as_str().is_some_and(|s| (1..=80).contains(&s.chars().count())) {
+            return Err(bad("Choose an item."));
+        }
+        if op == "work.import" && raw["library"].as_array().is_some_and(|rows| rows.iter().any(|row|
+            row.get("command").is_some_and(|v| !v.is_boolean()) ||
+            ["folder", "sketch", "sketch_id", "launches"].iter().any(|k| row.get(*k).is_some()))) {
+            return Err(bad("Keep launch details on this computer."));
+        }
+        return Ok((op, long, raw));
+    }
     let mut args = object_from(&raw, keys);
+    if op.starts_with("phones.") {
+        let fields = raw.as_object().ok_or_else(|| bad("Check the phone details."))?;
+        if fields.len() != keys.len() || !keys.iter().all(|key| match *key {
+            "id" => raw["id"].as_u64().is_some_and(|n| n > 0 && n < (1 << 53)),
+            "role" => matches!(raw["role"].as_str(), Some("approve" | "chat")),
+            "name" => raw["name"].as_str().is_some_and(|s| !s.trim().is_empty()),
+            _ => false,
+        }) {
+            return Err(bad("Check the phone details."));
+        }
+        return Ok((op, long, args));
+    }
+    if op.starts_with("look.") {
+        let fields = raw.as_object().ok_or_else(|| bad("Expected look settings."))?;
+        if fields.len() != keys.len() || fields.keys().any(|k| !keys.contains(&k.as_str())) {
+            return Err(bad("Check the look settings."));
+        }
+        for field in keys {
+            let valid = match *field {
+                "revision" | "base_revision" => raw[*field].as_u64().is_some_and(|n| n <= 9_007_199_254_740_991),
+                "patch" => raw[*field].is_object(),
+                "note" | "name" => raw[*field].is_string(),
+                _ => false,
+            };
+            if !valid { return Err(bad("Check the look settings.")); }
+        }
+        return Ok((op, long, args));
+    }
+    if op.starts_with("agents.models.") {
+        let fields = raw.as_object().ok_or_else(|| bad("agent model arguments must be an object"))?;
+        if fields.len() != keys.len() || fields.keys().any(|k| !keys.contains(&k.as_str())) {
+            return Err(bad("invalid agent model fields"));
+        }
+        if op != "agents.models.get" {
+            for field in ["agent_id", "request_key"] { require_str(&raw, field)?; }
+            if !raw["expected_revision"].as_u64().is_some_and(|n| n <= 9_007_199_254_740_991) {
+                return Err(bad("agent model revision must be a nonnegative safe integer"));
+            }
+            let key = raw["request_key"].as_str().unwrap();
+            if !(8..=128).contains(&key.len()) || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+                return Err(bad("invalid agent model request key"));
+            }
+            if op == "agents.models.set" {
+                require_str(&raw, "backend")?; require_str(&raw, "model")?;
+            }
+        }
+        return Ok((op, long, args));
+    }
     // Sensitive IPC has a closed public schema. The key is never journaled or
     // retried; only the fresh native request identifier may leave on failure.
     if command == "portal_auth_change_password_v2" {
@@ -2307,17 +2633,17 @@ fn normalize(command: &str, raw: Value) -> Result<(&'static str, bool, Value), S
             "workflows.artifact" => &["run_id","artifact_id"], "workflows.watch" => &["run_id","after_seq","watch"], _ => &[],
         };
         if required.iter().any(|k| raw.get(k).is_none()) { return Err(bad("missing workflow field")); }
-        for key in ["id","run_id","proposal_id","artifact_id","wait_id","request_key","project_id","origin_conversation_id","cursor","stage_cursor"] {
+        for key in ["id","run_id","proposal_id","artifact_id","wait_id","request_key","project_id","origin_conversation_id","cursor","stage_cursor","child_cursor"] {
             if let Some(v) = raw.get(key) {
                 if v.is_null() && ["project_id","origin_conversation_id"].contains(&key) { continue; }
-                if !v.as_str().is_some_and(|v| !v.is_empty() && v.len() <= if ["cursor","stage_cursor"].contains(&key) {4096} else {128} && !v.chars().any(char::is_control)) { return Err(bad("invalid workflow identifier")); }
+                if !v.as_str().is_some_and(|v| !v.is_empty() && v.len() <= if ["cursor","stage_cursor","child_cursor"].contains(&key) {4096} else {128} && !v.chars().any(char::is_control)) { return Err(bad("invalid workflow identifier")); }
             }
         }
-        for key in ["revision","proposal_revision","expected_revision","after_seq","limit","offset","max_bytes"] {
+        for key in ["revision","proposal_revision","expected_revision","after_seq","limit","child_limit","offset","max_bytes"] {
             if let Some(v) = raw.get(key) {
                 if key == "expected_revision" && op == "workflows.save" && v.is_null() { continue; }
                 let min = if ["after_seq","offset"].contains(&key) {0} else {1};
-                let max = match key {"limit" => if op == "workflows.events" {100} else {50}, "max_bytes" => 65536, _ => i64::MAX as u64};
+                let max = match key {"child_limit" => 50, "limit" => if op == "workflows.events" {100} else {50}, "max_bytes" => 65536, _ => i64::MAX as u64};
                 if !wire_integer(v,min,max) { return Err(bad("invalid workflow integer")); }
             }
         }
@@ -2488,7 +2814,40 @@ fn normalize(command: &str, raw: Value) -> Result<(&'static str, bool, Value), S
         }
     }
     match command {
-        "portal_conversations" => clamp_u64(&mut args, "limit", 30, 1, 50),
+        "portal_conversations" => clamp_u64(&mut args, "limit", 30, 1, 100),
+        "portal_chat_follow" => {
+            if !args["chats"].as_array().is_some_and(|chats| chats.len() <= 10 &&
+                chats.iter().all(|id| id.as_str().is_some_and(|s| !s.trim().is_empty()))) {
+                return Err(bad("Choose up to ten chats."));
+            }
+        }
+        "portal_conversation_get" | "portal_project_get" | "portal_queue_list" => {
+            require_str(&args, "id")?;
+        }
+        "portal_conversation_seen" => {
+            require_str(&args, "id")?;
+            // object_from drops nulls. Only an explicit null marks a chat unread.
+            if raw.get("message_id") == Some(&Value::Null) {
+                args["message_id"] = Value::Null;
+            } else {
+                require_str(&args, "message_id")?;
+            }
+        }
+        "portal_queue_change" | "portal_queue_remove" => {
+            require_str(&args, "id")?;
+            require_str(&args, "request_id")?;
+            if command == "portal_queue_change" {
+                match (args.get("now"), args.get("content")) {
+                    (Some(Value::Bool(true)), None) => {}
+                    (None, Some(_)) => {
+                        if require_str(&args, "content")?.len() > MAX_CHAT_CONTENT {
+                            return Err(bad("Please shorten your message to 1 MB or less."));
+                        }
+                    }
+                    _ => return Err(bad("Choose Send now or change the message.")),
+                }
+            }
+        }
         "portal_approvals" => {
             clamp_u64(&mut args, "limit", 30, 1, 50);
             if args.get("status").is_none() {
@@ -2498,13 +2857,18 @@ fn normalize(command: &str, raw: Value) -> Result<(&'static str, bool, Value), S
         "portal_project_save" => {} // handled separately
         "portal_send" => {
             require_str(&args, "conversation_id")?;
+            if args.get("request_id").is_some() { require_str(&args, "request_id")?; }
+            if args.get("when_busy").is_some() && !matches!(args["when_busy"].as_str(), Some("queue" | "replace")) {
+                return Err(bad("Choose whether to wait or send now."));
+            }
             let content = require_str(&args, "content")?;
-            if content.len() > 200_000 {
-                return Err(bad("message content exceeds the 256 KiB request budget"));
+            if content.len() > MAX_CHAT_CONTENT {
+                return Err(bad("Please shorten your message to 1 MB or less."));
             }
         }
         "portal_stop" => {
             require_str(&args, "conversation_id")?;
+            if raw.get("request_id").is_some() { require_str(&args, "request_id")?; }
         }
         "portal_answer" => {
             require_str(&args, "question_id")?;
@@ -2526,6 +2890,35 @@ fn normalize(command: &str, raw: Value) -> Result<(&'static str, bool, Value), S
         "portal_conversation_rename" => {
             require_str(&args, "id")?;
             require_str(&args, "title")?;
+        }
+        "portal_conversation_preferences_get" | "portal_conversation_preferences_update" => {
+            require_str(&args, "id")?;
+            if args.get("face_id").is_some() {
+                require_str(&args, "face_id")?;
+            }
+            if command == "portal_conversation_preferences_update" && !args.get("patch").is_some_and(Value::is_object) {
+                return Err(bad("patch must be an object"));
+            }
+        }
+        "portal_commands_run" => {
+            require_str(&args, "text")?;
+            if args.get("conversation_id").is_some_and(|id| !id.is_null()) {
+                require_str(&args, "conversation_id")?;
+            }
+        }
+        "portal_conversation_waking_get" | "portal_conversation_waking_update" | "portal_conversation_timer_cancel" => {
+            require_str(&args, "id")?;
+            if command == "portal_conversation_waking_update" {
+                if !matches!(args.get("waking").and_then(Value::as_str), Some("on" | "off")) {
+                    return Err(bad("waking must be on or off"));
+                }
+                if args.get("expected_revision").is_some_and(|revision| revision.as_u64().is_none()) {
+                    return Err(bad("expected_revision must be a nonnegative integer"));
+                }
+            }
+            if command == "portal_conversation_timer_cancel" {
+                require_str(&args, "timer_id")?;
+            }
         }
         "portal_conversation_assign_project" => {
             require_str(&args, "id")?;
@@ -2823,9 +3216,21 @@ fn validate_recovery_args(command:&str,args:&Value)->Result<(),String>{
 
 // ------------------------------------------------------------------ dispatch
 
+// An old request can arrive after the next turn has started. A confirmed
+// miss must leave that turn's local PC work alone too.
+fn targeted_stop(id: &str, result: Reply, revoke: impl FnOnce(&str)) -> Reply {
+    if !result.as_ref().is_ok_and(|reply| {
+        reply["stopped"] == false && reply["code"] == "no_active_generation"
+    }) {
+        revoke(id);
+    }
+    result
+}
+
 pub fn dispatch(state: &PortalState, app: &AppHandle, command: &str, args: Value) -> Reply {
     if matches!(command,"portal_owner_logout_v2"|"portal_owner_lock_v2"|"portal_connection_set"|"portal_auth_change_password_v2") {crate::pc::revoke_all();}
-    if matches!(command,"portal_stop"|"portal_builder_task_end_v2"|"portal_builder_mode_set_v2"){
+    if (command == "portal_stop" && args.get("request_id").is_none())
+        || matches!(command, "portal_builder_task_end_v2" | "portal_builder_mode_set_v2") {
         if let Some(id)=args["conversation_id"].as_str(){crate::pc::revoke_conversation(id);}
         else if command=="portal_stop"{crate::pc::revoke_all();}
     }
@@ -2922,6 +3327,11 @@ pub fn dispatch(state: &PortalState, app: &AppHandle, command: &str, args: Value
         return link.call("projects.create", payload, false);
     }
     let (op, long, payload) = normalize(command, args)?;
+    if op == "chat.stop" && payload.get("request_id").is_some() {
+        let id = require_str(&payload, "conversation_id")?;
+        let result = state.link_for(false, true).and_then(|link| link.call(op, payload, long));
+        return targeted_stop(&id, result, crate::pc::revoke_conversation);
+    }
     if command == "portal_builder_open_temp_copy_v2" {
         let preview = state.link_for(false, false)?.call(op, payload.clone(), false)?;
         let (extension, bytes) = builder_temp_content(&preview, payload["path"].as_str().unwrap())?;
@@ -2989,6 +3399,95 @@ mod tests {
     }
 
     #[test]
+    fn phone_commands_keep_safe_numbers_and_classify_writes() {
+        for (name, args) in [
+            ("list", json!({})), ("invite", json!({"role":"approve"})),
+            ("allow", json!({"id":1})), ("remove", json!({"id":9007199254740991_u64})),
+            ("update", json!({"id":2,"name":"My phone","role":"chat"})),
+        ] {
+            let cmd = format!("portal_phones_{name}_v1");
+            assert!(PORTAL_COMMANDS.contains(&cmd.as_str()));
+            let (op, long, payload) = normalize(&cmd, args.clone()).unwrap();
+            assert_eq!(op, format!("phones.{name}"));
+            assert_eq!(is_write_op(op), name != "list");
+            assert_eq!(long, is_write_op(op));
+            assert_eq!(payload, args);
+            assert!(normalize(&cmd, json!({"owner":"someone"})).is_err());
+        }
+        assert!(normalize("portal_phones_remove_v1", json!({"id":9007199254740992_u64})).is_err());
+    }
+
+    #[test]
+    fn look_commands_preserve_patches_and_classify_writes() {
+        for (name, args, write) in [
+            ("get", json!({}), false),
+            ("history", json!({}), false),
+            ("catalog", json!({}), false),
+            ("update", json!({"base_revision":0,"patch":{"theme":null},"note":""}), true),
+            ("undo", json!({"revision":1}), true),
+            ("restore", json!({"revision":1}), true),
+            ("save", json!({"name":"Evening"}), true),
+            ("reset", json!({}), true),
+        ] {
+            let cmd = format!("portal_look_{name}_v1");
+            assert!(PORTAL_COMMANDS.contains(&cmd.as_str()));
+            let (op, long, payload) = normalize(&cmd, args.clone()).unwrap();
+            assert_eq!(op, format!("look.{name}"));
+            assert_eq!(is_write_op(op), write);
+            assert_eq!(long, write);
+            assert_eq!(payload, args);
+            assert!(normalize(&cmd, json!({"author":"someone"})).is_err());
+        }
+        assert!(normalize("portal_look_undo_v1", json!({"revision":-1})).is_err());
+        assert!(normalize("portal_look_update_v1", json!({"base_revision":0,"patch":[],"note":""})).is_err());
+    }
+
+    #[test]
+    fn au13_agent_model_commands_are_closed_and_keep_exact_retry_arguments() {
+        let get = "portal_agents_models_get_v1";
+        let set = "portal_agents_models_set_v1";
+        let clear = "portal_agents_models_clear_v1";
+        let set_args = json!({"agent_id":"builder","backend":"deepseek_v4_flash","model":"deepseek-v4-flash","expected_revision":0,"request_key":"au13_same-key"});
+        let clear_args = json!({"agent_id":"builder","expected_revision":1,"request_key":"au13_clear-key"});
+        for (command, operation, args, write) in [
+            (get, "agents.models.get", json!({}), false),
+            (set, "agents.models.set", set_args.clone(), true),
+            (clear, "agents.models.clear", clear_args.clone(), true),
+        ] {
+            assert!(PORTAL_COMMANDS.contains(&command));
+            let (op, long, payload) = normalize(command, args.clone()).unwrap();
+            assert_eq!(op, operation); assert_eq!(payload, args); assert_eq!(long, write);
+            assert_eq!(is_write_op(op), write);
+            assert_eq!(normalize(command, args).unwrap().2, payload, "retries must not generate a native key");
+            assert!(payload.get("contract_version").is_none());
+        }
+        for bad_read in [Value::Null, json!([]), json!({"contract_version":1}), json!({"agent_id":"builder"})] {
+            assert!(normalize(get, bad_read).is_err());
+        }
+        for command in [set, clear] {
+            let valid = if command == set { set_args.clone() } else { clear_args.clone() };
+            for key in valid.as_object().unwrap().keys() {
+                let mut missing = valid.clone(); missing.as_object_mut().unwrap().remove(key);
+                assert!(normalize(command, missing).is_err());
+            }
+            for revision in [json!(true), json!(-1), json!(1.5), json!("1"), Value::Null, json!(9007199254740992_u64)] {
+                let mut invalid = valid.clone(); invalid["expected_revision"] = revision;
+                assert!(normalize(command, invalid).is_err());
+            }
+            for key in ["short".to_owned(), "x".repeat(129), "invalid key".to_owned(), "invalid/key".to_owned()] {
+                let mut invalid = valid.clone(); invalid["request_key"] = json!(key);
+                assert!(normalize(command, invalid).is_err());
+            }
+            let mut extra = valid.clone(); extra["contract_version"] = json!(1);
+            assert!(normalize(command, extra).is_err());
+            for field in if command == set { vec!["agent_id","backend","model"] } else { vec!["agent_id"] } {
+                let mut invalid = valid.clone(); invalid[field] = json!(" ");
+                assert!(normalize(command, invalid).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn wa2_pending_proposals_is_a_closed_read() {
         let command = "portal_workflow_proposals_v1";
         assert!(PORTAL_COMMANDS.contains(&command));
@@ -2998,6 +3497,27 @@ mod tests {
         assert!(normalize(command,json!({"contract_version":1})).is_ok());
         for invalid in [json!({"contract_version":2}),json!({"contract_version":1,"limit":51}),json!({"contract_version":1,"limit":0}),json!({"contract_version":1,"limit":true}),json!({"contract_version":1,"start":true}),json!({"contract_version":1,"cursor":""})] {
             assert!(normalize(command,invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn au17_workflow_child_paging_is_closed_and_bounded() {
+        let command = "portal_workflow_run_v1";
+        let raw = json!({"contract_version":1,"run_id":"run","stage_cursor":"stage","child_cursor":"child","child_limit":50});
+        let (op, _, payload) = normalize(command,raw.clone()).unwrap();
+        assert_eq!(op,"workflows.run"); assert_eq!(payload,raw); assert!(!is_write_op(op));
+        assert!(normalize(command,json!({"contract_version":1,"run_id":"run","child_limit":"1"})).is_ok());
+        for invalid in [json!(0),json!(51),json!(-1),json!(1.5),json!(true),json!(null),json!("9007199254740993")] {
+            let mut args = raw.clone(); args["child_limit"] = invalid;
+            assert!(normalize(command,args).is_err());
+        }
+        for invalid in [json!(""),json!("bad\nchild"),json!(true),json!(null),json!("x".repeat(4097))] {
+            let mut args = raw.clone(); args["child_cursor"] = invalid;
+            assert!(normalize(command,args).is_err());
+        }
+        for key in ["owner","child_id","children","limit"] {
+            let mut args = raw.clone(); args[key] = json!("injected");
+            assert!(normalize(command,args).is_err());
         }
     }
 
@@ -3511,7 +4031,7 @@ mod tests {
                 assert!(password_refused(safe["code"].as_str().unwrap()));
             }
         }
-        assert!(hint_for("gateway_http_500").contains("unknown"));
+        assert!(hint_for("gateway_http_500").contains("may or may not have been done"));
     }
 
     #[test]
@@ -3572,6 +4092,46 @@ mod tests {
         resolve_connection(&json!({"connection":{"user":"bob","host":"example-server","broker":"/opt/bob/portal-broker.py"}}), Default::default()).unwrap()
     }
 
+    fn admin_argv(command: Command) -> Vec<String> {
+        std::iter::once(command.get_program().to_string_lossy().into_owned())
+            .chain(command.get_args().map(|a| a.to_string_lossy().into_owned())).collect()
+    }
+
+    #[test]
+    fn sa1_server_admin_reuses_the_portal_ssh_route_without_portal_approvals() {
+        let this_pc = resolve_connection(&json!({"connection":{"mode":"this_pc","lane":"dad"}}), Default::default()).unwrap();
+        assert!(server_admin_from(&this_pc, None).unwrap().is_none());
+        let unconfigured = resolve_connection(&json!({}), Default::default()).unwrap();
+        assert!(server_admin_from(&unconfigured, None).is_err());
+
+        let server = server_admin_from(&example_connection(), None).unwrap().unwrap();
+        assert_eq!(server.lane, "");
+        assert_eq!(server.key, "bob@example-server:/opt/bob/portal-broker.py");
+        let words: Vec<String> = ["bob-model", "status", "sam"].map(String::from).to_vec();
+        let argv = admin_argv(server.command(&words).unwrap());
+        let mut expected = vec![ssh_program()];
+        expected.extend(ssh_args("example-server", &example_connection()));
+        assert_eq!(expected.pop().as_deref(), Some("--portal-approvals"));
+        expected.extend(["--admin", "bob-model", "status", "sam"].map(String::from));
+        assert_eq!(argv, expected);
+        assert_eq!(admin_argv(server.lane_command().unwrap()).last().map(String::as_str), Some("--admin-lane"));
+
+        let laned = resolve_connection(&json!({"connection":{"user":"bob","host":"h","broker":"/b.py","lane":"sam"}}), Default::default()).unwrap();
+        assert_eq!(server_admin_from(&laned, None).unwrap().unwrap().lane, "sam");
+    }
+
+    #[test]
+    fn sa1_server_admin_refuses_words_the_remote_shell_could_reinterpret() {
+        let server = server_admin_from(&example_connection(), None).unwrap().unwrap();
+        for bad in ["", "-oProxyCommand=x", "a b", "a;b", "$(id)", "a`b`", "a|b", "a&b", "a>b", "a'b", "a\"b", "a\nb", "a*", "~root"] {
+            let words = vec!["bob-model".to_string(), bad.to_string()];
+            assert!(server.command(&words).is_err(), "{bad:?} must be refused");
+        }
+        for good in ["gpt-6.2-sol", "ollama/qwen3:4b", "claude_code", "sam", "deepseek"] {
+            assert!(valid_admin_word(good), "{good}");
+        }
+    }
+
     #[test]
     fn unconfigured_connection_has_no_server_or_targets() {
         let connection = resolve_connection(&json!({}), Default::default()).unwrap();
@@ -3585,6 +4145,7 @@ mod tests {
         assert!(saved.require_server().is_ok());
         assert_eq!(ssh_args("example-server", &saved), vec![
             "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=8",
+            "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3",
             "bob@example-server", "python3", "-u", "/opt/bob/portal-broker.py", "--portal-approvals",
         ]);
     }
@@ -3621,7 +4182,7 @@ mod tests {
         }));
         let mixed = resolve_connection(&json!({"connection": {"user": "saved-user"}}), [None, Some("env-host".into()), None, None, None]).unwrap();
         assert_eq!(mixed.sources, ["settings", "env", "default", "default", "default"]);
-        assert_eq!(ssh_args("env-host", &mixed)[6], "saved-user@env-host");
+        assert_eq!(ssh_args("env-host", &mixed)[10], "saved-user@env-host");
     }
 
     #[test]
@@ -3956,6 +4517,144 @@ mod tests {
     }
 
     #[test]
+    fn late_stop_does_not_revoke_the_next_turn() {
+        let miss = json!({"stopped":false,"code":"no_active_generation"});
+        assert_eq!(targeted_stop("c", Ok(miss.clone()), |_| panic!("stale stop")).unwrap(), miss);
+        let mut revoked = Vec::new();
+        let hit = json!({"stopped":true,"code":"stopped"});
+        targeted_stop("c", Ok(hit), |id| revoked.push(id.to_owned())).unwrap();
+        assert!(targeted_stop("d", Err("lost".into()), |id| revoked.push(id.to_owned())).is_err());
+        assert_eq!(revoked, ["c", "d"]);
+    }
+
+    #[test]
+    fn live_reply_commands_preserve_ids_filters_and_explicit_unread() {
+        for (command, expected, write, args) in [
+            ("portal_chat_follow", "chat.follow", false, json!({"chats":["c1","c2"]})),
+            ("portal_conversation_get", "conversations.get", false, json!({"id":"c1","full":1,"known":"s"})),
+            ("portal_conversation_seen", "conversations.seen", true, json!({"id":"c1","message_id":null})),
+            ("portal_conversation_seen", "conversations.seen", true, json!({"id":"c1","message_id":"m1"})),
+            ("portal_conversations", "conversations.list", false, json!({"limit":100,"offset":1,"q":"Hi",
+                "face_id":"f","project_id":"p","running":1,"unread":1,"needs_you":1,"known":"s"})),
+            ("portal_conversation_new", "conversations.create", true, json!({"id":"c1","title":"Chat","project_id":"p"})),
+            ("portal_project_get", "projects.get", false, json!({"id":"p"})),
+            ("portal_projects", "projects.list", false, json!({"archived":true,"limit":50,"offset":0})),
+            ("portal_queue_list", "queue.list", false, json!({"id":"c1","limit":20,"offset":0,"known":"s"})),
+            ("portal_queue_change", "queue.change", true, json!({"id":"c1","request_id":"r","now":true})),
+            ("portal_queue_change", "queue.change", true, json!({"id":"c1","request_id":"r","content":"Hi"})),
+            ("portal_queue_remove", "queue.remove", true, json!({"id":"c1","request_id":"r"})),
+            ("portal_send", "chat.send", true, json!({"conversation_id":"c1","request_id":"r","content":"Hi","when_busy":"queue"})),
+            ("portal_send", "chat.send", true, json!({"conversation_id":"c1","content":"Hi"})),
+            ("portal_stop", "chat.stop", true, json!({"conversation_id":"c1","request_id":"r"})),
+            ("portal_stop", "chat.stop", true, json!({"conversation_id":"c1"})),
+        ] {
+            assert!(PORTAL_COMMANDS.contains(&command));
+            let (op, _, payload) = normalize(command, args.clone()).unwrap();
+            assert_eq!((op, is_write_op(op), payload), (expected, write, args));
+        }
+        assert!(normalize("portal_chat_follow", json!({"chats":[]})).is_ok());
+        assert!(normalize("portal_chat_follow", json!({"chats":vec!["c";11]})).is_err());
+        assert!(normalize("portal_conversation_seen", json!({"id":"c1"})).is_err());
+        assert!(normalize("portal_queue_change", json!({"id":"c","request_id":"r","now":true,"content":"Hi"})).is_err());
+        assert!(normalize("portal_stop", json!({"conversation_id":"c","request_id":null})).is_err());
+        assert!(normalize("portal_send", json!({"conversation_id":"c","content":"Hi","when_busy":"skip"})).is_err());
+    }
+
+    #[test]
+    fn shared_work_routes_preserve_fields_and_explicit_nulls() {
+        let examples: Value = serde_json::from_str(include_str!("../../../work-shared/examples.json")).unwrap();
+        let mut count = 0;
+        for route in examples["routes"].as_array().unwrap() {
+            let op = route["op"].as_str().unwrap_or("");
+            if !["tasks.", "calendar.", "projects.", "library.", "work.", "decided."].iter().any(|p| op.starts_with(p))
+                && op != "today" { continue; }
+            let command = match op {
+                "projects.get" => "portal_project_get".to_string(),
+                "projects.list" => "portal_projects".to_string(),
+                _ => format!("portal_{}", op.replace('.', "_")),
+            };
+            assert!(PORTAL_COMMANDS.contains(&command.as_str()));
+            let mut args = if route["body"].is_object() {route["body"].clone()} else {json!({})};
+            if op == "work.import" {
+                args["library"] = json!([{"id":"app", "command":true}]);
+            }
+            let url = route["path"].as_str().unwrap();
+            let (path, query) = url.split_once('?').unwrap_or((url, ""));
+            if let Some(id) = path.split('/').nth(2).filter(|_| !op.starts_with("work.")) {
+                args["id"] = json!(id);
+            }
+            for (k,v) in query.split('&').filter_map(|q| q.split_once('=')) {
+                args[k] = serde_json::from_str(v).unwrap_or_else(|_| json!(v));
+            }
+            let write = route["method"] != "GET";
+            if !write && op != "library.picture" {args["known"] = json!("previous");}
+            let (actual, _, sent) = normalize(&command, args.clone()).unwrap();
+            assert_eq!(actual, op);
+            assert_eq!(is_write_op(op), write);
+            assert_eq!(sent, args);
+            count += 1;
+        }
+        let includes_open = examples["routes"].as_array().unwrap().iter().any(|r| r["op"] == "decided.open");
+        assert_eq!(count, 36 + usize::from(includes_open));
+        let query = json!({"id":"question:q-12", "known":"previous"});
+        let (op, _, args) = normalize("portal_decided_open", query.clone()).unwrap();
+        assert_eq!(op, "decided.open");
+        assert!(!is_write_op(op));
+        assert_eq!(args, query);
+        assert!(PORTAL_COMMANDS.contains(&"portal_decided_open"));
+        assert!(normalize("portal_decided_open", json!({"id":"question:"})).is_err());
+        let patch = json!({"id":"a","due":null,"project_id":null,"revision":12});
+        assert_eq!(normalize("portal_tasks_change", patch.clone()).unwrap().2, patch);
+        assert!(normalize("portal_work_import", json!({"library":[{"command":"private"}]})).is_err());
+        assert!(normalize("portal_calendar_change", json!({"id":"a","owner":"x"})).is_err());
+        let preview = json!({"contract_version":2,"library_id":"app"});
+        assert_eq!(normalize("portal_builder_preview_v2",preview.clone()).unwrap().2,json!({"library_id":"app"}));
+        assert!(normalize("portal_builder_open_temp_copy_v2",preview).is_err());
+        let conflict = &examples["errors"][0]["answer"];
+        let mut error = conflict["error"].clone();
+        error["fields"] = conflict["fields"].clone();
+        error["item"] = conflict["item"].clone();
+        let reply = reply_result(json!({"ok":false,"error":error})).unwrap_err();
+        let parsed: Value = serde_json::from_str(&reply).unwrap();
+        for field in ["code","detail","fields","item"] {assert_eq!(parsed[field],error[field]);}
+    }
+
+    #[test]
+    fn allowed_library_picture_fits_one_request() {
+        let (link, _events) = spawn_double("oversize");
+        let (op, long, args) = normalize("portal_library_picture_set", json!({
+            "id":"app","mime":"image/png","sha256":"a".repeat(64),"bytes_b64":"A".repeat(180*1024/3*4)
+        })).unwrap();
+        let result = link.call(op, args.clone(), long).unwrap();
+        assert_eq!(result["bytes_b64"], args["bytes_b64"]);
+        link.shutdown();
+    }
+
+    #[test]
+    fn followed_chats_share_one_ordered_event_stream() {
+        let examples: Value = serde_json::from_str(include_str!("../../../work-shared/examples.json")).unwrap();
+        let mut lines = Vec::new();
+        for example in examples["frames"].as_array().unwrap() {
+            if example["from"] != "bob" { continue; }
+            let data = &example["frame"];
+            let event = match data["type"].as_str().unwrap() {
+                name @ ("following" | "work_changed" | "waiting_changed" | "reply_suggestion" | "queued") => name,
+                _ => "wake_turn",
+            };
+            lines.push(json!({"event":event,"data":data}).to_string());
+        }
+        let mut wire = lines.clone();
+        wire.insert(2, json!({"id":7,"ok":true,"value":{"chats":["c1","c2"]}}).to_string());
+        let mut received = Vec::new();
+        let mut replies = Vec::new();
+        let end = read_loop(Cursor::new(wire.join("\n") + "\n"),
+            |id, _| replies.push(id), |line| received.push(line));
+        assert_eq!(end, End::Eof);
+        assert_eq!(replies, [7]);
+        assert_eq!(received, lines);
+    }
+
+    #[test]
     fn event_frames_are_forwarded_and_do_not_end_the_link() {
         let transcript = concat!(
             "{\"event\":\"pins\",\"data\":{\"conversation_id\":\"c1\"}}\n",
@@ -4286,12 +4985,30 @@ mod tests {
     }
 
     #[test]
+    fn stop_has_capacity_even_with_all_regular_calls_pending() {
+        let (link, _events) = spawn_double("stop-capacity");
+        for id in 100..100 + MAX_IN_FLIGHT as u64 {
+            link.pending.lock().unwrap().replies.insert(id, mpsc::channel().0);
+        }
+        assert!(link.call("ping", json!({}), false).is_err());
+        assert_eq!(link.call("chat.stop", json!({"conversation_id":"c1"}), false).unwrap()["stopped"], true);
+        link.shutdown();
+    }
+
+    #[test]
+    fn chat_limit_counts_utf8() {
+        let text = "ก".repeat(349525) + "a";
+        assert!(normalize("portal_send", json!({"conversation_id":"c1","content":text})).is_ok());
+        assert!(normalize("portal_send", json!({"conversation_id":"c1","content":text+"a"})).is_err());
+    }
+
+    #[test]
     fn oversized_request_is_refused_before_dispatch_and_link_stays_up() {
         let (link, _events) = spawn_double("oversize");
-        let huge = "x".repeat(300_000);
+        let huge = "x".repeat(MAX_REQUEST);
         let error = link
             .call("chat.send", json!({"conversation_id": "c1", "content": huge}), false)
-            .expect_err("a request over 256 KiB must be refused locally");
+            .expect_err("a request over 4 MiB must be refused locally");
         let value: Value = serde_json::from_str(&error).unwrap();
         assert_eq!(value["code"], json!("bad_request"));
         assert!(!link.is_dead(), "a refused local request must not kill the link");
@@ -4320,6 +5037,13 @@ mod tests {
             "portal_conversation_new",
             "portal_conversation_open",
             "portal_conversation_rename",
+            "portal_conversation_preferences_get",
+            "portal_conversation_preferences_update",
+            "portal_commands_list",
+            "portal_commands_run",
+            "portal_conversation_waking_get",
+            "portal_conversation_waking_update",
+            "portal_conversation_timer_cancel",
             "portal_conversation_assign_project",
             "portal_messages_more",
             "portal_send",
@@ -4338,6 +5062,25 @@ mod tests {
         ] {
             assert!(PORTAL_COMMANDS.contains(&required), "missing briefed command {required}");
         }
+    }
+
+    #[test]
+    fn slash_commands_dispatch_under_the_portal_link() {
+        assert_eq!(
+            normalize("portal_commands_list", json!({"surface": "phone"})).unwrap(),
+            ("commands.list", false, json!({})),
+        );
+        assert_eq!(
+            normalize(
+                "portal_commands_run",
+                json!({"text": "/title New name", "conversation_id": "session", "surface": "phone"}),
+            ).unwrap(),
+            ("commands.run", false, json!({"text": "/title New name", "conversation_id": "session"})),
+        );
+        assert!(normalize("portal_commands_run", json!({"text": 3})).is_err());
+        assert!(normalize("portal_commands_run", json!({"text": "/help", "conversation_id": false})).is_err());
+        assert!(!is_write_op("commands.list"));
+        assert!(is_write_op("commands.run"));
     }
 
     #[test]

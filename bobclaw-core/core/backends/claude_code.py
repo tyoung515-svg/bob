@@ -34,13 +34,14 @@ import os
 import shutil
 from typing import Any, AsyncIterator, Optional
 
+from core.backends import provider_failure as failures
 from core.config import config
 from core.spawn_context import SpawnContext, resolve_spawn_context
 
 logger = logging.getLogger(__name__)
 
 
-class ClaudeCodeError(RuntimeError):
+class ClaudeCodeError(failures.AdapterError):
     """A Claude Code spawn failed, errored, or returned an error result."""
 
 
@@ -94,7 +95,7 @@ _ARGV_BYTE_LIMIT = 32_000 if os.name == "nt" else 2_000_000
 
 def _argv_byte_length(argv: list[str]) -> int:
     """Approx command-line byte length (each arg + a separator)."""
-    return sum(len(str(a).encode("utf-8")) + 1 for a in argv)
+    return sum(len(str(a).encode("utf-8", "replace")) + 1 for a in argv)
 
 
 # Env vars that redirect the `claude` CLI OFF its subscription OAuth login — onto the
@@ -130,6 +131,7 @@ def _subscription_env() -> dict[str, str]:
     ``claude_api``, legitimately read ANTHROPIC_API_KEY).
     """
     env = dict(os.environ)
+    env["CLAUDE_CODE_PROMPT_CACHE_TTL"] = "1h"
     for var in _STRIP_FOR_SUBSCRIPTION:
         env.pop(var, None)
     return env
@@ -457,21 +459,16 @@ class ClaudeCodeClient:
                 self.last_session_id = session_id
 
             if is_error or api_error_status:
-                kind = _classify_throttle(api_error_status, result)
+                kind = _classify_throttle(api_error_status, result)  # legacy routing only
                 if kind == "overload" and attempt + 1 < _MAX_OVERLOAD_ATTEMPTS:
                     logger.warning(
-                        "claude_code transient overload (%s); retrying once in place",
-                        api_error_status or result,
+                        "claude_code transient overload; retrying once in place",
                     )
                     continue
-                if kind:  # rate_limit, OR overload that survived the retry
-                    raise ClaudeCodeThrottled(
-                        f"claude CLI throttled [{kind}]: {api_error_status or result}"
-                    )
-                raise ClaudeCodeError(
-                    f"claude CLI error (api_error_status={api_error_status!r}): "
-                    f"{result or '<no result text>'}"
-                )
+                cls = ClaudeCodeThrottled if kind else ClaudeCodeError
+                raise cls("Claude CLI failed", failure=failures.cli_failure(obj))
+            if not isinstance(result, str) or not result.strip():
+                raise ClaudeCodeError("Empty Claude CLI reply")
 
             return {
                 "text": result or "",
@@ -539,7 +536,7 @@ class ClaudeCodeClient:
                 remaining = deadline - loop.time()
                 if remaining <= 0:
                     raise ClaudeCodeError(
-                        f"claude CLI stream timed out after {self.timeout}s"
+                        f"claude CLI stream timed out after {self.timeout}s", failure=failures.ProviderFailure("model_timeout")
                     )
                 try:
                     raw_line = await asyncio.wait_for(
@@ -547,10 +544,10 @@ class ClaudeCodeClient:
                     )
                 except asyncio.TimeoutError:
                     raise ClaudeCodeError(
-                        f"claude CLI stream timed out after {self.timeout}s"
+                        f"claude CLI stream timed out after {self.timeout}s", failure=failures.ProviderFailure("model_timeout")
                     )
                 if not raw_line:
-                    break  # EOF — stream closed without an explicit result event
+                    raise ClaudeCodeError("Claude CLI ended without a result")
 
                 line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line:
@@ -592,6 +589,11 @@ class ClaudeCodeClient:
             self.last_session_id = event["session_id"]
 
         elif etype == "assistant":
+            if event.get("error"):
+                problem = failures.cli_failure(event)
+                if problem.code == "model_stopped":
+                    return False, []  # wait for the terminal reason on result
+                raise ClaudeCodeError("Claude CLI failed", failure=problem)
             message = event.get("message") or {}
             for block in message.get("content") or []:
                 if block.get("type") == "text" and block.get("text"):
@@ -600,11 +602,16 @@ class ClaudeCodeClient:
                 self.last_session_id = event["session_id"]
 
         elif etype == "rate_limit_event":
-            info = event.get("rate_limit_info") or {}
+            info = event.get("rate_limit_info") or event.get("rateLimitInfo") or {}
             if info.get("status") and info["status"] != "allowed":
+                quota = info["status"] == "rejected" and info.get("rateLimitType") in {
+                    "five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"}
                 raise ClaudeCodeThrottled(
                     f"claude CLI rate-limited: status={info.get('status')!r} "
-                    f"type={info.get('rateLimitType')!r}"
+                    f"type={info.get('rateLimitType')!r}",
+                    failure=failures.ProviderFailure(
+                        "model_usage_limit" if quota else "model_rate_limited",
+                        resets_at=failures.reset_time(info.get("resetsAt") or info.get("resets_at")))
                 )
 
         elif etype == "result":
@@ -613,14 +620,8 @@ class ClaudeCodeClient:
             if event.get("is_error"):
                 api_error_status = event.get("api_error_status")
                 result = event.get("result")
-                if _looks_throttled(api_error_status, result):
-                    raise ClaudeCodeThrottled(
-                        f"claude CLI rate-limited: {api_error_status or result}"
-                    )
-                raise ClaudeCodeError(
-                    f"claude CLI error (api_error_status="
-                    f"{api_error_status!r}): {result or '<no result text>'}"
-                )
+                cls = ClaudeCodeThrottled if _looks_throttled(api_error_status, result) else ClaudeCodeError
+                raise cls("Claude CLI failed", failure=failures.cli_failure(event))
             return True, blocks
 
         return False, blocks
@@ -680,7 +681,7 @@ class ClaudeCodeClient:
         if proc.stdin is None:
             return
         try:
-            proc.stdin.write(data.encode("utf-8"))
+            proc.stdin.write(data.encode("utf-8", "replace"))
             await proc.stdin.drain()
         except (BrokenPipeError, ConnectionResetError, OSError, RuntimeError):
             return
@@ -709,7 +710,7 @@ class ClaudeCodeClient:
         ``ClaudeCodeError`` if the binary is missing or the call times out (the
         child is killed first).
         """
-        input_bytes = stdin_data.encode("utf-8") if stdin_data is not None else None
+        input_bytes = stdin_data.encode("utf-8", "replace") if stdin_data is not None else None
         # Defensive: fail loud BEFORE spawning if the argv (flags only — the prompt
         # rides stdin) would overflow the OS command-line limit.
         if _argv_byte_length(argv) > _ARGV_BYTE_LIMIT:
@@ -772,7 +773,7 @@ class ClaudeCodeClient:
             except (asyncio.TimeoutError, ProcessLookupError):
                 pass
             raise ClaudeCodeError(
-                f"claude CLI timed out after {self.timeout}s"
+                f"claude CLI timed out after {self.timeout}s", failure=failures.ProviderFailure("model_timeout")
             )
         return stdout, stderr
 

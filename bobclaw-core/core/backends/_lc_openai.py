@@ -64,7 +64,21 @@ def _openrouter_glm_flash_config() -> dict[str, Any]:
 
 
 # Backend string -> constructor kwargs for ChatOpenAI.
+def _local_config() -> dict[str, Any]:
+    """The models on the owner's PC, through the desktop app's relay (LOCAL_URL).
+
+    The relay forwards OpenAI-style chat to the engine that serves the named model;
+    tool calls work when that engine and model support them (llama.cpp with --jinja,
+    Ollama, LM Studio)."""
+    url = (config.LOCAL_URL or "").rstrip("/")
+    if not url:
+        raise KeyError("local")
+    return {"base_url": url + "/v1", "api_key": "sk-local-noauth",
+            "model": config.PREFERRED_LOCAL_MODEL or None}
+
+
 _LC_OPENAI_BACKENDS: dict[str, dict[str, Any]] = {
+    "local": _local_config,
     "deepseek_v4_flash": _deepseek_config,
     "glm_5_3": _zai_config,
     "glm_5_3_flash_or": _openrouter_glm_flash_config,
@@ -85,10 +99,28 @@ def claude_turns_enabled():
     return execution_mode() == 'worker' and configured_mode()
 
 
+def codex_turns_enabled():
+    """FB F4: Codex turns use the same confined turn service and bridge as Claude,
+    once that service is provisioned with the lane's Codex home."""
+    if not claude_turns_enabled():
+        return False
+    from core.lane_config import LaneConfigurationError, codex_turn_reason, get_lane
+    try:
+        return codex_turn_reason(get_lane().values) is None
+    except (OSError, LaneConfigurationError):
+        return False
+
+
 def tool_backend(backend):
     """Provider wrappers plus the separately validated worker-only CLI adapter."""
     if backend == 'claude_code':
         return claude_turns_enabled()
+    if backend == 'codex_code':
+        return codex_turns_enabled()
+    if backend == 'local':
+        # 2026-12-02: a local model in an agent's seat gets that agent's tools, like
+        # any OpenAI-style backend. Only the app's relay; older local URLs stay text-only.
+        return bool(config.LOCAL_URL)
     return backend in TOOL_CAPABLE_BACKENDS
 
 
@@ -112,6 +144,9 @@ def build_chat_openai(backend: str, model_override: str | None = None) -> BaseCh
             f"supported: {sorted(TOOL_CAPABLE_BACKENDS)}"
         ) from exc
 
+    if not (model_override or kwargs["model"]):
+        from .provider_failure import ReplyError, ProviderFailure
+        raise ReplyError(ProviderFailure("model_offline"))
     return ChatOpenAI(
         base_url=kwargs["base_url"],
         api_key=kwargs["api_key"],

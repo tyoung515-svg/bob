@@ -379,8 +379,19 @@ def test_core_execution_inventory():
                 found[path.relative_to(core).as_posix()] = sites
     assert found == {
         'core/build/contracts.py': Counter({'compile': 1}),  # parse-only, never exec
+        'core/builder/egress_proxy.py': Counter({'__import__': 1}),
+        'core/execution/limits.py': Counter({'importlib.import_module': 2}),
+        'core/execution/child_workspaces.py': Counter({'subprocess.run': 1, 'subprocess.Popen': 1}),  # controller-only Git, argv/no shell
         'core/tool_jobs/checked_runner.py': Counter({'subprocess.Popen': 1}),  # installed worker child only
+        # FB F7: calc's own sympy function on ast-whitelisted maths (never model code), in a spawned
+        # child with core's identity so a runaway expression can be killed after 10 s.
+        'core/tools/compute.py': Counter({'concurrent.futures.ProcessPoolExecutor': 1, 'multiprocessing.get_context': 1}),
+        # Bob's own fixed pager: a model's search pattern goes in as data, no environment, killed after 3 s.
+        'core/tools/results.py': Counter({'subprocess.run': 1}),
         'core/worker/daemon.py': Counter({'subprocess.Popen': 1, 'ctypes.CDLL': 1}),
+        'core/worker/builder_restore.py': Counter({'ctypes.CDLL': 1}),  # libc renameat2, fixed flags
+        'core/worker/builder_runner.py': Counter({'os.execve': 1}),
+        'core/worker/claude_turn.py': Counter({'ctypes.CDLL': 3, 'subprocess.Popen': 1, 'os.fork': 1}),
         'core/worker/journal.py': Counter({'ctypes.CDLL': 1}),
         'core/worker/mcp_runner.py': Counter({'anyio.open_process': 1}),
         'core/worker/restrict.py': Counter({'ctypes.CDLL': 1}),

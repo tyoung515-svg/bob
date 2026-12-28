@@ -174,7 +174,7 @@ def test_stream_turn_surfaces_approval_request(tmp_path):
     ws = _FakeWS([
         {"type": "chunk", "content": "hold on — "},
         {"type": "approval_request", "approval_id": "abc123",
-         "action": "email_send", "details": {"to": "travis@x.z"}},
+         "action": "email_send", "details": {"to": "sam@x.z"}},
         {"type": "message_complete"},
     ])
     chat = _chat(_FakeWSSession(ws), tmp_path / "state.json")
@@ -186,7 +186,7 @@ def test_stream_turn_surfaces_approval_request(tmp_path):
     assert chunks == ["hold on — "]
     assert errors == []
     assert prompts == [{"type": "approval_request", "approval_id": "abc123",
-                        "action": "email_send", "details": {"to": "travis@x.z"}}]
+                        "action": "email_send", "details": {"to": "sam@x.z"}}]
     assert chat._turn_ws is None  # cleared when the turn socket closed
 
 

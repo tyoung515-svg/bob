@@ -73,6 +73,10 @@ class NetworkStore:
     async def policy(self, auth, conversation, command, job_id, host, method):
         from core.execution.workflow_context import current
         workflow=current.get()
+        if workflow and workflow.stage.get('child_id'):
+            # The child must still be current. Which hosts it may reach is decided below by the
+            # project's network settings, the same as for any workflow stage.
+            await workflow.controller.validate(workflow,tools=True)
         row = await self.builder.store.mode(auth, str(conversation))
         host = domain(host)
         detail = {'domain':host,'method':method,'command':command}

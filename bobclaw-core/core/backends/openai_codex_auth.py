@@ -35,6 +35,7 @@ class CodexProviderError(RuntimeError):
         self.status = status
         self.code, self.retry_after = code, retry_after
         self.failure = failure
+        self.no_provider_retry = failure is None  # setup and refresh never retried as generation
         self.event_type = getattr(failure, 'event_type', None)
         self.provider_code = getattr(failure, 'provider_code', None)
         self.provider_type = getattr(failure, 'provider_type', None)
@@ -83,7 +84,7 @@ class LaneCodexAuth:
             tokens = {}
         access, refresh = tokens.get("access_token") or "", tokens.get("refresh_token") or ""
         if not isinstance(access, str) or not isinstance(refresh, str) or not (access or refresh):
-            raise CodexProviderError("ChatGPT credentials missing; sign in again")
+            raise CodexProviderError("ChatGPT credentials missing; sign in again", 401)
         claims = jwt_claims(access).get("https://api.openai.com/auth") or {}
         account = tokens.get("account_id") or (claims.get("chatgpt_account_id") if isinstance(claims, dict) else "")
         return Credentials(access, refresh, account if isinstance(account, str) else "")
@@ -201,8 +202,11 @@ class LaneCodexAuth:
                     response = await client.post(TOKEN_URL, json={
                         "grant_type": "refresh_token", "refresh_token": current.refresh,
                         "client_id": CLIENT_ID}, timeout=20)
-            except (httpx.HTTPError, TimeoutError):
-                raise CodexProviderError("token refresh transport failed; retry later") from None
+            except (httpx.HTTPError, TimeoutError) as exc:
+                from .provider_failure import describe_failure
+                error = CodexProviderError("token refresh transport failed; retry later")
+                error.reply_failure = describe_failure(exc)
+                raise error from None
             if response.status_code == 429:
                 raise CodexProviderError("token endpoint quota exceeded", 429)
             try:
@@ -218,7 +222,10 @@ class LaneCodexAuth:
                     peer = self.load()
                     if peer != current:
                         return peer
-                    raise CodexProviderError("ChatGPT session expired; sign in again", response.status_code)
+                    from .provider_failure import ProviderFailure
+                    error = CodexProviderError("ChatGPT session expired; sign in again", response.status_code)
+                    error.reply_failure = ProviderFailure("model_auth_rejected")
+                    raise error
                 raise CodexProviderError("token refresh failed", response.status_code)
             if not all(isinstance(payload.get(k), str) and payload[k] for k in ("access_token", "refresh_token")):
                 raise CodexProviderError("invalid token refresh response; sign in again")

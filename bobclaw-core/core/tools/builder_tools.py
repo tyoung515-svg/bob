@@ -4,14 +4,17 @@ from core.builder.service import invoke
 
 
 @tool
-async def fs_list(path: str = '') -> str:
+async def fs_list(path: str = '', offset: int = 0) -> str:
     """List files inside the conversation project workspace."""
-    return await invoke('fs_list',dict(path=path))
+    return await invoke('fs_list',dict(path=path,**({'offset':offset} if offset else {})))
 
 
 @tool
-async def fs_read(path: str, offset: int = 0, max_bytes: int = 65536) -> str:
-    """Read a bounded byte range from a project file."""
+async def fs_read(path: str, line: int | None = None, lines: int | None = None,
+                  offset: int = 0, max_bytes: int = 65536) -> str:
+    """Read a project file. line (1-based) + lines (max 2000) give numbered lines N|text and next_line; otherwise a byte range."""
+    if line is not None or lines is not None:
+        return await invoke('fs_read',dict(path=path,line=line or 1,lines=lines or 400))
     return await invoke('fs_read',dict(path=path,offset=offset,max_bytes=max_bytes))
 
 
@@ -29,7 +32,7 @@ async def fs_write(path: str, content: str) -> str:
 
 @tool
 async def fs_edit(path: str, old: str, new: str) -> str:
-    """Replace one exact, unique string in a project file."""
+    """Replace one unique piece of a project file. Exact match first, then ignoring line endings, trailing spaces or indentation; returns the diff."""
     return await invoke('fs_edit',dict(path=path,old=old,new=new))
 
 

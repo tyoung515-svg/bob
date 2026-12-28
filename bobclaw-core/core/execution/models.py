@@ -141,6 +141,12 @@ class Authority:
     allowed_operations: tuple = ()
     portal_credential_id: str = ""
     broker_link_nonce: str = ""
+    channel_principal: str = ""
+    channel_account_stated: str = ""
+    channel_kind: str = ""
+    channel_generation: str = ""
+    channel_approvals: str = ""
+    pc_pairing_generation: str = ""
 
     @property
     def boundary(self):
@@ -152,7 +158,16 @@ class Authority:
 
     def as_dict(self):
         from dataclasses import asdict
-        return asdict(self)
+        result=asdict(self)
+        if not self.channel_principal:
+            result.pop('channel_principal')
+            result.pop('channel_account_stated')
+            result.pop('channel_kind')
+            result.pop('channel_generation')
+            result.pop('channel_approvals')
+        if not self.pc_pairing_generation:
+            result.pop('pc_pairing_generation')
+        return result
 
 
 def definition(value):

@@ -6,6 +6,7 @@ global.IS_REACT_ACT_ENVIRONMENT = true;
 const React = require('react'), { act } = React, { createRoot } = require('react-dom/client');
 const { createPortalClient } = require('../src/portal/portal-client.ts');
 const { BuilderModeBar } = require('../src/portal/BuilderModeBar.tsx');
+const { anyYoloSkipped, resetYoloSkips } = require('../src/portal/yolo-skip.ts');
 const { BuilderApprovalCards, builderApprovalIds } = require('../src/portal/BuilderApprovalCard.tsx');
 const { BuilderPreview, previewHtml, decodePreview } = require('../src/portal/BuilderPreview.tsx');
 // The Linux broker imports fcntl. This test stubs only that unavailable import
@@ -154,12 +155,13 @@ function addRecord(a, changes = {}) {
 async function ownerConfirm() {
   assert.ok(document.querySelector('.owner-modal'));
   assert.ok(!document.querySelector('input[type=password]'), 'signed-in confirmation never asks for credentials');
-  await click('Confirm and continue');
+  const box = document.querySelector('.owner-modal'), yes = [...box.querySelectorAll('button')].find(b => ['Confirm and continue', 'Deny'].includes(b.textContent));
+  await act(async () => { yes.click(); await flush(); });
 }
 (async () => {
   await render(BuilderModeBar, modeProps);
   assert.equal(document.querySelector('select').value, 'approve');
-  assert.ok(document.body.textContent.includes('Network bounded'));
+  assert.ok(document.body.textContent.includes('Network limited to approved sites'));
   await input('select', 'suggest');
   assert.equal(count('portal_builder_mode_set_v2'), 0);
   await click('Cancel');
@@ -185,8 +187,25 @@ async function ownerConfirm() {
   await act(async () => { document.querySelector('input[type=checkbox]').click(); await flush(); });
   assert.ok(!button('Enable yolo').disabled); await click('Enable yolo');
   assert.equal(mode.mode, 'yolo');
-  assert.ok(document.body.textContent.includes('min left'));
+  assert.match(document.querySelector('.builder-network-indicator').textContent, /Ends at/);
+  assert.doesNotMatch(document.body.textContent, /min left/i);
   assert.equal(hits.filter(([name]) => name === 'portal_builder_mode_set_v2').at(-1)[1].yolo_acknowledged, true);
+  // "Don't show this again": remembered, the risk dialog and its extra
+  // fresh confirmation are skipped; the owner check and the acknowledgement still go out.
+  await input('select', 'auto'); await ownerConfirm();
+  await input('select', 'yolo'); await ownerConfirm();
+  const boxes = [...document.querySelectorAll('.owner-modal input[type=checkbox]')];
+  assert.equal(boxes.length, 2); assert.match(boxes[1].parentElement.textContent, /Don't show this again/);
+  await act(async () => { boxes[0].click(); boxes[1].click(); await flush(); });
+  await click('Enable yolo'); assert.equal(mode.mode, 'yolo');
+  assert.equal(localStorage.getItem('bob:yolo-skip:v1:builder:test'), '1');
+  await input('select', 'auto'); await ownerConfirm();
+  const setsBefore = count('portal_builder_mode_set_v2');
+  await input('select', 'yolo'); await ownerConfirm();
+  assert.ok(!button('Enable yolo'), 'remembered: no risk dialog');
+  assert.equal(count('portal_builder_mode_set_v2'), setsBefore + 1); assert.equal(mode.mode, 'yolo');
+  assert.equal(hits.filter(([name]) => name === 'portal_builder_mode_set_v2').at(-1)[1].yolo_acknowledged, true);
+  assert.ok(anyYoloSkipped()); resetYoloSkips(); assert.ok(!anyYoloSkipped());
   await input('select', 'auto'); await ownerConfirm();
   before = count('portal_builder_mode_set_v2');
   await input('select', 'yolo'); await ownerConfirm();
@@ -228,13 +247,13 @@ async function ownerConfirm() {
   assert.deepEqual(builderApprovalIds(fence('a'), 'foreign'), []);
   assert.deepEqual(builderApprovalIds('```bob-builder-approval\n{bad}\n```', 'c'), []);
   await render(BuilderApprovalCards, cardProps('model-only'));
-  assert.ok(!button('Allow once'), 'model text without a server record is never actionable');
+  assert.ok(!button('Approve'), 'model text without a server record is never actionable');
   addRecord('foreign'); spoof = true;
   await render(BuilderApprovalCards, cardProps('foreign'));
-  assert.ok(!button('Allow once'), 'foreign server record cannot become actionable'); spoof = false;
+  assert.ok(!button('Approve'), 'foreign server record cannot become actionable'); spoof = false;
   for (const [name, label, decision, changes] of [
-    ['allow', 'Allow once', 'allow_once', {}], ['deny', 'Deny', 'deny', {}], ['session', 'Allow for session', 'allow_session', {}],
-    ['suggest', 'Apply', 'allow_once', { mode: 'suggest', kind: 'edit', detail: { path: 'hello.html', diff: '-old\n+new' } }],
+    ['allow', 'Approve', 'allow_once', {}], ['deny', 'Deny', 'deny', {}], ['session', 'Allow for session', 'allow_session', {}],
+    ['suggest', 'Approve', 'allow_once', { mode: 'suggest', kind: 'edit', detail: { path: 'hello.html', diff: '-old\n+new' } }],
   ]) {
     addRecord(name, changes); await render(BuilderApprovalCards, cardProps(name));
     assert.ok(document.body.textContent.includes('SERVER SUMMARY'));
@@ -249,19 +268,19 @@ async function ownerConfirm() {
   }
   addRecord('expired', { expires_at: Date.now() / 1000 - 1 });
   await render(BuilderApprovalCards, cardProps('expired'));
-  assert.ok(button('Allow once').disabled); assert.ok(document.body.textContent.includes('expired'));
+  assert.equal(button('Approve'), undefined); assert.ok(document.body.textContent.includes('expired'));
   addRecord('cancel'); await render(BuilderApprovalCards, cardProps('cancel'));
   before = count('portal_builder_approve_v2'); await click('Deny'); await click('Cancel');
   assert.equal(count('portal_builder_approve_v2'), before);
-  await click('Allow once');
+  await click('Approve');
   await act(async () => { root.render(React.createElement(BuilderApprovalCards, { key: mount, ...cardProps('cancel'), refreshKey: 'reconnected-owner' })); await flush(); });
   assert.ok(!document.querySelector('.owner-modal')); assert.equal(count('portal_builder_approve_v2'), before, 'reconnect cancels pending approval review');
   addRecord('lost'); loseDecision = true; await render(BuilderApprovalCards, cardProps('lost'));
-  await click('Allow once'); await ownerConfirm();
-  assert.ok(document.body.textContent.includes('Lost receipt'));
+  await click('Approve'); await ownerConfirm();
+  assert.ok(document.body.textContent.includes('confirm your decision'));
   const sent = count('portal_builder_approve_v2');
   await render(BuilderApprovalCards, { ...cardProps('lost'), refreshKey: 'reconnected' });
-  assert.equal(button('Allow once'), undefined); assert.ok(document.body.textContent.includes('allowed'));
+  assert.equal(button('Approve'), undefined); assert.ok(document.body.textContent.includes('allowed'));
   assert.equal(count('portal_builder_approve_v2'), sent, 'reconnect only reads; never repeats a decision');
   addRecord('durable'); mode = { ...mode, approvals: [{ approval_id: 'durable', conversation_id: 'c' }] };
   await render(BuilderModeBar, { ...modeProps, refreshKey: 'reconnected' });
@@ -270,7 +289,7 @@ async function ownerConfirm() {
     options.open = true; options.dispatchEvent(new Event('toggle')); await flush();
   });
   await act(flush);
-  assert.ok(button('Allow once'), 'pending server approval is recovered without relying on a streamed fence');
+  assert.ok(button('Approve'), 'pending server approval is recovered without relying on a streamed fence');
 
   await render(BuilderPreview, { client, conversationId: 'c', initialPath: 'index.html' });
   await click('Preview');

@@ -29,7 +29,11 @@ log = logging.getLogger("bobclaw-telegram")
 
 def build_app(config: Config):
     """Construct the PTB Application: gated handlers + the approvals relay."""
+    if config.channel_directory is not None:
+        from .packaged import build_app as build_packaged_app
+        return build_packaged_app(config)
     from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, filters
+    from .telegram_health import request
 
     handlers = build_handlers(
         config=config,
@@ -65,6 +69,8 @@ def build_app(config: Config):
     app = (
         ApplicationBuilder()
         .token(config.bot_token)
+        .request(request())
+        .get_updates_request(request())
         .post_init(_start_relay)
         .post_shutdown(_stop_relay)
         .build()
@@ -75,6 +81,25 @@ def build_app(config: Config):
     # filter keeps them from reaching the turn path at all (audit 3A).
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.ChatType.PRIVATE, handlers.text))
     return app
+
+
+REJECTED_TOKEN_EXIT = 78  # Both units: RestartPreventExitStatus
+
+
+class QuietSDK(logging.Filter):
+    def filter(self, record):
+        # SDKs log their own exception messages/URLs during bootstrap and retry.
+        # Our fixed entry-point sentence is the sole startup diagnostic.
+        return not record.name.startswith(('telegram', 'discord', 'httpx', 'httpcore', 'aiohttp'))
+
+
+def finish_failure(kind, contact, *, rejected=False, unreachable=False):
+    if contact is not None:
+        contact.set('token_rejected' if rejected else 'connecting' if unreachable else 'stopped')
+    sentence = ('rejected the bot token; set a new one in Settings.' if rejected else
+                'could not be reached (network).' if unreachable else 'could not start (service failure).')
+    print('bobclaw-telegram: '+kind+' '+sentence, file=sys.stderr)
+    sys.exit(REJECTED_TOKEN_EXIT if rejected else 1)
 
 
 def main() -> None:
@@ -91,13 +116,50 @@ def main() -> None:
     except ConfigError as exc:
         print(f"bobclaw-telegram: configuration error: {exc}", file=sys.stderr)
         sys.exit(2)
+    from .phone_surface import SafeLog
+    from .messenger import POLL_WAIT, failure
+    for handler in logging.getLogger().handlers:
+        handler.addFilter(QuietSDK())
+        handler.addFilter(SafeLog(config.bot_token))
+    if config.kind == 'discord':
+        import aiohttp
+        import discord
+        from .discord_transport import build_client
+        client = build_client(config)
+        contact = getattr(client, 'contact', None)
+        try:
+            client.run(config.bot_token, log_handler=None)
+        except discord.LoginFailure as exc:
+            failure('Discord service', exc)
+            finish_failure('Discord', contact, rejected=True)
+        except discord.ConnectionClosed as exc:
+            failure('Discord service', exc)
+            finish_failure('Discord', contact, rejected=exc.code == 4004)
+        except discord.HTTPException as exc:
+            failure('Discord service', exc)
+            finish_failure('Discord', contact, rejected=exc.status == 401, unreachable=exc.status != 401)
+        except (aiohttp.ClientError, OSError, asyncio.TimeoutError, discord.GatewayNotFound) as exc:
+            failure('Discord service', exc)
+            finish_failure('Discord', contact, unreachable=True)
+        if contact is not None and contact.rejected:
+            finish_failure('Discord', contact, rejected=True)
+        return
+    from telegram.error import InvalidToken, NetworkError, TelegramError
     app = build_app(config)
-    log.info(
-        "starting long poll (gateway=%s, %d allowlisted user(s))",
-        config.gateway,
-        len(config.allowed_users),
-    )
-    app.run_polling()
+    contact = app.bot_data.get('contact') if getattr(config, 'channel_directory', None) is not None else None
+    try:
+        app.run_polling(bootstrap_retries=0, timeout=POLL_WAIT)
+    except InvalidToken as exc:
+        failure('Telegram service', exc)
+        finish_failure('Telegram', contact, rejected=True)
+    except (NetworkError, OSError, asyncio.TimeoutError) as exc:
+        failure('Telegram service', exc)
+        finish_failure('Telegram', contact, unreachable=True)
+    except TelegramError as exc:
+        failure('Telegram service', exc)
+        finish_failure('Telegram', contact)
+    if contact is not None and contact.rejected:
+        finish_failure('Telegram', contact, rejected=True)
 
 
 if __name__ == "__main__":

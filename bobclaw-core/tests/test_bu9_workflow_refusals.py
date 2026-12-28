@@ -78,11 +78,15 @@ async def test_bound_list_prompt_and_gate_agree_and_skills_are_filtered(harness,
         if ctx.spec.get('access')=='read': assert not names & BUILDER_EFFECTS
         if ctx.face=='builder': assert BUILDER_EFFECTS <= names
         if ctx.face=='reviewer':
-            assert names == {'bob_guide'} | REVIEWER_READ_TOOLS
+            assert names == {'bob_guide', 'result_read', 'skill_list', 'skill_view', 'calc', 'units', 'datetime_calc', 'count'} | REVIEWER_READ_TOOLS
             assert names == {n for n in READ_TOOLS | BUILDER_EFFECTS if ctx.permits_tool(n)}
         from core.faces.registry import get_default_registry
-        assert ctx.skill_summaries(get_default_registry())==[]
-        assert not any('Available skill summaries' in str(m.content) for m in messages)
+        # FB F5: only disk skills whose tools the stage has are offered; face YAML
+        # skills that need chat-only tools stay filtered out.
+        summaries = ctx.skill_summaries(get_default_registry())
+        assert all(s.get('source') in ('shipped', 'lane') for s in summaries)
+        assert all(ctx.skill_allowed(get_default_registry(), s['skill_id']) for s in summaries)
+        assert any('Available skill summaries' in str(m.content) for m in messages) == bool(summaries)
         assert any('chat procedure' in str(m.content).lower() for m in messages)
         return await original(model,messages)
     monkeypatch.setattr(ScriptedModel,'ainvoke',invoke)
@@ -249,7 +253,8 @@ async def test_skill_list_has_no_incompatible_skills_and_remains_usable(harness,
         if current.get().stage['key']=='plan':
             if not any(isinstance(m,ToolMessage) for m in messages):
                 return AIMessage(content='',tool_calls=[{'name':'skill_list','args':{},'id':'skills'}])
-            assert json.loads(next(m for m in messages if isinstance(m,ToolMessage)).content)==[]
+            listed=json.loads(next(m for m in messages if isinstance(m,ToolMessage)).content)
+            assert all(s.get('source') in ('shipped','lane') for s in listed)
             return AIMessage(content='The plan is complete from the supplied evidence.')
         return await original(model,messages)
     monkeypatch.setattr(ScriptedModel,'ainvoke',invoke)

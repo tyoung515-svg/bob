@@ -137,7 +137,7 @@ def seed():
         "details": {"path": "/srv/bob/shared/fixture.txt"},
         "status": "pending",
         "created_at": now(),
-        "user_id": "luna",
+        "user_id": "robin",
     }
 
 
@@ -173,6 +173,8 @@ def handle_chat_send(rid, args):
 
 
 def handle(rid, op, args):
+    if op == "library.picture_set":
+        return reply(rid, {"bytes_b64": args["bytes_b64"], "picture_sha256": args["sha256"]})
     if op == "ping":
         return reply(rid, {"ts": now()})
     if op == "slow":

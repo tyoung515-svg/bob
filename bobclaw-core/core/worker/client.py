@@ -337,6 +337,9 @@ async def execute_async(profile, **kwargs):
             if isinstance(rows,list) and all(row.get('outcome')=='cancelled' and row.get('cleanup')=='idle_proved' for row in rows):
                 stopped.worker_cleanup = 'idle_proved'
                 stopped.execution_ids = [row['execution_id'] for row in rows]
+                # A queued cancellation has an ID too, but no process ran.
+                stopped.worker_started = any((row.get('receipt') or {}).get('execution_seconds', 0) > 0
+                                             for row in rows)
             raise stopped
     # No await between creating the observer and linking cancellation to it.
     if reconcile is not None:

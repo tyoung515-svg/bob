@@ -18,7 +18,7 @@ from core.testpipe.types import SPINE_BUILD, TestItem
 _INSTALL_HINT = (
     "HumanEval+ requires the 'evalplus' package (not a bobclaw dependency). "
     "Install it in the live-sweep env: `uv pip install evalplus` — the LIVE sweep is "
-    "Travis's (SPEC §10), deferred; MS5-P1 proves the plugin INTERFACE only."
+    "the owner's (SPEC §10), deferred; MS5-P1 proves the plugin INTERFACE only."
 )
 
 

@@ -88,7 +88,7 @@ async function listChecks() {
   assert.equal(document.querySelectorAll('.agent-row').length, 3);
   assert.equal(document.querySelectorAll('.agent-sessions').length, 0, 'one contact row, no sessions by default');
   assert.equal(agentRow().querySelector('.agent-preview').textContent, 'Planning 0');
-  assert.ok(agentRow().querySelector('.avatar')); assert.equal(agentRow().querySelector('time').textContent, '1m');
+  assert.ok(agentRow().querySelector('.avatar')); const stamp = new Date(now-60000).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'}); assert.equal(agentRow().querySelector('time').textContent, stamp);
   assert.equal(expander().getAttribute('aria-label'), 'Show all 13 conversations with Assistant');
   assert.equal(expander().closest('.agent-row'), null, 'separate button, never nested');
   assert.equal(expander().tagName, 'BUTTON'); assert.ok(expander().tabIndex >= 0);
@@ -98,13 +98,13 @@ async function listChecks() {
   assert.equal(document.querySelector('.session-divider'), null);
   let list = document.getElementById(expander().getAttribute('aria-controls'));
   assert.equal(list.querySelectorAll('button').length, 13);
-  assert.equal(list.querySelector('button').textContent, 'Planning 01m');
+  assert.equal(list.querySelector('button').textContent, 'Planning 0'+stamp);
   assert.equal(list.querySelectorAll('button')[11].querySelector('span').textContent, 'New conversation');
   assert.equal(list.querySelectorAll('button')[12].querySelector('span').textContent, 'New conversation');
   assert.ok([...list.querySelectorAll('time')].every(n => n.textContent));
   await click(list.querySelectorAll('button')[2]); await click(expander());
   assert.equal(agentRow().querySelector('.agent-preview').textContent, 'Planning 2', 'closed preview follows the older open conversation');
-  await click(agentRow()); assert.match(document.querySelector('.session-divider').textContent, /Planning 0/);
+  await click(agentRow()); assert.match(document.querySelector('.thread-title .session-title').textContent, /Planning 0/);
   await click(expander()); list = document.querySelector('.agent-sessions');
   assert.equal(list.querySelector('[aria-current="true"] span').textContent, 'Planning 0');
   await click(expander('Builder')); await click(expander());
@@ -128,11 +128,11 @@ async function listChecks() {
   assert.doesNotMatch(document.querySelector('.conversation-header').textContent, /Assistant · 2026/);
   assert.match(document.querySelector('.session-list').textContent, /New conversation/);
   assert.equal(sessions[11].title, 'Assistant · 2026-11-16 09:04', 'display never renames stored rows');
-  await click(expander()); await click(agentRow()); await type(document.getElementById('composer'), 'Ask me.'); await click(button('Send to Bob'));
+  await click(expander()); await click(agentRow()); await type(document.getElementById('composer'), 'Ask me.'); await click(button('Send'));
   await click(contact('Builder').querySelector('.agent-row'));
   await emit('question', { conversation_id: 'a0', request_id: 'r1', question_id: 'q', question: 'Which colour?', choices: ['Blue'] });
   assert.equal(expander().getAttribute('aria-expanded'), 'false'); assert.ok(agentRow().querySelector('.chip.needs_you'));
-  assert.ok(agentRow().querySelector('.chip.working'), 'a closed list keeps both needs-you and working signals');
+  assert.equal(agentRow().querySelector('.chip.working'),null,'a paused question has one needs-you mark');
   await unmount();
   // Bad/disabled local storage has the same safe, closed default as panel collapse.
   reset(); localStorage.setItem(agentConversationsKey(viewer), 'broken JSON'); await mount(); assert.equal(document.querySelector('.agent-sessions'), null); await unmount();
@@ -147,7 +147,7 @@ function splitRows(requestId) {
 async function transcriptChecks() {
   for (const tagged of [false, true]) {
     reset(); await mount(); await click(agentRow());
-    await type(document.getElementById('composer'), prompt); await click(button('Send to Bob'));
+    await type(document.getElementById('composer'), prompt); await click(button('Send'));
     history.a0 = splitRows(tagged ? 'r1' : null);
     await emit('chunk', { request_id: 'r1', content: before + after });
     await emit('complete', { request_id: 'r1', message_id: 'not-a-stored-id' });
@@ -157,7 +157,7 @@ async function transcriptChecks() {
     assert.doesNotMatch(document.body.textContent, /not readable from history|check that it was saved/);
     const reads = count('portal_conversation_open'); await advance(1600); assert.equal(count('portal_conversation_open'), reads, 'stored split answer schedules no reread');
     // Repeating an identical answer after a fresh prompt remains a distinct turn.
-    await type(document.getElementById('composer'), 'A fresh prompt'); await click(button('Send to Bob'));
+    await type(document.getElementById('composer'), 'A fresh prompt'); await click(button('Send'));
     history.a0.push(row('second-final','assistant',after, tagged ? {request_id:'r2'} : {}));
     await emit('chunk', {request_id:'r2',content:after}); await emit('complete', {request_id:'r2',message_id:'second-completion'});
     assert.equal(messages().length, 6); assert.equal(transcript().querySelectorAll('.msg.assistant').length, 3); assert.equal(notice(), null);
@@ -166,7 +166,7 @@ async function transcriptChecks() {
   // Platform step questions split the same turn repeatedly, just like agent questions.
   for (const extensions of [1, 2]) for (const tagged of [false, true]) {
     reset(); await mount(); await click(agentRow());
-    await type(document.getElementById('composer'), prompt); await click(button('Send to Bob'));
+    await type(document.getElementById('composer'), prompt); await click(button('Send'));
     const meta = tagged ? { request_id: 'r1' } : {};
     const parts = [];
     history.a0 = [row('prompt-1', 'user', prompt, meta)];
@@ -186,7 +186,7 @@ async function transcriptChecks() {
     await unmount();
   }
   for (const eventuallyStored of [true, false]) {
-    reset(); await mount(); await click(agentRow()); await type(document.getElementById('composer'), prompt); await click(button('Send to Bob'));
+    reset(); await mount(); await click(agentRow()); await type(document.getElementById('composer'), prompt); await click(button('Send'));
     await emit('chunk', {request_id:'r1',content:after}); await emit('complete', {request_id:'r1',message_id:'pending-id'});
     assert.equal(messages().length, 2); assert.equal(transcript().querySelectorAll('.msg.assistant').length, 1);
     assert.match(notice().textContent, /check that it was saved/);
@@ -234,8 +234,8 @@ async function budgetChecks() {
   // modules and GL19's fixture; keep both native and gateway counts unchanged.
   for (const [label, expected, gateway] of [['idle',6,0],['one turn',8,2],['two turns',10,4],['needs',6,0],['runs',6,0]]) {
     reset(); sessions.find(s=>s.id==='b').face_id='fixer'; await mount(); await click(agentRow());
-    if (label==='one turn'||label==='two turns') { await type(document.getElementById('composer'),'Budget prompt A'); await click(button('Send to Bob')); }
-    if (label==='two turns') { await click(agentRow('Fixer')); await type(document.getElementById('composer'),'Budget prompt B'); await click(button('Send to Bob')); }
+    if (label==='one turn'||label==='two turns') { await type(document.getElementById('composer'),'Budget prompt A'); await click(button('Send')); }
+    if (label==='two turns') { await click(agentRow('Fixer')); await type(document.getElementById('composer'),'Budget prompt B'); await click(button('Send')); }
     if (label==='needs') await click([...document.querySelectorAll('button')].find(b=>b.title.startsWith('Needs you')));
     if (label==='runs') { await click(button('Tasks')); await click(button('Run history')); }
     await advance(1000); calls=[]; await advance(60000);

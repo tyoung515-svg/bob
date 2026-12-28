@@ -256,7 +256,7 @@ let PortalApp;
     startNotice.includes("Not recorded in the portal ledger"),
     "a run that the ledger did not record is labelled, not shown as a clean success",
   );
-  assert.ok(startNotice.includes("run_ledger_io"), "the warning code is carried through verbatim");
+  assert.ok(!startNotice.includes("run_ledger_io"), "the warning omits the internal code");
   await flush(() => first.root.unmount());
 
   // ---- ledger fault -----------------------------------------------------
@@ -265,8 +265,8 @@ let PortalApp;
   await click(byText("button", "Run history"));
   const faultPanel = document.querySelector('[aria-label="Runs"]');
   const faultText = faultPanel.textContent;
-  assert.ok(faultText.includes("run_ledger_corrupt"), "the typed ledger code is shown");
-  assert.ok(faultText.includes("not readable JSON"), "the broker detail is shown verbatim");
+  assert.ok(!faultText.includes("run_ledger_corrupt"), "no raw ledger code");
+  assert.ok(faultText.includes("could not read the saved run history"), "the ledger failure is explained");
   assert.ok(!faultText.includes("d355c512-ledger-1"), "no row is invented when the ledger fails");
   assert.ok(byText("button", "Reload this panel"), "the fault offers a retry");
   await flush(() => second.root.unmount());

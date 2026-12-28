@@ -35,8 +35,8 @@ function snapshot(name){
  assert.ok(document.querySelector('.portal-body.panels-resizable'));
  assert.ok(document.querySelector('.portal-main #composer'),'chat remains reachable');
  assert.equal(stage.querySelector(':scope > [aria-label="Native PC access"]'),null);
- assert.equal(stage.querySelector(':scope > [aria-label="Repair BoB"]'),null);
- for(const node of document.querySelectorAll('[aria-label="Native PC approval"], [aria-label="Repair BoB"]'))assert.ok(panel.contains(node)||node.closest('.transcript .inline-pc-approval'),'native cards belong to Activity or the inline PC request');
+ assert.equal(stage.querySelector(':scope > [aria-label="Repair Bob"]'),null);
+ for(const node of document.querySelectorAll('[aria-label="Native PC approval"], [aria-label="Repair Bob"]'))assert.ok(panel.contains(node)||node.closest('.transcript .inline-pc-approval'),'native cards belong to Activity or the inline PC request');
  fs.writeFileSync(path.join(out,`dom-${name}.html`),document.documentElement.outerHTML);
 }
 (async()=>{
@@ -44,6 +44,7 @@ function snapshot(name){
   state=initial==='pending'?'healthy':initial;queue={requests:initial==='pending'?[card('native-a','a','assistant'),card('native-b','b','builder')]:[],outcomes:{receipt:{status:'done',agent:'assistant',operation:'pc.run',conversation_id:'a',time:1,stdout:'fixture',receipt_path:'C:\\receipts\\fixture.json'}}};
   localStorage.clear();root=createRoot(document.getElementById('root'));
   await flush(()=>root.render(React.createElement(PortalApp,{invoke,profiles:null,onProfiles:()=>{}})));
+  await click(".portal-rail button",n=>n.dataset.id==="agents");
   await click('.conversation-list button',n=>n.textContent.includes('Assistant'));
   snapshot(initial+'-shown');
   assert.equal(document.querySelectorAll('[aria-label="Native PC approval"]').length,initial==='pending'?2:0,'only native queue cards render in Activity and chat; chat markup never becomes an approval');
@@ -54,12 +55,13 @@ function snapshot(name){
   if(initial==='wedged'){assert.equal(document.querySelector('.rail-link').textContent,'stuck');assert.match(document.querySelector('#repair-card').textContent,/BoB-c7-test/);}
   await click('button',n=>n.getAttribute('aria-label')==='Collapse Activity');snapshot(initial+'-hidden');
   assert.ok(document.getElementById('activity-panel').hidden,'manual hide is respected');
-  if(initial!=='healthy')assert.match(document.querySelector('[aria-label^="Expand Activity"]').textContent,initial==='pending'?/\(2\)/:/\(1\)/);
+  assert.doesNotMatch(document.querySelector('[aria-label^="Expand Activity"]').textContent,/\(\d+\)/);
+  if(initial==='pending')assert.equal(document.querySelector('.rail-badge').dataset.count,'2');
   if(initial==='pending'){
    await click('button',n=>n.title==='Needs you · 2 waiting');
    await click('.need-card button',n=>n.textContent==='Open conversation' && n.closest('.need-card').textContent.includes('builder'));
-   assert.match(document.querySelector('[aria-label="Native PC approval"]').textContent,/builder asks/);
-   assert.ok(!document.querySelector('[aria-label="Native PC approval"]').textContent.includes('assistant asks'));
+   assert.match(document.querySelector('[aria-label="Native PC approval"]').textContent,/Builder asks/);
+   assert.ok(!document.querySelector('[aria-label="Native PC approval"]').textContent.includes('Assistant asks'));
    snapshot('other-conversation');
   }
   await flush(()=>root.unmount());
@@ -68,6 +70,7 @@ function snapshot(name){
  localStorage.clear();localStorage.setItem('bob:panels:v1:'+JSON.stringify(['http://localhost','c7d-fixture']),JSON.stringify({left:false,right:true}));
  state='wedged';queue={requests:[],outcomes:{}};root=createRoot(document.getElementById('root'));
  await flush(()=>root.render(React.createElement(PortalApp,{invoke,profiles:null,onProfiles:()=>{}})));
+ await click(".portal-rail button",n=>n.dataset.id==="agents");
  assert.ok(document.getElementById('activity-panel').hidden,'new stuck incident stays collapsed');
  await flush(()=>root.unmount());
  // WSF1 F3: only `wedged` is "stuck" on the rail. Other unhealthy states keep the Repair card in
@@ -76,6 +79,7 @@ function snapshot(name){
   localStorage.clear();localStorage.setItem('bob:panels:v1:'+JSON.stringify(['http://localhost','c7d-fixture']),JSON.stringify({left:false,right:true}));
   state=other;queue={requests:[],outcomes:{}};root=createRoot(document.getElementById('root'));
   await flush(()=>root.render(React.createElement(PortalApp,{invoke,profiles:null,onProfiles:()=>{}})));
+  await click(".portal-rail button",n=>n.dataset.id==="agents");
   assert.equal(document.querySelector('.rail-link').textContent,'online',other+' is not stuck');
   assert.ok(!document.querySelector('.rail-link').classList.contains('stuck'));
   assert.ok(document.getElementById('activity-panel').hidden,other+' respects collapsed Activity');

@@ -1,11 +1,20 @@
 # Install BoB
 
-Choose the Windows desktop installer (recommended), Docker for the server
-datastores, or an Ubuntu server built from source. Docker and source installs end
-at password-and-TOTP sign-in through the gateway. There is no browser UI. The
-front doors are the terminal client and the desktop app.
+There are four ways in. There is no browser UI: the front doors are the desktop app, the
+phone app, and a terminal client.
 
-## 1. Windows desktop installer — recommended
+| Way in | Runs on | Version | Phone app | Isolated Builder, ChatGPT/Claude sign-in |
+| --- | --- | --- | --- | --- |
+| 1. Windows installer | Windows 10/11 | **0.99.1** | no | yes |
+| 2. Docker datastores, core and gateway from source | Ubuntu 24.04 | 0.99.2 | no | no |
+| 3. Everything from source | Ubuntu 24.04 | 0.99.2 | no | no |
+| 4. The packaged runtime, built from source | Linux with Docker (experimental) or Windows with WSL 2 (untested) | 0.99.2 | **yes** | yes |
+
+This repository holds the source of 0.99.2. The ready-made installer on the Releases page is
+still 0.99.1. **To use the phone app you need way 4**, because only the packaged runtime
+contains the phone link.
+
+## 1. Windows desktop installer (0.99.1)
 
 You need 64-bit Windows 10 (version 2004 or later) or Windows 11, about 20 GB of free
 disk space, an administrator account for the install, and an authenticator app on
@@ -27,11 +36,12 @@ your phone.
 
 The runtime sets up Postgres, Redis, Qdrant, the database schema, and for each lane a
 core, a gateway, a bridge, workers and a broker. Lane ports start at 7835 (core), 7836
-(gateway) and 8902 (bridge); further lanes get their own. Everything listens on
+(gateway) and 8902 (bridge); further lanes get their own. In 0.99.1 everything listens on
 loopback inside the distribution.
 
 To use the desktop app with a BoB server on another machine, choose **Connect to a Bob
-server** instead and see "Front doors for Docker and source installs" below.
+server** instead and see "Front doors for Docker and source installs" below. Use an app of
+the same version as the server: an older app does not know the newer server's features.
 `install-bob.ps1`, the earlier host-process setup, is retired: it points to the
 installer and exits.
 
@@ -47,11 +57,12 @@ Place a clean release checkout at `/opt/bob-source`, readable by other local use
 ```bash
 sudo git clone https://github.com/tyoung515-svg/bob.git /opt/bob-source
 cd /opt/bob-source
-sudo git checkout v0.99.1
 sudo bash scripts/install-from-source.sh --docker
 ```
 
-For an existing clean release tree there, run only the last command. This command
+A fresh clone is on `main`, which holds 0.99.2. For the earlier release, run
+`sudo git checkout v0.99.1` before the last command. For an existing clean release tree
+there, run only the last command. This command
 installs and verifies: it installs packages, creates private credentials and a
 service account, provisions a lane, and leaves services running and enabled. Use a
 fresh throwaway distro for verification. It refuses an existing source lane or
@@ -72,6 +83,9 @@ Compose runs Postgres 16, Redis 7 and Qdrant 1.18.0, publishing only on loopback
 `POSTGRES_PASSWORD` is required, with no fallback. Its init.sql mount alone is
 insufficient: all migrations must follow. Core and gateway run as Ubuntu host
 services, **not** inside this compose file.
+
+The first start of core needs internet access: it downloads the token-counting table of
+the `tiktoken` library from OpenAI's public file storage.
 
 ## 3. Ubuntu server from source
 
@@ -122,7 +136,7 @@ For another deployment with `POSTGRES_URL` already exported, use
 in arguments or shell history. It calls the runtime's
 `deploy/runtime/lib/firstboot.py:apply_migrations`, using the same
 `bob_runtime_migrations` filename/SHA-256 journal and per-file transactions.
-`init.sql` runs first, then every SQL file in filename order (23 migrations in this
+`init.sql` runs first, then every SQL file in filename order (38 migrations in this
 tree). Repeating the command skips unchanged files and rejects edited applied
 files. Stop application services first and run only one migration command at a
 time. Never edit applied SQL or manually mark migrations complete.
@@ -184,7 +198,7 @@ sudo -u bob-source env PYTHONPATH=/opt/bob-source/bobclaw-tui \
 It reads the private password/TOTP and caches/refreshes the human session in
 `.secrets/tui-token.json`; installation primes that cache. Chat needs provider setup.
 
-Build the desktop app from `portal/shell` on the client with Node/npm, Rust and
+Build the desktop app from `portal/shell` on the client (Linux or Windows) with Node/npm, Rust and
 Tauri 2 platform prerequisites. On Ubuntu these include `build-essential`,
 `pkg-config`, `libwebkit2gtk-4.1-dev`, `libssl-dev`,
 `libayatana-appindicator3-dev`, `librsvg2-dev` and `patchelf`. Use a current Node LTS
@@ -193,8 +207,12 @@ and Rust toolchain:
 ```bash
 cd portal/shell
 npm ci
-npm run tauri -- build
+npm run tauri -- build --no-bundle
 ```
+
+On Linux the program is then `portal/shell/src-tauri/target/release/bob`. Leave out
+`--no-bundle` to also get a `.deb` and an AppImage. A build on Windows expects a runtime
+bundle first; see "Use it on Windows" in section 4.
 
 Open the resulting app and choose **Connect to a Bob server**. Enter host
 `example-server`, the SSH user and absolute broker Python launcher path. This uses
@@ -225,12 +243,12 @@ sudo -u bob-source /opt/bob-source/.venv/bin/python \
 
 Reconnect the app afterward. Source broker connections support existing gateway
 surfaces; image-only recovery, credential controls, isolated workers, subscription
-enrollment and bridge-dependent PC features are not provisioned here and can
-report unavailable. Use the packaged runtime under `deploy/runtime/` for full
-lane/worker provisioning; see its README and Containerfile. The root compose file
-provides only datastores.
+enrollment, bridge-dependent PC features, the phone link and the Telegram/Discord links are
+not provisioned here and can report unavailable. **Settings → Phones** can open on such a
+connection, but **Show code** answers that the phone link is not running. Use the packaged
+runtime (section 4) for these. The root compose file provides only datastores.
 
-### Operations
+### Operations for Docker and source installs
 
 ```bash
 sudo systemctl status bob-source-core bob-source-gateway
@@ -241,3 +259,149 @@ sudo systemctl stop bob-source-gateway bob-source-core
 Native Qdrant is `bob-source-qdrant`; native Postgres/Redis are `postgresql` and
 `redis-server`. With Docker, retain the same compose env/project when managing
 datastores. Preserve data volumes. See UPGRADE.md before updating an installation.
+
+## 4. The packaged runtime from source
+
+The packaged runtime is one Ubuntu system image with everything in it: datastores, core,
+gateway, workers, vendor sign-in programs, the embedder server and the **phone link**. The
+Windows installer carries the 0.99.1 build of it. For 0.99.2 you build it yourself.
+
+### Build it (Linux with Docker)
+
+You need an amd64 Linux machine with Docker, git and python3, internet access and several GB
+of free disk space: the finished image takes about 4.4 GB, and the file in `dist/` about 1 GB
+more. From a clean checkout:
+
+```bash
+git clone https://github.com/tyoung515-svg/bob.git
+cd bob
+bash deploy/runtime/build.sh 0.99.2-local
+```
+
+`0.99.2-local` is a name you choose. The script builds from the last **commit**, so changes
+you have not committed are not in the image. The vendor programs, Qdrant and the embedder
+server are checked against hashes in `deploy/runtime/Containerfile`; Ubuntu, Python and npm
+packages are not pinned that way. The result is a Docker image `bob-runtime:0.99.2-local`
+and, in `dist/`, the same system as `bob-runtime-0.99.2-local.tar.gz` with its hash and a
+`.release.json` file.
+
+### Run it on a Linux machine, as a container
+
+**Experimental.** For 0.99.2 these steps were run on one machine with Docker 29: first start, a
+lane, the health check, the memory model, Builder commands and file changes in the isolated
+worker, the app's connection program, a restart, an update, and making a phone code. Not
+tested in this form: running it for weeks, restoring a backup, vendor sign-in, and
+Telegram or Discord.
+
+The container is a whole small machine, not a throwaway process. **Your data lives inside
+it:** `docker rm` deletes your conversations and memory. Stop and start it, but do not
+remove it without a backup.
+
+```bash
+sudo docker create --name bob --restart unless-stopped \
+  --env container=docker --cgroupns private \
+  --tmpfs /run --tmpfs /run/lock --tmpfs /tmp \
+  --security-opt writable-cgroups=true --cap-add SYS_ADMIN --cap-add NET_ADMIN \
+  bob-runtime:0.99.2-local
+
+# Ubuntu's Redis service asks for a user namespace that a container does not get.
+printf '[Service]\nPrivateUsers=no\n' > redis-container.conf
+sudo docker cp redis-container.conf \
+  bob:/etc/systemd/system/redis-server.service.d/container.conf
+
+sudo docker start bob
+```
+
+`writable-cgroups` lets the system inside manage its own services; older versions of Docker
+may not know this option. The two capabilities let it set up its own file and network
+restrictions, and they weaken the wall between container and host. Use a machine that you can
+trust with this, and do not run other people's code in the same container.
+
+Wait until the first start is done, then create your lane. The command asks once for a password
+(use at least 10 characters; it does not check the length) and prints an `otpauth://`
+address **once**. Add that address to your authenticator app, and treat it like a password.
+
+```bash
+until sudo docker exec bob test -f /var/lib/bob/.firstboot-complete; do sleep 2; done
+sudo docker exec -it bob bob-lane add owner
+sudo docker exec bob bob-health
+```
+
+`bob-health` prints a report and ends without an error when the lane is up. Core can take a
+minute the first time. `owner` is the name of the lane; use your own, in small letters.
+
+Memory search by meaning needs the embedder model, which is a separate download of about
+0.6 GB: `sudo docker exec bob bob-embedder fetch --model 0.6b`.
+
+### Connect the desktop app to it
+
+The app reaches a server over SSH and starts one Python file there. Save this as
+`/opt/bob-server.py` on the machine that runs the container, and set the lane name:
+
+```python
+"""Starts Bob's connection for the desktop app, inside the runtime container."""
+import json
+import os
+import sys
+
+CONTAINER, LANE = 'bob', 'owner'
+args = sys.argv[1:]
+if args == ['--admin-lane']:
+    print(json.dumps({'lane': LANE}))
+    raise SystemExit
+if args[:1] == ['--admin']:
+    if args[1:2] != ['bob-model']:
+        sys.exit('Only model setup is offered here.')
+    command = ['docker', 'exec', '-i', CONTAINER, *args[1:]]
+else:
+    command = ['docker', 'exec', '-i', '-u', 'bobapp', CONTAINER, 'bob-broker', LANE]
+os.execvp(command[0], command)
+```
+
+The SSH account you use must be allowed to run `docker` without a password prompt. An
+account that may run Docker is as powerful as root on that machine, so protect its key.
+Sign in once with `ssh account@example-server` to accept the server's fingerprint; the app
+itself never asks.
+
+Build the desktop app as described above, open it, choose **Connect to a Bob server** and
+enter the account, the host and `/opt/bob-server.py`. If the container runs on the same Linux
+PC as the app, the host can be `localhost`, with an SSH server installed there. Then connect a model
+under **Settings → Keys & sign-ins**.
+
+### Use it on Windows
+
+**Untested for 0.99.2.** Copy the two files into the folder `dist-runtime` at the top of the
+checkout on the Windows PC, with these names, and build the installer there:
+
+| From `dist/` | To `dist-runtime/` |
+| --- | --- |
+| `bob-runtime-0.99.2-local.tar.gz` | `bob-runtime.tar.gz` |
+| `bob-runtime-0.99.2-local.release.json` | `bob-runtime.release.json` |
+
+```powershell
+cd portal\shell
+npm ci
+npm run tauri -- build
+```
+
+The build needs the Rust MSVC toolchain, Microsoft C++ build tools and Node. The app then
+imports the runtime into WSL 2, as in section 1. Make a backup first if you already have
+BoB on that PC; see [UPGRADE.md](UPGRADE.md).
+
+### Connect a phone
+
+1. Build and install the app: [bob-android/README.md](bob-android/README.md).
+2. In the desktop app open **Settings → Phones**, press **Add a phone**, choose **Chat and
+   approve** or **Chat only**, and press **Show code**.
+3. In the phone app press **Scan QR code**, or **Paste a link** if there is no camera.
+4. Compare the four digits on both screens and press **Allow** on the computer.
+
+The phone link starts by itself with each lane, also before you connect a phone. You do not
+have to open a port on your router: the phone and the server find each other through the
+public relay servers of the iroh project, which only see encrypted data. The link listens on
+UDP and lets in paired phones only. [SECURITY.md](SECURITY.md#phones) says what that means,
+how to use relays of your own, and how to switch the link off.
+
+**Telegram and Discord.** In the Windows app you set these up on the same page. On a Linux
+server, run the same steps inside the runtime; `deploy/runtime/README.md` lists them under
+"Phone channels". The bot token goes in on standard input, never as an argument.

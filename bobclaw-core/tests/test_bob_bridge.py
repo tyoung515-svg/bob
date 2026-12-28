@@ -293,3 +293,23 @@ async def test_parallel_bob_turns_do_not_serialize_or_leak_content(app, capsys):
     assert "turn=1" in logs
     assert marker not in logs
     assert "SECRET-MUST-NOT-BE-LOGGED" not in logs
+
+
+@pytest.mark.parametrize('stream', [True, False])
+async def test_bridge_failed_answer(app, stream):
+    from core.backends.provider_failure import reply_failure
+    bridge, fake = app
+    problem = reply_failure('model_auth_rejected')
+    frames = [{'type': 'chunk', 'content': problem['text'], 'failure_text': True},
+              {'type': 'message_complete', 'failure': problem}]
+    fake.responses.appendleft(FakeUpstreamResponse(
+        chunks=[f"data: {json.dumps(frame)}\n".encode() for frame in frames],
+        content_type="text/event-stream"))
+    request = _request(bridge, "/v1/chat/completions", _body(stream=stream))
+    response = await bob_bridge.chat_completions(request)
+    if stream:
+        events = _sse_events(_written(request))
+        assert events[-2]['error']['code'] == problem['code']
+        assert not any(problem['text'] in str(e.get('choices')) for e in events if isinstance(e, dict))
+    else:
+        assert response.status == 502 and _json_response(response)['error']['code'] == problem['code']

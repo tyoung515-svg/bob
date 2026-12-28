@@ -2,6 +2,51 @@
 from .policy import MODES, YOLO_NOTICE, command_segments, program
 
 
+def file_size(size):
+    if size >= 1024**3:
+        return f'{size / 1024**3:.3g} GB'
+    if size >= 1024**2:
+        return f'{size / 1024**2:.3g} MB'
+    return f'{size/1024:.3g} KB' if size >= 1024 else f'{size} bytes'
+
+
+def missing_lines(summary):
+    from .versions import listed
+    names = summary.get('cannot_restore', [])
+    unknown = summary.get('cannot_check', [])
+    missing = [name for name in names if name not in unknown]
+    unsure = summary.get('cannot_check_count', len(unknown))
+    lost = summary.get('cannot_restore_count', len(names)) - unsure
+    lines = []
+    if missing:
+        lines.append('Cannot come back: ' + listed(missing, total=max(lost, len(missing))))
+    if unknown:
+        lines.append('Cannot check: ' + listed(unknown, total=max(unsure, len(unknown))))
+    return lines
+
+
+def restore_lines(summary):
+    from .versions import listed
+    lines = missing_lines(summary)
+    if summary.get('other_changes'):
+        lines.append('This also takes back changes from ' + listed(summary['other_changes']) + '.')
+    for group, count in summary.get('counts', {}).items():
+        if not count:
+            continue
+        names = summary['names'][group]
+        verb = {'change': ('file changes', 'files change'), 'appear': ('file comes back', 'files come back'),
+                'disappear': ('new file goes away', 'new files go away')}[group][count != 1]
+        more = f' and {count-len(names)} more' if count > len(names) else ''
+        lines.append(f"{count} {verb}: {', '.join(names)}{more}")
+    if summary.get('not_restored'):
+        lines.append('Not brought back: ' + listed(f'{p} ({why})' for p,why in summary['not_restored'].items()))
+    if summary.get('kept'):
+        lines.append('These new items stay: ' + summary['kept'])
+    if summary.get('moved'):
+        lines.append('Keep ' + listed(f'{path} as {dest}' for path, dest in summary['moved'].items()))
+    return lines or ['Nothing to change, the files are already like this.']
+
+
 def approval_display(row, detail):
     workspace = detail.get('workspace_label') or 'this workspace'
     kind = row['kind']
@@ -21,6 +66,8 @@ def approval_display(row, detail):
         title = f"Run: {detail.get('command', '')}"
         lines = [f"Working directory: {detail.get('cwd') or '.'} in {workspace}",
                  'Network: ' + ('requested; new hosts still need approval.' if detail.get('network') else 'no network permission added by this approval.')]
+        if detail.get('no_backup'):
+            lines.append(detail.get('version_notice') or 'There is no way back for this one.')
         segments = command_segments(detail.get('command'))
         programs = [program(w) for w, _ in segments] if segments else []
         if detail.get('exact_only_reason') or not programs or not all(programs):
@@ -35,15 +82,23 @@ def approval_display(row, detail):
         added = sum(line.startswith('+') and not line.startswith('+++') for line in diff)
         removed = sum(line.startswith('-') and not line.startswith('---') for line in diff)
         title = f"{verb} {detail.get('path', 'workspace files')}"
+        if operation == 'fs_delete' and 'size' in detail:
+            title += ' (' + file_size(detail['size']) + ')'
         if added or removed:
             title += f' (+{added}/−{removed} lines)'
         lines = [f'Workspace: {workspace}']
         if operation == 'checkpoint_restore':
-            scope = 'Restore this checkpoint only; session approval covers this exact restore.'
+            title = 'Restore this version'
+            summary = detail.get('restore')
+            if summary:
+                lines.extend(restore_lines(summary))
+            scope = 'This approval covers only this restore.'
         else:
             label = 'deletions' if operation == 'fs_delete' else 'edits'
             scope = ('This deletion requires its own approval.' if operation=='fs_delete' else
                      f'Allow writes, edits and bounded checks in {workspace} for this task. Protected paths are excluded; deletes, restores and network still ask.')
+    if detail.get('copy_warning'):
+        lines.insert(0, detail['copy_warning'])
     if kind!='workspace':
         scope += ' Ends when the task finishes, you stop, workspace or mode changes, you log out, or after two hours.'
     return {'title': title, 'lines': lines, 'scope': scope}

@@ -45,6 +45,12 @@ fn guards(path: &Path, root: &Path) -> Result<Vec<File>, String> {
     }
 }
 fn read_file(path: &Path) -> Result<Vec<u8>, String> {
+    read_file_capped(path, 128 * 1024)
+}
+/// Paged reads and edits may handle larger files than the whole-file read.
+const PAGED_READ_BYTES: usize = 16 * 1024 * 1024;
+const EDIT_BYTES: usize = 4 * 1024 * 1024;
+fn read_file_capped(path: &Path, cap: usize) -> Result<Vec<u8>, String> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(windows)]
@@ -67,11 +73,15 @@ fn read_file(path: &Path) -> Result<Vec<u8>, String> {
     }
     let mut data = vec![];
     Read::by_ref(&mut file)
-        .take(128 * 1024 + 1)
+        .take(cap as u64 + 1)
         .read_to_end(&mut data)
         .map_err(|_| "File read failed")?;
-    if data.len() > 128 * 1024 {
-        return Err("File exceeds the 128 KiB PC read/edit limit".into());
+    if data.len() > cap {
+        return Err(if cap == 128 * 1024 {
+            "File exceeds the 128 KiB whole-file read limit; read it in pages with offset and limit".into()
+        } else {
+            format!("File exceeds the {} MiB limit for this operation", cap / 1024 / 1024)
+        });
     }
     Ok(data)
 }
@@ -134,6 +144,10 @@ fn perform(
         if !args.as_object().is_some_and(|o| o.is_empty()) { return Err("Hardware summary arguments must be an empty object".into()); }
         return hardware(id, receipts, cancel);
     }
+    if operation == "pc.local" {
+        // LT5: the Local tab's own functions; no folder, no shell.
+        return crate::local_pc::perform(args);
+    }
     if operation == "pc.open" {
         let raw = args["path"].as_str().ok_or("Missing open path")?;
         if raw.starts_with("https://") || raw.starts_with("http://") {
@@ -186,7 +200,7 @@ fn perform(
     if operation == "pc.run" {
         return run(id, args, &path, receipts, cancel);
     }
-    let parent = if operation == "pc.list" {
+    let parent = if operation == "pc.list" || operation == "pc.search" && path.is_dir() {
         path.as_path()
     } else {
         path.parent().ok_or("File has no parent")?
@@ -197,6 +211,16 @@ fn perform(
         return Err("Path changed during inspection".into());
     }
     match operation {
+        "pc.read" if !args["offset"].is_null() || !args["limit"].is_null() => {
+            let data = read_file_capped(&path, PAGED_READ_BYTES)?;
+            let text = String::from_utf8_lossy(&data);
+            let offset = args["offset"].as_u64().unwrap_or(1).max(1) as usize;
+            let limit = args["limit"].as_u64().unwrap_or(crate::pc_text::MAX_LINES as u64) as usize;
+            let (content, total, next) = crate::pc_text::read_lines(&text, offset, limit);
+            Ok(json!({"status":"done","content":content,"total_lines":total,"next_offset":next,
+                "sha256":digest(&data),"bytes":data.len()}))
+        }
+        "pc.search" => search(args, &path, root, &cancel),
         "pc.read" => {
             let data = read_file(&path)?;
             Ok(
@@ -232,34 +256,209 @@ fn perform(
             }
             // Parent creation stays inside the already reviewed task root.
             fs::create_dir_all(parent).map_err(|_| "Cannot create parent directories")?;
-            let _new_locks = guards(parent, root)?;
-            if checked_path(raw)? != path {
-                return Err("Parent changed during atomic-write preparation".into());
-            }
-            let temp = parent.join(format!(".bob-pc-{}.tmp", uuid::Uuid::new_v4()));
-            let written = (|| {
-                let mut file = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&temp)
-                    .map_err(|_| "Cannot create atomic write")?;
-                file.write_all(content.as_bytes())
-                    .and_then(|_| file.sync_all())
-                    .map_err(|_| "Cannot persist atomic write")?;
-                if cancel.load(Ordering::SeqCst) {
-                    return Err("Task stopped before replacement".into());
-                }
-                replace(&temp, &path)
-            })();
-            if written.is_err() {
-                let _ = fs::remove_file(&temp);
-            }
-            written?;
+            atomic_write(raw, &path, parent, root, content.as_bytes(), &cancel)?;
             Ok(json!({"status":"done","sha256":digest(content.as_bytes()),"bytes":content.len()}))
+        }
+        "pc.edit" => {
+            let old = args["old"].as_str().ok_or("Missing old text")?;
+            let new = args["new"].as_str().ok_or("Missing new text")?;
+            let all = args["replace_all"].as_bool().unwrap_or(false);
+            if !path.is_file() {
+                return Err("pc.edit changes an existing file; use pc.write to create one".into());
+            }
+            let data = read_file_capped(&path, EDIT_BYTES)?;
+            let before = String::from_utf8(data).map_err(|_| "pc.edit only changes UTF-8 text files")?;
+            let (after, strategy) = crate::pc_text::edit(&before, old, new, all)?;
+            atomic_write(raw, &path, parent, root, after.as_bytes(), &cancel)?;
+            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            Ok(json!({"status":"done","matched_by":strategy,"diff":crate::pc_text::unified_diff(&before, &after, &name, 48 * 1024),
+                "sha256":digest(after.as_bytes()),"bytes":after.len()}))
         }
         _ => Err("Unsupported PC operation".into()),
     }
 }
+fn atomic_write(raw: &str, path: &Path, parent: &Path, root: &Path, bytes: &[u8], cancel: &AtomicBool) -> Result<(), String> {
+    let _new_locks = guards(parent, root)?;
+    if checked_path(raw)? != path {
+        return Err("Parent changed during atomic-write preparation".into());
+    }
+    let temp = parent.join(format!(".bob-pc-{}.tmp", uuid::Uuid::new_v4()));
+    let written = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .map_err(|_| "Cannot create atomic write")?;
+        file.write_all(bytes)
+            .and_then(|_| file.sync_all())
+            .map_err(|_| "Cannot persist atomic write")?;
+        if cancel.load(Ordering::SeqCst) {
+            return Err("Task stopped before replacement".into());
+        }
+        replace(&temp, path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    written
+}
+
+/// sha256 of the file an edit names, as it is now (None if it cannot be read).
+pub fn file_digest(args: &Value) -> Option<String> {
+    let path = checked_path(args["path"].as_str()?).ok()?;
+    read_file_capped(&path, EDIT_BYTES).ok().map(|data| digest(&data))
+}
+
+/// The old preview of an edit for the approval card: the diff it would make now.
+pub fn edit_preview(args: &Value) -> Option<String> {
+    let path = checked_path(args["path"].as_str()?).ok()?;
+    let data = read_file_capped(&path, EDIT_BYTES).ok()?;
+    let before = String::from_utf8(data).ok()?;
+    let name = path.file_name()?.to_string_lossy().to_string();
+    Some(match crate::pc_text::edit(&before, args["old"].as_str()?, args["new"].as_str()?,
+                                    args["replace_all"].as_bool().unwrap_or(false)) {
+        Ok((after, _)) => crate::pc_text::unified_diff(&before, &after, &name, 24 * 1024),
+        Err(why) => format!("This edit would not apply to the file as it is now: {why}"),
+    })
+}
+
+const SEARCH_FILES: usize = 20_000;
+const SEARCH_FILE_BYTES: u64 = 2 * 1024 * 1024;
+const SEARCH_OUTPUT: usize = 50 * 1024;
+const SKIP_DIRS: [&str; 8] = [".git", "node_modules", "target", ".venv", "__pycache__", ".hg", ".svn", "dist-runtime"];
+
+fn reparse_point(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+/// Bounded search inside the task folder. Never follows links or junctions, skips build and
+/// VCS folders, binary files and BoB's protected stores.
+fn search(args: &Value, path: &Path, root: &Path, cancel: &AtomicBool) -> Result<Value, String> {
+    let pattern = args["pattern"].as_str().ok_or("Missing search pattern")?;
+    let literal = args["literal"].as_bool().unwrap_or(false);
+    let insensitive = args["case_insensitive"].as_bool().unwrap_or(false);
+    let source = if literal { regex::escape(pattern) } else { pattern.to_string() };
+    let rx = regex::RegexBuilder::new(&source).case_insensitive(insensitive).size_limit(1 << 22).build()
+        .map_err(|e| format!("Bad pattern: {e}"))?;
+    let glob = match args["glob"].as_str() { Some(g) => Some(crate::pc_text::glob_regex(g)?), None => None };
+    let mode = args["mode"].as_str().unwrap_or("content");
+    if !matches!(mode, "content" | "files" | "count") {
+        return Err("mode is content, files or count".into());
+    }
+    let context = args["context"].as_u64().unwrap_or(0).min(5) as usize;
+    let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+    let limit = args["limit"].as_u64().unwrap_or(200).clamp(1, 2000) as usize;
+    let base = if path.is_dir() { path.to_path_buf() } else { path.parent().unwrap_or(path).to_path_buf() };
+    let mut stack = vec![path.to_path_buf()];
+    let (mut files, mut skipped_large, mut skipped_binary) = (0usize, 0usize, 0usize);
+    let mut truncated = false;
+    let mut found = 0usize; // matches (content) or files (files) or files with matches (count)
+    let mut total_matches = 0usize;
+    let mut out = String::new();
+    let emit = |line: String, out: &mut String| {
+        if out.len() + line.len() + 1 > SEARCH_OUTPUT { return false; }
+        out.push_str(&line);
+        out.push('\n');
+        true
+    };
+    let mut output_full = false;
+    while let Some(dir_or_file) = stack.pop() {
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(json!({"status":"stopped","reason":"Task stopped during search"}));
+        }
+        let meta = fs::symlink_metadata(&dir_or_file).map_err(|_| "Cannot inspect a search path")?;
+        if reparse_point(&meta) || !in_root(&dir_or_file, root) {
+            continue;
+        }
+        let lower = dir_or_file.to_string_lossy().replace('\\', "/").to_lowercase();
+        if crate::pc_policy::secret_store(&format!("/{lower}")) {
+            continue;
+        }
+        if meta.is_dir() {
+            let mut entries: Vec<_> = match fs::read_dir(&dir_or_file) {
+                Ok(rd) => rd.filter_map(|e| e.ok()).map(|e| e.path()).collect(),
+                Err(_) => continue,
+            };
+            entries.sort();
+            for entry in entries.into_iter().rev() {
+                let name = entry.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+                if entry.is_dir() && SKIP_DIRS.contains(&name.as_str()) { continue; }
+                stack.push(entry);
+            }
+            continue;
+        }
+        let rel = dir_or_file.strip_prefix(&base).unwrap_or(&dir_or_file).to_string_lossy().replace('\\', "/");
+        if let Some(g) = &glob {
+            let name = dir_or_file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            if !g.is_match(&rel) && !g.is_match(&name) { continue; }
+        }
+        files += 1;
+        if files > SEARCH_FILES { truncated = true; break; }
+        if meta.len() > SEARCH_FILE_BYTES { skipped_large += 1; continue; }
+        let Ok(data) = read_file_capped(&dir_or_file, SEARCH_FILE_BYTES as usize) else { continue };
+        if data[..data.len().min(8192)].contains(&0) { skipped_binary += 1; continue; }
+        let text = String::from_utf8_lossy(&data);
+        let lines: Vec<&str> = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).collect();
+        let hits: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| rx.is_match(l)).map(|(i, _)| i).collect();
+        if hits.is_empty() { continue; }
+        total_matches += hits.len();
+        match mode {
+            "files" | "count" => {
+                if found >= offset && found < offset + limit && !output_full {
+                    let line = if mode == "files" { rel.clone() } else { format!("{rel}:{}", hits.len()) };
+                    output_full = !emit(line, &mut out);
+                }
+                found += 1;
+            }
+            _ => {
+                let mut shown_to = 0usize;
+                for &h in &hits {
+                    if found >= offset && found < offset + limit && !output_full {
+                        let from = h.saturating_sub(context).max(shown_to);
+                        for c in from..h {
+                            output_full |= !emit(format!("{rel}-{}-{}", c + 1, crate_clip(lines[c])), &mut out);
+                        }
+                        output_full |= !emit(format!("{rel}:{}:{}", h + 1, crate_clip(lines[h])), &mut out);
+                        let to = (h + context + 1).min(lines.len());
+                        for c in h + 1..to {
+                            if !hits.contains(&c) {
+                                output_full |= !emit(format!("{rel}-{}-{}", c + 1, crate_clip(lines[c])), &mut out);
+                            }
+                        }
+                        shown_to = to;
+                    }
+                    found += 1;
+                }
+            }
+        }
+    }
+    let shown = found.saturating_sub(offset).min(limit);
+    let next = (offset + shown < found && !output_full).then_some(offset + shown);
+    let unit = if mode == "content" { "matches" } else { "files" };
+    let mut note = format!("[{found} {unit} ({total_matches} matching lines) in {} files searched", files.min(SEARCH_FILES));
+    if shown < found { note.push_str(&format!("; showing {}-{}", offset + 1, offset + shown)); }
+    if let Some(n) = next { note.push_str(&format!("; next offset {n}")); }
+    if output_full { note.push_str("; output limit reached, narrow the search"); }
+    if truncated { note.push_str(&format!("; stopped after {SEARCH_FILES} files, narrow the path or glob")); }
+    if skipped_large > 0 { note.push_str(&format!("; {skipped_large} files over 2 MiB skipped")); }
+    if skipped_binary > 0 { note.push_str(&format!("; {skipped_binary} binary files skipped")); }
+    note.push(']');
+    out.push_str(&note);
+    Ok(json!({"status":"done","content":out,"matches":found,"next_offset":next,
+        "truncated":truncated || output_full,"files_searched":files.min(SEARCH_FILES)}))
+}
+fn crate_clip(line: &str) -> String {
+    if line.chars().count() <= 500 { line.to_string() } else { format!("{}…", line.chars().take(500).collect::<String>()) }
+}
+
 // Normalize only the execution copy, after policy/approval have inspected the request.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -489,6 +688,132 @@ mod tests {
         let result = execute("info-invalid", "pc.info", &json!({"command":"anything"}), Path::new(""), Path::new(""), Arc::new(AtomicBool::new(false)));
         assert_eq!(result["status"], "failed");
         assert!(result["reason"].as_str().unwrap().contains("empty object"));
+    }
+    fn fb_root(tag: &str) -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("bob-pc-{tag}-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let canonical = fs::canonicalize(&root).unwrap();
+        (root, canonical)
+    }
+    fn fb_run(op: &str, args: Value, canonical: &Path, root: &Path) -> Value {
+        execute("fb", op, &args, canonical, root, Arc::new(AtomicBool::new(false)))
+    }
+    #[test]
+    fn paged_read_numbers_lines_and_reads_past_the_whole_file_limit() {
+        let (root, canonical) = fb_root("paged");
+        let path = root.join("big.txt");
+        let text: String = (1..=30_000).map(|n| format!("row {n}\r\n")).collect();
+        fs::write(&path, &text).unwrap();
+        // Whole-file read keeps its 128 KiB limit and says how to page.
+        let whole = fb_run("pc.read", json!({"path":path}), &canonical, &root);
+        assert!(whole["reason"].as_str().unwrap().contains("offset and limit"), "{whole}");
+        let page = fb_run("pc.read", json!({"path":path,"offset":29_999,"limit":5}), &canonical, &root);
+        assert_eq!(page["status"], "done", "{page}");
+        assert_eq!(page["content"], "29999|row 29999\n30000|row 30000\n[lines 29999-30000 of 30000; end]");
+        assert_eq!(page["total_lines"], 30_000);
+        assert!(page["next_offset"].is_null());
+        let first = fb_run("pc.read", json!({"path":path,"limit":2}), &canonical, &root);
+        assert_eq!(first["next_offset"], 3);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn search_modes_globs_skips_and_paging() {
+        let (root, canonical) = fb_root("search");
+        fs::create_dir_all(root.join("src/deep")).unwrap();
+        fs::create_dir_all(root.join("node_modules/x")).unwrap();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join("src/main.rs"), "fn main() {\n    let needle = 1;\n    println!(\"a.b\");\n}\n").unwrap();
+        fs::write(root.join("src/deep/lib.rs"), "// Needle here\npub fn x() {}\n").unwrap();
+        fs::write(root.join("src/notes.md"), "needle in notes\n").unwrap();
+        fs::write(root.join("node_modules/x/index.js"), "needle\n").unwrap();
+        fs::write(root.join(".git/config"), "needle\n").unwrap();
+        fs::write(root.join("src/blob.bin"), b"needle\0\0binary").unwrap();
+        let run = |args: Value| fb_run("pc.search", args, &canonical, &root);
+        let all = run(json!({"path":root,"pattern":"needle"}));
+        assert_eq!(all["status"], "done", "{all}");
+        let content = all["content"].as_str().unwrap();
+        assert!(content.contains("src/main.rs:2:    let needle = 1;"), "{content}");
+        assert!(content.contains("src/notes.md:1:needle in notes"));
+        assert!(!content.contains("node_modules") && !content.contains(".git") && !content.contains("blob.bin"));
+        assert!(content.contains("1 binary files skipped"), "{content}");
+        assert_eq!(all["matches"], 2);
+        let ci = run(json!({"path":root,"pattern":"needle","case_insensitive":true,"glob":"*.rs","mode":"files"}));
+        assert_eq!(ci["matches"], 2, "{ci}");
+        assert!(ci["content"].as_str().unwrap().starts_with("src/deep/lib.rs\nsrc/main.rs\n"), "{ci}");
+        let count = run(json!({"path":root,"pattern":"needle","glob":"src/**/*.md","mode":"count"}));
+        assert!(count["content"].as_str().unwrap().starts_with("src/notes.md:1\n"), "{count}");
+        // Regex versus literal.
+        let regex = run(json!({"path":root.join("src/main.rs"),"pattern":"a.b"}));
+        assert_eq!(regex["matches"], 1, "{regex}");
+        let rx_any = run(json!({"path":root,"pattern":"n..dle","glob":"*.md"}));
+        assert_eq!(rx_any["matches"], 1);
+        let literal = run(json!({"path":root,"pattern":"n..dle","literal":true}));
+        assert_eq!(literal["matches"], 0);
+        // Context lines and paging.
+        let ctx = run(json!({"path":root.join("src/main.rs"),"pattern":"needle","context":1}));
+        assert!(ctx["content"].as_str().unwrap().starts_with("main.rs-1-fn main() {\nmain.rs:2:    let needle = 1;\nmain.rs-3-"), "{ctx}");
+        let page = run(json!({"path":root,"pattern":"needle","limit":1}));
+        assert_eq!(page["next_offset"], 1, "{page}");
+        let page2 = run(json!({"path":root,"pattern":"needle","limit":1,"offset":1}));
+        assert!(page2["next_offset"].is_null() && page2["content"].as_str().unwrap().contains("showing 2-2"), "{page2}");
+        assert_eq!(run(json!({"path":root,"pattern":"("}))["status"], "failed");
+        // Outside the task folder and relative components are refused.
+        assert_eq!(run(json!({"path":std::env::temp_dir(),"pattern":"x"}))["status"], "failed");
+        assert_eq!(run(json!({"path":format!("{}/src/../..", root.display()),"pattern":"x"}))["status"], "failed");
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[cfg(windows)]
+    #[test]
+    fn search_never_follows_junctions() {
+        let (root, canonical) = fb_root("junction");
+        let (outside, _) = fb_root("junction-target");
+        fs::write(outside.join("secret.txt"), "needle outside\n").unwrap();
+        fs::write(root.join("inside.txt"), "needle inside\n").unwrap();
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"]).arg(root.join("link")).arg(&outside)
+            .output().unwrap();
+        assert!(status.status.success(), "{status:?}");
+        let found = fb_run("pc.search", json!({"path":root,"pattern":"needle"}), &canonical, &root);
+        let content = found["content"].as_str().unwrap();
+        assert!(content.contains("inside.txt") && !content.contains("outside"), "{content}");
+        // Searching through the junction itself is refused by path checking.
+        let through = fb_run("pc.search", json!({"path":root.join("link"),"pattern":"needle"}), &canonical, &root);
+        assert_eq!(through["status"], "failed", "{through}");
+        fs::remove_dir(root.join("link")).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(outside).unwrap();
+    }
+    #[test]
+    fn edit_keeps_line_endings_reports_diff_and_refuses_ambiguity() {
+        let (root, canonical) = fb_root("edit");
+        let path = root.join("a.py");
+        fs::write(&path, "def f():\r\n    x = 1   \r\n    return x\r\n").unwrap();
+        let done = fb_run("pc.edit", json!({"path":path,"old":"x = 1\nreturn x","new":"x = 2\nreturn x"}), &canonical, &root);
+        assert_eq!(done["status"], "done", "{done}");
+        assert_eq!(done["matched_by"], "indentation");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "def f():\r\n    x = 2\r\n    return x\r\n");
+        let diff = done["diff"].as_str().unwrap();
+        assert!(diff.starts_with("--- a/a.py\n+++ b/a.py\n@@ -1,3 +1,3 @@\n def f():\n-    x = 1   \n+    x = 2\n"), "{diff}");
+        let exact = fb_run("pc.edit", json!({"path":path,"old":"x = 2","new":"x = 3"}), &canonical, &root);
+        assert_eq!(exact["matched_by"], "exact", "{exact}");
+        let twice = fb_run("pc.edit", json!({"path":path,"old":"x","new":"y"}), &canonical, &root);
+        assert!(twice["reason"].as_str().unwrap().contains("matches 2 places"), "{twice}");
+        let all = fb_run("pc.edit", json!({"path":path,"old":"x","new":"y","replace_all":true}), &canonical, &root);
+        assert_eq!(all["status"], "done", "{all}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "def f():\r\n    y = 3\r\n    return y\r\n");
+        let missing = fb_run("pc.edit", json!({"path":root.join("new.txt"),"old":"a","new":"b"}), &canonical, &root);
+        assert!(missing["reason"].as_str().unwrap().contains("use pc.write"), "{missing}");
+        fs::write(root.join("latin1.txt"), b"caf\xe9\n").unwrap();
+        let bad = fb_run("pc.edit", json!({"path":root.join("latin1.txt"),"old":"caf","new":"x"}), &canonical, &root);
+        assert!(bad["reason"].as_str().unwrap().contains("UTF-8"), "{bad}");
+        // The approval card preview is the diff the edit would make now.
+        let preview = edit_preview(&json!({"path":path,"old":"y = 3","new":"y = 4"})).unwrap();
+        assert!(preview.contains("-    y = 3\n+    y = 4\n"), "{preview}");
+        assert!(edit_preview(&json!({"path":path,"old":"nope","new":"x"})).unwrap().contains("would not apply"));
+        let leftovers: Vec<_> = fs::read_dir(&root).unwrap().filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).collect();
+        assert!(leftovers.is_empty());
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn atomic_write_readback_preimage_and_scope() {

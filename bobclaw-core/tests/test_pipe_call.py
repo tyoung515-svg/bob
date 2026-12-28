@@ -77,7 +77,8 @@ def test_skill_availability():
     registry = get_default_registry()
     assert registry.load_skill("assistant", "bob.run-results")["ok"]
     for skill in registry.list_skills("assistant"):
-        if skill["skill_id"] != "bob.run-results":
+        # FB F5: disk skills (with a source) are offered only when their tools are allowed.
+        if skill["skill_id"] != "bob.run-results" and not skill.get("source"):
             with pytest.raises(PermissionError):
                 registry.load_skill("assistant", skill["skill_id"])
 

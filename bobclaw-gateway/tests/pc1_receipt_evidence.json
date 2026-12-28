@@ -1,0 +1,47 @@
+{
+  "info_args": {},
+  "list_args": {
+    "path": "C:\\"
+  },
+  "folder": "C:\\",
+  "request": {
+    "agent": "assistant",
+    "args": {},
+    "args_sha256": "5ff3342c0473d1effc7e84f351aea30c74f3baec13441052e1d9da8a7d4d9fcf",
+    "conversation_id": "22222222-2222-4222-8222-222222222222",
+    "credential_epoch": 1,
+    "expires_at": 1795969199.870051,
+    "id": "de233fa22fbf4f2a90068e77c0457560",
+    "lane": "fixture-lane",
+    "operation": "pc.info",
+    "owner": "owner",
+    "principal": "owner",
+    "task_id": "4454845ffb6e405aa242810544a166f2"
+  },
+  "old_receipt": {
+    "payload": {
+      "args_sha256": "5ff3342c0473d1effc7e84f351aea30c74f3baec13441052e1d9da8a7d4d9fcf",
+      "exp": 1795968670,
+      "host_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "iat": 1795968610,
+      "kind": "pc.receipt",
+      "nonce": "71a5be14b2784f3eb9282b1191887b7b",
+      "request_id": "de233fa22fbf4f2a90068e77c0457560",
+      "result": {
+        "status": "done"
+      },
+      "task_id": "4454845ffb6e405aa242810544a166f2"
+    },
+    "signature": "redacted"
+  },
+  "native_authorizations": [
+    {
+      "decision": "automatic",
+      "mode": "yolo"
+    },
+    {
+      "decision": "allow_once",
+      "mode": "approve"
+    }
+  ]
+}

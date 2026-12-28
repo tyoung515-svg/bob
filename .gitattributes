@@ -1,4 +1,4 @@
-# Convergence board §3 rule 3 (2026-07-18): LF everywhere on the CachyOS trees.
+# LF everywhere, on every platform.
 # Auto-detected binaries are untouched by text=auto.
 * text=auto eol=lf
 

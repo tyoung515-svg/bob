@@ -1,0 +1,183 @@
+{
+  "run": {
+    "id": "00000000-0000-0000-0000-000000000004",
+    "status": "stopped",
+    "reason": "owner_stopped",
+    "name": "Plan → Build → Review → Fix",
+    "project_id": "00000000-0000-0000-0000-000000000002",
+    "origin_conversation_id": null,
+    "revision": 7,
+    "event_seq": 6,
+    "created_at": "2026-11-16T12:00:00+00:00",
+    "updated_at": "2026-11-16T12:00:00+00:00",
+    "definition_ref": {
+      "id": "premade-plan-build-review-fix",
+      "revision": 1
+    },
+    "definition_digest": "86e49f9a0639cab09c4d69f7d143449d6e726bafae18471ccc82fa684eaa0eca",
+    "grant": {
+      "id": "00000000-0000-0000-0000-00000000000b",
+      "expires_at": "2026-11-17T12:00:00Z",
+      "active": false
+    },
+    "budget": {
+      "limit": {
+        "calls": 100,
+        "active_seconds": 7200,
+        "job_seconds": 3600,
+        "max_job_attempts": 100
+      },
+      "consumed_calls": 0,
+      "reserved_calls": 0,
+      "unknown_calls": 0,
+      "active_seconds": 0,
+      "job_seconds": 0,
+      "job_attempts": 0
+    },
+    "stages": [
+      {
+        "key": "plan",
+        "ordinal": 0,
+        "kind": "agent",
+        "state": "stopped",
+        "unit_id": null,
+        "agent_alias": "planner",
+        "conversation_id": null,
+        "request_id": null,
+        "actual_models": [],
+        "input_digest": "e59eb7349ff6e0b2b2efc1d8ebb663453472e893aa74df3f48056472f9b79e61",
+        "output_artifact_id": null,
+        "snapshot": null,
+        "reason": null
+      },
+      {
+        "key": "work",
+        "ordinal": 1,
+        "kind": "repair",
+        "state": "stopped",
+        "unit_id": null,
+        "agent_alias": null,
+        "conversation_id": null,
+        "request_id": null,
+        "actual_models": [],
+        "input_digest": "2a82a99b6859c7962a069a2670786b41ffee50e0642e87e145236cd9dc7229a6",
+        "output_artifact_id": null,
+        "snapshot": null,
+        "reason": null
+      },
+      {
+        "key": "owner",
+        "ordinal": 2,
+        "kind": "gate",
+        "state": "stopped",
+        "unit_id": null,
+        "agent_alias": null,
+        "conversation_id": null,
+        "request_id": null,
+        "actual_models": [],
+        "input_digest": "e99527fe2b7d33a9940c38b41db3f485baa45356645ec01bef9caadc9d91704a",
+        "output_artifact_id": null,
+        "snapshot": null,
+        "reason": null
+      },
+      {
+        "key": "report",
+        "ordinal": 3,
+        "kind": "report",
+        "state": "stopped",
+        "unit_id": null,
+        "agent_alias": null,
+        "conversation_id": null,
+        "request_id": null,
+        "actual_models": [],
+        "input_digest": "bc0665adaa32f02d20a30fbc4ed816ecfda1e0ceed10f4840a7b7c995641c5a9",
+        "output_artifact_id": null,
+        "snapshot": null,
+        "reason": null
+      }
+    ],
+    "next_stage_cursor": null,
+    "needs_you": [],
+    "report": {
+      "digest": "05d30f6fe9dececb88a88f5893ac93b527a017028cbb655f6f698b39cd9e61a0",
+      "artifact_id": "report-05d30f6fe9dececb88a88f5893ac93b527a017028cbb655f6f698b39cd9e61a0",
+      "outcome": "stopped",
+      "reason": "owner_stopped",
+      "reason_code": null,
+      "summary": "Workflow stopped. 0 stages performed work. No deterministic check ran. Calls used: 0. No work was executed.",
+      "stages": [
+        {
+          "key": "plan",
+          "kind": "agent",
+          "state": "stopped",
+          "actual_models": [],
+          "output_artifact_id": null,
+          "snapshot": null,
+          "reason": null
+        },
+        {
+          "key": "work",
+          "kind": "repair",
+          "state": "stopped",
+          "actual_models": [],
+          "output_artifact_id": null,
+          "snapshot": null,
+          "reason": null
+        },
+        {
+          "key": "owner",
+          "kind": "gate",
+          "state": "stopped",
+          "actual_models": [],
+          "output_artifact_id": null,
+          "snapshot": null,
+          "reason": null
+        },
+        {
+          "key": "report",
+          "kind": "report",
+          "state": "stopped",
+          "actual_models": [],
+          "output_artifact_id": null,
+          "snapshot": null,
+          "reason": null
+        }
+      ],
+      "files": [],
+      "units": [],
+      "checks": [],
+      "caveats": [
+        "No deterministic check ran.",
+        "Required work remains unfinished. See the stage states and reason.",
+        "No work was executed."
+      ],
+      "accounting": "per_model_request",
+      "calls_used": 0,
+      "budget": {
+        "limit": {
+          "calls": 100,
+          "active_seconds": 7200,
+          "job_seconds": 3600,
+          "max_job_attempts": 100
+        },
+        "consumed_calls": 0,
+        "reserved_calls": 0,
+        "unknown_calls": 0,
+        "active_seconds": 0,
+        "job_seconds": 0,
+        "job_attempts": 0
+      },
+      "review_downgraded": false,
+      "assistant_summary": "none",
+      "assistant_delivery": "none"
+    },
+    "review": {
+      "policy": "different_model",
+      "policy_met": true,
+      "violations": [],
+      "same_model_choice_required": false,
+      "allow_same_model_review": false,
+      "downgraded": false
+    }
+  }
+}

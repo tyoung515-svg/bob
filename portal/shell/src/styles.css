@@ -1,4 +1,7 @@
-:root {
+/* A descendant search at the root of a scope makes WebKit rescan the
+   entire chat for each styled node. Scope directly to the legacy apps. */
+@scope (.app, .workbench, .functional-app) to (.portal) {
+:scope {
   color-scheme: dark;
   font-family: "Segoe UI", system-ui, sans-serif;
   background: #14171c;
@@ -7,10 +10,6 @@
 
 * {
   box-sizing: border-box;
-}
-
-body {
-  margin: 0;
 }
 
 .app {
@@ -244,3 +243,4 @@ footer {
 .functional-app .message{padding:10px;border-left:3px solid #60a5fa}.functional-app .user{border-color:#a78bfa}
 .functional-app .write-approval{border:2px solid #fbbf24;padding:16px}.functional-app [role=alert]{background:#7f1d1d;padding:12px}
 .functional-app :focus-visible{outline:3px solid #fbbf24;outline-offset:2px}.functional-app footer{margin-top:32px;color:#cbd5e1;font-size:.85rem}
+}

@@ -1,0 +1,33 @@
+{
+  "id": "exact-basics",
+  "title": "Answers: basics",
+  "kind": "exact",
+  "description": "Short questions with one right answer. A prompt passes when the answer contains (or matches) what is expected.",
+  "prompts": [
+    {
+      "messages": [{ "role": "user", "content": "What is 17 multiplied by 23? Answer with the number only." }],
+      "max_tokens": 4096,
+      "expect": { "regex": "\\b391\\b" }
+    },
+    {
+      "messages": [{ "role": "user", "content": "What is the capital of Australia? Answer with the city name only." }],
+      "max_tokens": 4096,
+      "expect": { "contains": "Canberra", "ignore_case": true }
+    },
+    {
+      "messages": [{ "role": "user", "content": "Spell the word 'necessary' backwards. Answer with the reversed word only." }],
+      "max_tokens": 4096,
+      "expect": { "contains": "yrassecen", "ignore_case": true }
+    },
+    {
+      "messages": [{ "role": "user", "content": "A train leaves at 14:40 and the trip takes 2 hours 35 minutes. At what time does it arrive? Answer in HH:MM, 24-hour time." }],
+      "max_tokens": 4096,
+      "expect": { "regex": "\\b17:15\\b" }
+    },
+    {
+      "messages": [{ "role": "user", "content": "How many times does the letter r appear in the word 'strawberry'? Answer with the number only." }],
+      "max_tokens": 4096,
+      "expect": { "regex": "^\\s*\\**3\\**\\s*\\.?\\s*$" }
+    }
+  ]
+}

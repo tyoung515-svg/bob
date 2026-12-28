@@ -3,7 +3,7 @@ BoBClaw Core — Kimi CLI subprocess backend (``kimi_cli``)
 
 Drives the genuine ``kimi`` CLI (``kimi -p``) as a headless one-shot subprocess
 under the Kimi membership login. DISTINCT from ``kimi_code`` (the HTTP membership
-API client) and from codex's ``-p kimi`` — Travis: "Kimi stays in its own CLI,
+API client) and from codex's ``-p kimi`` — "Kimi stays in its own CLI,
 it's built for it." ``kimi_code`` (HTTP) is the natural escalation when the CLI
 is unavailable.
 

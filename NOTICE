@@ -23,3 +23,18 @@ The runtime image used by the Windows app also contains third-party programs
 installed as binaries, among them the Claude Code CLI, which is proprietary
 Anthropic software and not covered by this project's license. They are listed
 with their licenses in deploy/runtime/THIRD-PARTY.md.
+
+The Android app (bob-android) contains the Barlow and Liberation fonts, under the
+SIL Open Font License 1.1; the license texts are in bob-android/licenses. It is
+built with Kotlin, AndroidX, ZXing, iroh, JNA and OkHttp, which it uses under the
+Apache License 2.0.
+
+The desktop app (portal/shell) also contains the Barlow and Barlow Semi Condensed
+fonts, installed from the @fontsource packages, under the SIL Open Font License 1.1;
+the license text is in portal/shell/public/Barlow-OFL.txt. The earlier app (bobclaw-app)
+contains Inter and JetBrains Mono under the same license; the texts are beside the fonts
+in its composeResources/files/licenses folder.
+
+This repository contains the Gradle wrapper (gradlew, gradlew.bat and
+gradle/wrapper/gradle-wrapper.jar) in bob-android and bobclaw-app, under the Apache
+License 2.0, copyright the original Gradle authors.

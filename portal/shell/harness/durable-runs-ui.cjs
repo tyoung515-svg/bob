@@ -77,7 +77,7 @@ function panel(scope, seed = { ...proposal, team: team.id, at: 1 }) {
   await click('Review run budget'); assert.deepEqual(proposed.budget, proposal.budget);
   await unmount();
   state = { blocked: true, hideUntilSaved: true }; await mount(card()); await click('Save team');
-  assert.match(text(), /Saved revision 1 · blocked/); assert.match(text(), /opaque_call_accounting:worker/);
+  assert.match(text(), /Saved revision 1 · blocked/); assert.match(text(), /cannot count calls for worker/);
   assert.ok(button('Review run budget').disabled); await unmount(); state = {};
 
   await mount(panel('first'));
@@ -87,7 +87,7 @@ function panel(scope, seed = { ...proposal, team: team.id, at: 1 }) {
   assert.equal(calls.find(c => c.cmd === 'portal_runs_list_v2' && c.args.cursor).args.cursor, 'page-2');
   await click('Read from server');
   assert.match(text(), /Requested 100 calls · effective 200 · used 3 \/ 200/);
-  assert.match(text(), /effective deadline: No time limit/); assert.match(text(), /Estimated usage/); assert.match(text(), /core_shutdown/);
+  assert.match(text(), /effective deadline: No time limit/); assert.match(text(), /Estimated usage/); assert.match(text(), /Bob shut down/);
   await click('Request cancellation'); assert.match(text(), /cancelling/);
   await click('Poll run'); assert.match(text(), /cancelled/);
   await input('Call budget preset', '50'); await click('Start run');
@@ -95,7 +95,7 @@ function panel(scope, seed = { ...proposal, team: team.id, at: 1 }) {
   await input('Call budget preset', 'custom'); await input('Custom calls', '75'); await click('Start run');
   assert.equal(calls.filter(c => c.cmd === 'portal_runs_start_v2').at(-1).args.budget.start_calls, 75);
   await input('Custom calls', '1000'); await click('Start run');
-  assert.match(text(), /confirmation_required/); assert.match(text(), /needs your OK/); assert.match(text(), /owner_grant_service_unavailable/);
+  assert.match(text(), /This needs your approval/); assert.match(text(), /needs your OK/); assert.match(text(), /Owner approvals are unavailable/);
   assert.equal(calls.filter(c => c.cmd === 'portal_runs_start_v2').at(-1).args.budget.start_calls, 1000, 'no clamp');
   assert.ok(!calls.some(c => c.cmd === 'portal_runs_start'), 'no reduced retry');
   await unmount();
@@ -107,7 +107,7 @@ function panel(scope, seed = { ...proposal, team: team.id, at: 1 }) {
   assert.deepEqual(calls.filter(c => c.cmd === 'portal_runs_start_v2').at(-1).args, lost, 'key and exact payload survive remount');
   await unmount();
 
-  state = { readError: true }; await mount(panel('read-fault')); assert.match(text(), /database read failed/); assert.match(text(), /execution_storage_unavailable/); await unmount();
+  state = { readError: true }; await mount(panel('read-fault')); assert.match(text(), /database read failed/); assert.doesNotMatch(text(), /execution_storage_unavailable/); await unmount();
   state = { oldBroker: true }; await mount(panel('old-broker')); assert.match(text(), /Update Bob on the server/); assert.ok(button('Start run').disabled); await unmount();
   state = { oldNative: true }; await mount(panel('old-native')); assert.match(text(), /Update Bob on the server/); assert.ok(button('Start run').disabled); await unmount();
   state = {};

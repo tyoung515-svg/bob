@@ -1,10 +1,12 @@
+import { Protected } from './look/Protected';
 import { useEffect, useRef, useState } from 'react';
 import type { PortalClient } from './portal-client';
 import type { BuilderMode, BuilderModeSet, Catalog, WorkspaceReceipt } from './portal-protocol';
-import { builderModes, builderTime, isRateLimited, toPortalError } from './portal-protocol';
+import { builderModes, builderTime, isRateLimited, portalMessage, toPortalError } from './portal-protocol';
 import { useOwnerAction } from './OwnerControls';
 import { executionRefused, mutationDone, mutationKey, pendingMutation } from './durable-runs';
 import { YoloConfirm } from './YoloConfirm';
+import { setYoloSkipped, yoloSkipped } from './yolo-skip';
 import { BuilderPreview } from './BuilderPreview';
 import { BuilderApprovalCard } from './BuilderApprovalCard';
 import { validBuilderMode } from './builder-read-validation';
@@ -67,10 +69,13 @@ export function BuilderModeBar({ client, catalog, conversationId, scope, refresh
     let sent = false;
     mutating.current = true; sequence.current++; setBusy(true); setError('');
     try {
+      // "Don't show this again" skips the risk dialog and the extra fresh confirmation; the
+      // server still needs an active owner session and the yolo acknowledgement.
+      const warn = next === 'yolo' && !yoloSkipped('builder', scope);
       // Owner confirmation finishes and closes before the secondary dialog mounts.
-      await (next === 'yolo' ? yoloOwner : owner).run('builder.mode.set', { conversation_id: conversationId, requested_mode: next }, async () => undefined);
+      await (warn ? yoloOwner : owner).run('builder.mode.set', { conversation_id: conversationId, requested_mode: next }, async () => undefined);
       if (generation !== epoch.current) return;
-      if (next === 'yolo') {
+      if (warn) {
         const acknowledged = await new Promise<boolean>(resolve => { yoloChoice.current = resolve; setYolo(true); });
         yoloChoice.current = null; setYolo(false);
         if (!acknowledged || generation !== epoch.current) return;
@@ -90,27 +95,28 @@ export function BuilderModeBar({ client, catalog, conversationId, scope, refresh
       }
     } catch (e) {
       if (sent && executionRefused(toPortalError(e).code)) mutationDone(scope, operation);
-      if (generation === epoch.current && toPortalError(e).code !== 'owner_cancelled') setError(isRateLimited(toPortalError(e)) ? toPortalError(e).detail : `${toPortalError(e).detail || toPortalError(e).code} Refresh server state before retrying an uncertain change.`);
+      if (generation === epoch.current && toPortalError(e).code !== 'owner_cancelled') setError(isRateLimited(toPortalError(e)) ? portalMessage(e) : `${portalMessage(e)} Refresh server state before retrying an uncertain change.`);
     } finally { if (generation === epoch.current) { mutating.current = false; setBusy(false); } }
   }
+  if (store.archived && !mode && !store.error) return null;
   const expired = mode?.mode === 'yolo' && builderTime(mode.expires_at) <= now;
   const disabled = busy || !mode || expired;
-  return <section className="builder-mode-bar" aria-label="Builder permissions">
+  return <Protected label="Builder permissions"><section className="builder-mode-bar" aria-label="Builder permissions">
     <label>Mode <select aria-label="Builder mode" value={mode?.mode ?? ''} disabled={disabled} onChange={e => void change(e.target.value as BuilderMode)}>
       {!mode && <option value="">Reading server mode…</option>}
       {builderModes.map(m => <option key={m} value={m}>{m[0].toUpperCase() + m.slice(1)}</option>)}
     </select></label>
-    {mode?.project_id && mode.result_path && <button type="button" onClick={() => {
+    {mode?.project_id && mode.result_path && /\.html$/i.test(mode.result_path) && <button type="button" onClick={() => {
       setOptions(true);setPreview(true);setFile({project:mode.project_id!,path:mode.result_path!});
     }}>Open result</button>}
-    {mode?.project_id && mode.result_path && libraryStore && <SaveToLibrary client={client} store={libraryStore} projectId={mode.project_id} />}
-    {mode && <span className="builder-network-indicator" title="Project network policy">Network {expired ? 'awaiting server refresh' : mode.mode === 'yolo' ? 'unrestricted (logged)' : 'bounded'}{mode.mode === 'yolo' && (expired ? ' · Expired; refreshing Auto from server' : ` · ${Math.max(0, Math.ceil((builderTime(mode.expires_at) - now) / 60000))} min left`)}</span>}
+    {mode?.project_id && mode.result_path && /\.html$/i.test(mode.result_path) && libraryStore && <SaveToLibrary client={client} store={libraryStore} projectId={mode.project_id} />}
+    {mode && <span className="builder-network-indicator" title="Project network policy">Network {expired ? 'awaiting server refresh' : mode.mode === 'yolo' ? 'unrestricted (logged)' : 'limited to approved sites'}{mode.mode === 'yolo' && (expired ? ' · Expired; refreshing Auto from server' : Number.isFinite(builderTime(mode.expires_at)) ? ` · Ends at ${new Date(builderTime(mode.expires_at)).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : '')}</span>}
     <details className="builder-options" open={options} onToggle={e => setOptions(e.currentTarget.open)}><summary aria-label={`Workspace and network options${mode?.approvals?.length ? `, ${mode.approvals.length} pending approvals` : ''}`}>···{mode?.approvals?.length ? ` (${mode.approvals.length})` : ''}</summary>
     {options && <div className="builder-options-content">
     <button type="button" disabled={busy || !mode} onClick={() => void (async () => {
       setBusy(true);setError('');
       try { await client.builderTaskEnd(conversationId); window.dispatchEvent(new CustomEvent('bob-builder-changed', { detail: { conversation_id: conversationId } })); }
-      catch (e) { setError(toPortalError(e).detail); }
+      catch (e) { setError(portalMessage(e)); }
       finally { setBusy(false); }
     })()}>End task approval</button>
     {mode && <>
@@ -129,6 +135,6 @@ export function BuilderModeBar({ client, catalog, conversationId, scope, refresh
     </div>}</details>
     {store.error && <small role="status"><ReadFaultText client={client} error={store.fault} fallback={store.error} /></small>}
     {error && <p role="alert">{error}</p>}{owner.dialog}{yoloOwner.dialog}
-    {yolo && <YoloConfirm onCancel={() => yoloChoice.current?.(false)} onConfirm={() => yoloChoice.current?.(true)} />}
-  </section>;
+    {yolo && <YoloConfirm onCancel={() => yoloChoice.current?.(false)} onConfirm={dontShow => { if (dontShow) setYoloSkipped('builder', true, scope); yoloChoice.current?.(true); }} />}
+  </section></Protected>;
 }

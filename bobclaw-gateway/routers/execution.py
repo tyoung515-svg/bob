@@ -11,12 +11,21 @@ from core.execution.models import Authority, ExecutionError
 from core.permissions import execution_vouch
 
 def authority(request):
-    return authority_from_claims(request["user"])
+    claims = request.get('_channel_authority', request['user'])
+    if claims.get('token_type') == 'channel':
+        # Middleware has already admitted only closed read routes. Owner reads
+        # must see the owner's app runs, rather than a delegated actor boundary.
+        claims = {**claims, 'token_type': 'portal'}
+    return authority_from_claims(claims)
 
 
 def authority_from_claims(claims):
     """Only pass claims already authenticated by the gateway middleware/socket."""
     kind = claims.get("token_type", "human")
+    # The channel JWT has its own gateway audience. Internal read/chat envelopes
+    # retain delegated scope and never acquire an opaque owner session.
+    if kind == 'channel':
+        kind = 'agent'
     owner = str(claims["sub"])
     actor = (str(claims.get("agent_id") or claims.get("sender_id") or claims.get("jti") or "agent")
              if kind == "agent" else owner)
@@ -24,19 +33,21 @@ def authority_from_claims(claims):
                      claims.get("jti", ""), policy_epoch(config.BOBCLAW_SECRET),
                      claims.get("credential_epoch"), claims.get("session_kind", ""), claims.get("audience", ""),
                      claims.get("allowed_operations", ()), claims.get("portal_credential_id", ""),
-                     claims.get("broker_link_nonce", ""))
+                     claims.get("broker_link_nonce", ""), claims.get("channel_principal", ""),
+                     claims.get("channel_account_stated", ""), claims.get("channel_kind", ""),
+                     claims.get("channel_generation", ""), claims.get("channel_approvals", ""))
 
 
-async def chat_work_fields(claims, conversation_id, face_id):
+async def chat_work_fields(claims, conversation_id, face_id, *, verified_owner=None):
     from dataclasses import replace
     from core.execution.chat_context import FACES, signature
     from core.execution.owner import current_epoch, owner_mapping
     if face_id not in FACES | {'assistant', 'planner'} or not claims or not claims.get('sub'):
         return {}
-    auth = authority_from_claims(claims)
+    auth = verified_owner if verified_owner is not None else authority_from_claims(claims)
     if auth.session_kind or auth.audience:
         return {}
-    if owner_mapping(auth.owner):
+    if verified_owner is None and owner_mapping(auth.owner):
         auth = replace(auth,credential_epoch=await current_epoch(auth.lane,auth.owner))
     now = int(time.time())
     expires = min(int(claims.get('exp',now)),now+600)
@@ -46,20 +57,33 @@ async def chat_work_fields(claims, conversation_id, face_id):
              'face_id':face_id,'iat':now,'exp':expires}
     result = {'work_context':value,'work_context_vouch':signature(value,config.BOBCLAW_SECRET)} if face_id in FACES else {}
     if face_id in {'assistant', 'planner', 'orchestrator'}:
-        from core.tools.workflow_context import signature as workflow_signature
+        from core.tools.workflow_context import INSPECTION_FACE_LIMIT, signature as workflow_signature
         if face_id in {'assistant','planner'}:
             allowed = claims.get('faces')
             allowed = [] if allowed is None else allowed
             if not isinstance(allowed,list) or len(allowed)>32 or any(not isinstance(f,str) for f in allowed):
                 return {}
             from core.faces.registry import get_default_registry
-            value = {**value,'inspection_faces':[f.id for f in get_default_registry().all_faces()
-                if not allowed or f.id in allowed]}
+            faces = [f.id for f in get_default_registry().all_faces() if not allowed or f.id in allowed]
+            if len(faces) > INSPECTION_FACE_LIMIT:
+                # Keep the signed invocation inside core's envelope bound and
+                # retain its active face if allowed by the caller's scope.
+                faces.sort(key=lambda face: face != face_id)
+            value = {**value,'inspection_faces':faces[:INSPECTION_FACE_LIMIT]}
+        if claims.get('token_type') == 'channel':
+            from channel_auth import principal
+            # Only the separately signed workflow invocation gets owner reads
+            # and proposal preparation. Work/tool scope remains delegated.
+            workflow_auth = replace(auth,token_type='portal',actor=auth.owner,
+                channel_principal=principal(claims),channel_kind=claims['channel_kind'],
+                channel_generation=claims['channel_generation'],channel_approvals=claims['approvals'],
+                channel_account_stated=claims.get('channel_account_stated',''))
+            value={**value,'authority':workflow_auth.as_dict()}
         result.update(workflow_context=value, workflow_context_vouch=workflow_signature(value, config.BOBCLAW_SECRET))
     return result
 
 
-async def chat_pc_fields(claims, conversation_id, face_id):
+async def chat_pc_fields(claims, conversation_id, face_id, *, verified_owner=None):
     from dataclasses import replace
     from core.execution.pc_context import signature
     from core.execution.owner import current_epoch, owner_mapping
@@ -67,10 +91,20 @@ async def chat_pc_fields(claims, conversation_id, face_id):
     face_id=face_id or '*'
     if not isinstance(face_id,str) or not (face_id=='*' or re.fullmatch('[A-Za-z0-9_-]{1,80}',face_id)) or not claims or not claims.get('sub'):
         return {}
-    auth=authority_from_claims(claims)
+    auth=verified_owner if verified_owner is not None else authority_from_claims(claims)
     if auth.session_kind or auth.audience or not owner_mapping(auth.owner):
         return {}
-    auth=replace(auth,credential_epoch=await current_epoch(auth.lane,auth.owner))
+    if verified_owner is None:
+        auth=replace(auth,credential_epoch=await current_epoch(auth.lane,auth.owner))
+    if claims.get('token_type') == 'channel':
+        from channel_auth import principal
+        from core.channel_state import pc_pairing
+        account = claims.get('channel_account_stated', '')
+        pairing = pc_pairing(claims, account)
+        if pairing:
+            auth = replace(auth, channel_principal=principal(claims), channel_kind=claims['channel_kind'],
+                           channel_generation=claims['channel_generation'], channel_approvals=claims['approvals'],
+                           channel_account_stated=account, pc_pairing_generation=pairing)
     now=int(time.time());expires=min(int(claims.get('exp',now)),now+600)
     if expires<=now:
         return {}
@@ -78,13 +112,29 @@ async def chat_pc_fields(claims, conversation_id, face_id):
     return {'pc_context':value,'pc_context_vouch':signature(value,config.BOBCLAW_SECRET)}
 
 
-async def proxy(request, operation, args):
+async def proxy(request, operation, args, *, calendar=False):
     from routers.agent_services import _authorize, ServiceError, error
+    receipt = None
     try:
+        from channel_auth import check, audit, audit_result, WRITE_OPERATIONS
+        if calendar:
+            from channel_auth import is_app
+            from .look import is_look_owner
+            claims=request['user']
+            if (operation not in ('runs.start','workflows.propose') or not is_look_owner(claims)
+                    or is_app(claims) and claims.get('device_role')!='approve'):
+                raise ExecutionError('channel_not_allowed',403)
+        denied = check(request, None if calendar else operation)
+        if denied is not None:
+            return denied
         from core.execution.owner import OWNER_OPERATIONS, current_epoch, owner_mapping
         if operation in OWNER_OPERATIONS:
             from owner_sessions import authenticate
-            request["user"] = await authenticate(request, operation)
+            verified = await authenticate(request, operation)
+            if request['user'].get('token_type') == 'channel':
+                request['_channel_authority'] = verified
+            else:
+                request['user'] = verified
         elif operation in {"grants.prepare", "grants.proposal", "owner.summary"}:
             from auth import decode_access_token, lane_from_scope
             header = request.headers.get("Authorization", "")
@@ -99,6 +149,15 @@ async def proxy(request, operation, args):
         if operation not in OWNER_OPERATIONS and owner_mapping(auth.owner):
             from dataclasses import replace
             auth = replace(auth, credential_epoch=await current_epoch(auth.lane, auth.owner))
+        if request['user'].get('token_type') == 'channel' and operation=='builder.approve' and args.get('decision') not in {'allow_once','deny'}:
+            from channel_auth import refusal
+            return refusal()
+        if request['user'].get('token_type') == 'channel' and ((operation=='runs.resume' and args.get('budget'))
+                or (operation=='flags.resolve' and args.get('decision')=='authorize_budget')):
+            from channel_auth import refusal
+            return refusal()
+        if operation in WRITE_OPERATIONS:
+            receipt = await audit(request, operation, args)
         now = int(time.time())
         envelope = {"operation": operation, "args": args, "authority": auth.as_dict(),
                     "iat": now, "exp": now + 30}
@@ -108,13 +167,25 @@ async def proxy(request, operation, args):
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=650 if operation=='builder.approve' else 40)) as session:
             async with session.post(config.CORE_URL.rstrip("/") + "/api/execution/" + operation,
                                     json={"envelope": envelope, "vouch": vouch}) as response:
-                return web.Response(body=await response.read(), status=response.status, content_type="application/json")
+                result = web.Response(body=await response.read(), status=response.status, content_type="application/json")
+                await audit_result(receipt, "http:" + str(response.status))
+                if request['user'].get('token_type')=='channel' and operation=='workflows.artifact' and result.status==200:
+                    import json
+                    if json.loads(result.body).get('encoding')!='utf8':
+                        from channel_auth import refusal
+                        return refusal()
+                return result
     except ExecutionError as exc:
         return web.json_response({"error": {"code": exc.code, "detail": exc.detail}}, status=exc.status)
     except ServiceError as exc:
         return error(exc)
     except (aiohttp.ClientError, asyncio.TimeoutError):
         return web.json_response({"error": {"code": "execution_core_unavailable"}}, status=503)
+    finally:
+        if request.get('_channel_session'):
+            from owner_sessions import release_channel_authority
+            await release_channel_authority(request)
+            request.pop('_channel_authority', None)
 
 
 def query(request, allowed):

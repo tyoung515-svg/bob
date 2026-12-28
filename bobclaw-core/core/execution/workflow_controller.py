@@ -1,7 +1,9 @@
 """Stage-boundary workflow controller hosted by the existing execution pump."""
 import asyncio
 import base64
+import hashlib
 from copy import deepcopy
+from contextlib import closing
 from datetime import datetime, timezone
 import json
 import os
@@ -13,12 +15,35 @@ from types import SimpleNamespace
 from core.backends.provider_failure import SENTENCES as PROVIDER_FAILURE_SENTENCES
 from .agent_turn import AgentTurn, StageContext, stage_message
 from .workflow_output import read_object, output_instructions
+from .workflow_receipts import prior_receipt, stored_envelope
 from .models import Authority, ExecutionError, canonical, digest
 from .workflows import WorkflowService, TERMINAL, utc
 from . import workflow_schema as schema
 from .workflow_context import current,WorkflowParked
-from .workspaces import snapshot, materialize
+from .workspaces import materialize, EXCLUDED, workflow_snapshot
+from .attention import gate_facts
 
+REPLY_FLUSH_SECONDS = 1.0
+
+
+
+DIFF_SMALL_FILE = 4000  # modified files up to this size also carry their full content
+
+
+def diffstat(diff):
+    added = sum(1 for l in diff.split('\n') if l.startswith('+') and not l.startswith('+++'))
+    removed = sum(1 for l in diff.split('\n') if l.startswith('-') and not l.startswith('---'))
+    return added, removed
+
+
+def text_diff(path, before, after):
+    import difflib
+    return ''.join(difflib.unified_diff(before.splitlines(True), after.splitlines(True),
+                                        fromfile='a/' + path, tofile='b/' + path))
+
+
+REVIEW_DIFF_NOTE = ('Modified files show a unified diff against the base first; small ones also carry their '
+                    'full content. Use fs_read with line and lines for surrounding context.')
 
 class WorkflowController:
     def __init__(self, executor, *, turn=None):
@@ -31,7 +56,8 @@ class WorkflowController:
 
     @property
     def capacity(self):
-        return max(1,min(16,int(os.environ.get('BOB_WORKFLOW_RUN_CONTROLLER_LIMIT','2'))))
+        from .limits import value
+        return value('workflow.controllers')
 
     @staticmethod
     def auth(record):
@@ -47,7 +73,9 @@ class WorkflowController:
             observed_at=await self.store.wf_clock(c)
             previous=record.get('active_observed_at')
             if previous and record.get('active_accounting_running') and record.get('controller_generation')==row['generation']:
-                record['run']['budget']['active_seconds']+=max(0,(observed_at-utc(previous)).total_seconds())
+                elapsed=max(0,(observed_at-utc(previous)).total_seconds())
+                record['run']['budget']['active_seconds']+=elapsed
+                await self.store.wf_child_active(c,record,elapsed)
             result = await action(c,record)
             record['active_observed_at']=observed_at.isoformat()
             record['controller_generation']=row['generation']
@@ -70,17 +98,41 @@ class WorkflowController:
         return next(s for s in r['run']['stages'] if s['key']==key)
 
     async def stage_event(self,c,r,s):
+        if s['state']=='running':
+            s.setdefault('started_at',self.service.now())
+        if s['state'] in {'succeeded','failed','unknown','stopped','skipped','interrupted','blocked','expired'}:
+            s.setdefault('finished_at',self.service.now())
         await self.store.wf_stage(c,self.auth(r),r['run']['id'],s)
         await self.event(c,r,'stage_state',{'stage':deepcopy(s)},s['key'])
 
     async def validate(self,ctx,*,tools=False):
+        binding=None
         if ctx.binding:
             catalog={b['binding_id']:b for b in await self.service.runtime.bindings(self.auth(ctx.record))}
             binding=catalog.get(ctx.binding['binding_id'])
             if not binding or not binding['runnable'] or any(binding.get(k)!=ctx.binding.get(k) for k in ('backend','model','model_identity','family')):
+                if ctx.stage.get('child_id'):
+                    from .workflow_children import refuse
+                    refuse('binding_unavailable')
                 raise ExecutionError('binding_changed',409)
+        if ctx.stage.get('child_id'):
+            from core.faces.registry import get_default_registry
+            from .workflow_children import refuse
+            registry=get_default_registry()
+            frozen=ctx.record['resolved']['faces'][ctx.face]
+            observed=registry.get_face(ctx.face).model_dump(mode='json')
+            observed['tool_loop_max_rounds']=frozen['definition'].get('tool_loop_max_rounds')
+            if digest(observed)!=frozen['digest']: refuse('binding_unavailable')
+            for skill in ctx.spec.get('skills',[]):
+                loaded=registry.load_skill(ctx.face,skill['skill_id'],skill['version'])
+                pin=ctx.record['resolved']['skills'][ctx.face+'/'+skill['skill_id']]
+                if loaded['sha256']!=pin['sha256']: refuse('binding_unavailable')
         async def check(c,r):
             w=r['run']
+            if ctx.stage.get('child_id'):
+                child=await self.store.wf_validate_child(c,ctx.row,r,self.stage(r,ctx.stage['key']),ctx.spec,binding)
+                if child['active_seconds']>=child['allocation']['active_seconds']:
+                    raise ExecutionError('active_time_budget_exhausted',409)
             if r.get('execution_error'): raise ExecutionError(r['execution_error'],409)
             if ctx.row.get('_observed_status') in {'paused','cancelling'} and w['status'] not in {'paused','pausing'}:
                 raise ExecutionError('authorization_revoked',409)
@@ -177,21 +229,67 @@ class WorkflowController:
         return await self.change(ctx.row,finish)
 
     async def stream(self,ctx,event):
+        if event.get('type')=='token':
+            if not event.get('content'):
+                return
+            if '_stream_index' not in event:
+                ctx.stream_index += 1
+                event['_stream_index'] = ctx.stream_index
+            if event['_stream_index'] <= ctx.stream_seen:
+                return
+            ctx.stream_seen = event['_stream_index']
+            ctx.stream_index = max(ctx.stream_index,ctx.stream_seen)
+            ctx.piece += event['content']
+            ctx.piece_event = {k:v for k,v in event.items() if k not in {'content','_stream_index'}}
+            if (ctx.piece_at is None or time.monotonic()-ctx.piece_at >= REPLY_FLUSH_SECONDS
+                    or len(ctx.piece)-ctx.piece_written >= 4096):
+                await self.flush_piece(ctx)
+            else:
+                ctx.schedule_piece_flush(REPLY_FLUSH_SECONDS)
+            return
+
+        # Preserve the order of text and activity in the run event feed.
+        if event.get('type')=='tool_activity' and event.get('phase')=='start' and event.get('tool')!='model_wait':
+            await self.flush_piece(ctx,finished=True)
+        else:
+            await self.flush_piece(ctx)
         async def write(c,r):
             s=self.stage(r,ctx.stage['key'])
-            if event.get('type')=='token' and event.get('content'):
-                await self.store.wf_history(c,self.auth(r),ctx.row['id'],s,'assistant',event['content'],ctx.segment)
-                ctx.segment+=1
+            if event.get('type')=='tool_activity' and event.get('phase')=='start' and event.get('tool')!='model_wait':
+                s['tool_calls']=s.get('tool_calls',0)+1
             content=event.get('content')
             chunks=[content[i:i+4096] for i in range(0,len(content),4096)] if isinstance(content,str) else [None]
             for chunk in chunks:
                 await self.event(c,r,event.get('type','activity'),{**event,**({'content':chunk} if chunk is not None else {})},s['key'])
         await self.change(ctx.row,write)
 
+    async def flush_piece(self,ctx,*,finished=False):
+        if not ctx.piece or (not finished and len(ctx.piece)==ctx.piece_written):
+            return
+        auth=self.auth(ctx.record)
+        async with self.store.transaction() as c:
+            seq,revision=await self.store.wf_stream_position(c,ctx.row)
+            wrote=await self.store.wf_reply_piece(c,ctx.row['id'],ctx.stage,ctx.segment,ctx.piece,finished)
+            if wrote:
+                for offset in range(ctx.piece_written,len(ctx.piece),4096):
+                    seq+=1
+                    await self.store.wf_event(c,auth,{'run_id':ctx.row['id'],'seq':seq,'revision':revision,
+                        'at':self.service.now(),'kind':'token','stage_key':ctx.stage['key'],
+                        'conversation_id':ctx.stage['conversation_id'],'request_id':ctx.stage['request_id'],
+                        'payload':{**ctx.piece_event,'content':ctx.piece[offset:offset+4096]}})
+        ctx.piece_written=len(ctx.piece)
+        ctx.piece_at=time.monotonic()
+        if finished:
+            ctx.segment+=1
+            ctx.piece=''
+            ctx.piece_written=0
+            ctx.piece_at=None
+
     async def receipt(self,ctx,name,result):
         async def save(c,r):
             s=self.stage(r,ctx.stage['key'])
-            s.setdefault('receipts',[]).append({'tool':name,'result':result})
+            target={'target':ctx.tool_target} if ctx.tool_target is not None else {}
+            s.setdefault('receipts',[]).append({'tool':name,'result':result,**target})
             await self.event(c,r,'tool_result',{'tool':name,'result':result},s['key'])
         await self.change(ctx.row,save)
 
@@ -257,14 +355,16 @@ class WorkflowController:
     async def freeze(self,c,r,root):
         if root is None: return None
         from core.tool_jobs.service import effective_scope
-        frozen=await asyncio.to_thread(snapshot,root,scope=effective_scope(self.auth(r)))
+        frozen=await asyncio.to_thread(workflow_snapshot, root, effective_scope(self.auth(r)), r['coverage'].get('checks'))
         body={**frozen,'blobs':{k:base64.b64encode(v).decode() for k,v in frozen['blobs'].items()}}
         artifact='snapshot-'+frozen['digest']
         await self.store.wf_artifact(c,self.auth(r),r['run']['id'],artifact,canonical(body).encode())
-        return {'digest':frozen['digest'],'artifact_id':artifact,
+        return {'digest':frozen['digest'],'artifact_id':artifact,'left_out':frozen['left_out'],
                 'registration_digest':r['coverage']['workspace']['registration_digest']}
 
     async def frozen(self,c,r,ref):
+        if ref.get('kind')=='commit':
+            return await asyncio.to_thread(self.history(r).frozen,ref['digest'])
         artifact=await self.store.wf_artifact(c,self.auth(r),r['run']['id'],ref['artifact_id'])
         value=json.loads(bytes(artifact['bytes']))
         value['blobs']={k:base64.b64decode(v) for k,v in value['blobs'].items()}
@@ -272,6 +372,8 @@ class WorkflowController:
         return value
 
     async def review_input(self,c,r,ref,base=None,content_chars=33554432):
+        if ref.get('kind') == 'commit':
+            return await asyncio.to_thread(self.commit_review_input, r, ref, base, content_chars)
         frozen=await self.frozen(c,r,ref)
         prior=await self.frozen(c,r,base) if base else {'manifest':[]}
         old={x['path']:x for x in prior['manifest']}
@@ -283,7 +385,19 @@ class WorkflowController:
                 raw=frozen['blobs'][item['sha256']]
                 try:
                     content=raw.decode('utf8')
-                    if len(content)>content_chars:
+                    before=old.get(item['path'])
+                    diff=None
+                    if before is not None and before.get('sha256') in prior.get('blobs',{}):
+                        try:
+                            diff=text_diff(item['path'],prior['blobs'][before['sha256']].decode('utf8'),content)
+                        except UnicodeDecodeError:
+                            diff=None
+                    if diff is not None and len(diff)<=content_chars:
+                        entry['diff']=diff; content_chars-=len(diff)
+                        entry['added'],entry['removed']=diffstat(diff)
+                        if len(content)<=DIFF_SMALL_FILE and len(content)<=content_chars:
+                            entry['content']=content; content_chars-=len(content)
+                    elif len(content)>content_chars:
                         omitted.append({'path':item['path'],'reason':'The complete content did not fit the review input budget.'})
                     else:
                         entry['content']=content; content_chars-=len(content)
@@ -291,12 +405,91 @@ class WorkflowController:
             files.append(entry)
         deleted=[p for p in old if p not in {x['path'] for x in frozen['manifest']}]
         return {'snapshot':ref,'files':files,'deleted_files':deleted,'omitted':omitted,
-                'excluded':frozen['excluded'], 'instruction':'Review the frozen evidence against the criteria. You may use the offered read tools to inspect this run workspace. Identify any difference from the frozen snapshot and state what you did not see.'}
+                'excluded':frozen['excluded'], 'left_out':frozen.get('left_out',{}), 'instruction':'Review the frozen evidence against the criteria. '+REVIEW_DIFF_NOTE+' You may use the offered read tools to inspect this run workspace. Identify any difference from the frozen snapshot and state what you did not see.'}
+
+    @staticmethod
+    def changed_files(changes):
+        return [dict(path=x['path'], operation='create' if x['before'] is None else 'delete' if x['after'] is None else 'replace',
+                     pre_sha256=x['before']['sha256'] if x['before'] else None,
+                     post_sha256=x['after']['sha256'] if x['after'] else None,
+                     bytes=x['after']['size'] if x['after'] else 0, created=x['before'] is None,
+                     mode=x['after']['mode'] if x['after'] else None) for x in changes]
+
+    def commit_review_input(self, r, ref, base, content_chars):
+        from .limits import value
+        h = self.history(r); commit = ref['digest']
+        entries = h.entries(commit)
+        if base:
+            paths = set(h.changed_entries(base['digest'], commit))
+        else:
+            paths = {i['path'] for i in entries}
+        changed = [i for i in entries if i['path'] in paths]
+        present = {i['path'] for i in entries}
+        deleted = sorted(paths - present)
+        files, omitted = [], []
+        shown = changed[:value('workflow.changed_paths')]
+        diffs = h.file_diffs(base['digest'], commit, [i['path'] for i in shown]) if base else {}
+        with closing(h.blobs(i['oid'] for i in shown)) as blobs:
+            for item in shown:
+                raw = next(blobs)
+                entry = dict(path=item['path'], sha256=hashlib.sha256(raw).hexdigest(), changed=True)
+                try:
+                    content = raw.decode('utf8')
+                    diff = diffs.get(item['path'])
+                    if diff is not None and len(diff) <= content_chars:
+                        entry['diff'] = diff; content_chars -= len(diff)
+                        entry['added'], entry['removed'] = diffstat(diff)
+                        if len(content) <= DIFF_SMALL_FILE and len(content) <= content_chars:
+                            entry['content'] = content; content_chars -= len(content)
+                    elif len(content) > content_chars:
+                        omitted.append(dict(path=item['path'], reason='The complete content did not fit the review input budget.'))
+                    else:
+                        entry['content'] = content; content_chars -= len(content)
+                    del content
+                except UnicodeDecodeError:
+                    omitted.append(dict(path=item['path'], reason='Binary content was not included.'))
+                files.append(entry)
+                del raw
+        return dict(snapshot=ref, files=files, deleted_files=deleted[:value('workflow.changed_paths')],
+                    changed_files_total=len(changed), deleted_files_total=len(deleted),
+                    unchanged_files=len(entries)-len(changed), omitted=omitted,
+                    paths_truncated=len(changed)>len(shown) or len(deleted)>value('workflow.changed_paths'),
+                    left_out=h.commit_left_out(commit), excluded=sorted(EXCLUDED),
+                    instruction='Review these changed and deleted paths against the criteria. '+REVIEW_DIFF_NOTE+' List, read and search the immutable commit for more evidence. The path list and content can be bounded; state what you did not see.')
+
+    async def frozen_read(self,ctx,operation,args):
+        from core.portal_resources import relative_parts
+        from core.builder.files import PREVIEW_CAP
+        from .models import integer
+        from .limits import value
+        h = self.history(ctx.record); commit = ctx.stage['base_snapshot']['digest']
+        if operation == 'fs_search':
+            return await asyncio.to_thread(h.search, commit, args.get('pattern'), args.get('glob', '*'))
+        path = args.get('path', '')
+        relative_parts(path, empty=operation=='fs_list', include_reserved=True)
+        if operation == 'fs_list':
+            entries = await asyncio.to_thread(h.entries, commit, path)
+            names = sorted(i['path'] for i in entries)
+            offset = integer(args.get('offset', 0), 0, 2**40); limit = value('workflow.review_page')
+            return dict(path=path, items=names[offset:offset+limit],
+                        next_offset=offset+limit if len(names)>offset+limit else None, snapshot_digest=commit)
+        if operation == 'fs_read' and ('line' in args or 'lines' in args):
+            from core.builder.textedit import numbered
+            raw = await asyncio.to_thread(h.read_file, commit, path)
+            return dict(path=path, size=len(raw), snapshot_digest=commit,
+                        **numbered(raw.decode('utf8','replace'), args.get('line',1), args.get('lines',400)))
+        if operation == 'fs_read':
+            offset=integer(args.get('offset',0),0,2**40); limit=integer(args.get('max_bytes',65536),1,PREVIEW_CAP)
+            raw = await asyncio.to_thread(h.read_file, commit, path)
+            chunk = raw[offset:offset+limit]
+            return dict(path=path, content=chunk.decode('utf8','replace'), size=len(raw),
+                        next_offset=offset+len(chunk), truncated=offset+len(chunk)<len(raw), snapshot_digest=commit)
+        raise ExecutionError('child_tool_denied',403)
 
     def root(self,r):
         if not r['run']['project_id']: return None
         from core.builder.service import Builder
-        root=Builder(self.store.pool).workspace(self.auth(r),r['run'])
+        root=Builder(self.store.pool).registered_workspace(self.auth(r),r['run'])
         if root is None: raise ExecutionError('workspace_unavailable',409)
         from core.portal_resources import load_folders
         from core.tool_jobs.service import lane_root
@@ -304,6 +497,166 @@ class WorkflowController:
         if not folder or digest(folder)!=r['coverage']['workspace']['registration_digest']:
             raise ExecutionError('workspace_registration_changed',409)
         return root
+
+    def history(self,r):
+        from .child_workspaces import History
+        return History.configured(r)
+
+    def history_view(self,r):
+        h=self.history(r);state=h.recover_join()
+        applied=set(h.git('rev-list',state['applied_commit']).stdout.decode('ascii').splitlines()) if state['applied_commit'] else set()
+        for name,line in state['units'].items():
+            stages=[s for s in r['run']['stages'] if s['key'].startswith(name+'/')]
+            reviews=[s for s in stages if s.get('output',{}).get('verdict',{}).get('snapshot_digest')==line['head']]
+            checks=[x for s in stages for x in s.get('checks',[]) if x.get('snapshot_digest')==line['head']]
+            joined=any(j['unit']==name and j['state']=='joined' for j in state['joins'])
+            line['progress']=dict(built=any(s.get('result_digest') for s in stages),
+                reviewed=any(s['output']['verdict']['verdict']=='pass' for s in reviews),joined=joined,
+                checks_passed=bool(checks) and all(x['passed'] for x in checks),
+                applied=any(j['unit']==name and j.get('result_commit') in applied for j in state['joins']))
+        flags=[u['progress'] for u in state['units'].values()]
+        state['progress']={k:bool(flags) and all(x[k] for x in flags) for k in ('built','reviewed','joined','checks_passed','applied')}
+        # The disk journal retains all preimages/progress. The run read exposes
+        # receipts and counts; file contents and child rows have paged readers.
+        intent=state.get('apply_intent')
+        if intent:
+            state['apply_intent']={k:intent[k] for k in ('base','preimage_commit','joined','state')}
+            state['apply_intent'].update(paths_total=len(intent['changes']),done_total=len(intent['done']))
+        state.pop('omitted_paths', None)
+        retained={k:{field:body for field,body in v.items() if field!='omitted_paths'}
+                  for k,v in state.pop('children').items() if v.get('workspace_handle')}
+        from .limits import value
+        state['retained_trees']=dict(items=[dict(child_id=k,**v) for k,v in list(retained.items())[:value('workflow.child_page')]],total=len(retained))
+        r['run']['history']=deepcopy(state)
+        return state
+
+    def commit_ref(self,r,commit):
+        return dict(kind='commit',digest=commit,left_out=self.history(r).commit_left_out(commit),
+                    registration_digest=r['coverage']['workspace']['registration_digest'])
+
+    def stage_root(self,r,s):
+        handle=s.get('workspace_handle')
+        if not handle: return self.root(r)
+        import re
+        from core.worker.client import configuration
+        from core.portal_resources import safe_open
+        if not re.fullmatch('run_[0-9a-f]{32}',handle): raise ExecutionError('invalid_workspace',409)
+        with safe_open(Path(configuration()['run_workspace_root']),(handle[4:],),directory=True) as (_,path,_):
+            return path
+
+    async def allocate_tree(self, row, key, spec):
+        """Reserve under the row fence, do import/checkout without its lock,
+        then bind the durable disk receipt under the same generation fence.
+        Stop/Pause may be recorded while the read-only file work is in flight.
+        No model or worker is dispatched until the post-work boundary passes.
+        """
+        async def reserve(c, r):
+            s = self.stage(r, key)
+            if not r.get('child_trees_version') or not s.get('child_id') or spec.get('access') != 'write': return None
+            if r['run']['status'] in {'pausing', 'paused', 'stopping'} or r['run']['status'] in TERMINAL: return None
+            s['access'] = spec.get('access')
+            await self.store.wf_writer(c, row, self.auth(r), r, s)
+            return deepcopy(r), deepcopy(s)
+        reserved = await self.change(row, reserve)
+        if reserved is None: return
+        r, s = reserved
+        from core.tool_jobs.service import effective_scope
+        from core.worker.client import configuration
+        h = self.history(r)
+        await asyncio.to_thread(h.create, self.root(r), scope=effective_scope(self.auth(r)))
+        unit = s['foreach_parent'] + '/' + s['unit_id']
+        entry = await asyncio.to_thread(h.tree, configuration()['run_workspace_root'], s['child_id'], unit)
+        async def record(c, latest):
+            stage = self.stage(latest, key)
+            if stage.get('child_id') != s['child_id']: raise ExecutionError('stale_controller', 409)
+            stage.update(tree_bound=True, workspace_handle=entry['workspace_handle'],
+                         base_digest=entry['base_digest'], result_digest=entry['result_digest'])
+            self.history_view(latest)
+            await self.stage_event(c, latest, stage)
+        await self.change(row, record)
+
+    async def child_tree(self,c,row,r,s):
+        if not r.get('child_trees_version') or not s.get('child_id') or s.get('access')!='write': return None
+        if not s.get('tree_bound'): raise ExecutionError('child_tree_not_prepared', 409)
+        return self.commit_ref(r, s['base_digest'])
+
+    async def record_finished_tree(self, row, key):
+        """Normal child completion: prove idle, commit outside the row lock,
+        then publish the disk receipt. Interrupted terminal cleanup retains its
+        existing transactional path until its job/generation fence is split.
+        """
+        async def reserve(c, r):
+            s = self.stage(r, key)
+            if not s.get('tree_bound'): return None
+            clean = await self.store.wf_cleanup(c, row, self.auth(r), r, release_workspace=False)
+            return deepcopy(r), deepcopy(s), clean
+        reserved = await self.change(row, reserve)
+        if reserved is None: return
+        r, s, clean = reserved
+        from core.worker.client import configuration
+        from core.tool_jobs.service import effective_scope
+        entry = await asyncio.to_thread(self.history(r).finish, configuration()['run_workspace_root'], s['child_id'], idle=clean,
+                                        scope=effective_scope(self.auth(r)), permission_root=self.root(r))
+        changes = await asyncio.to_thread(self.history(r).change_records, s['base_digest'], entry['result_digest'])
+        async def record(c, latest):
+            stage = self.stage(latest, key)
+            if stage.get('child_id') != s['child_id']: raise ExecutionError('stale_controller', 409)
+            stage.update(workspace_handle=entry['workspace_handle'], base_digest=entry['base_digest'],
+                         result_digest=entry['result_digest'], left_out=entry.get('left_out', {}),
+                         changed_files=self.changed_files(changes))
+            self.history_view(latest)
+            await self.stage_event(c, latest, stage)
+        await self.change(row, record)
+
+    async def finish_tree(self,c,row,r,s,*,interrupted=False):
+        if not s.get('tree_bound'): return None
+        clean=await self.store.wf_cleanup(c,row,self.auth(r),r,release_workspace=False)
+        from core.worker.client import configuration
+        from core.tool_jobs.service import effective_scope
+        entry=await asyncio.to_thread(self.history(r).finish,configuration()['run_workspace_root'],s['child_id'],idle=clean,interrupted=interrupted,
+                                      scope=effective_scope(self.auth(r)), permission_root=self.root(r))
+        s.update(workspace_handle=entry['workspace_handle'],base_digest=entry['base_digest'],result_digest=entry['result_digest'],left_out=entry.get('left_out',{}))
+        self.history_view(r)
+        return self.commit_ref(r,entry['result_digest'])
+
+    async def partial_tree(self,c,row,r,s):
+        try:
+            return await self.finish_tree(c,row,r,s,interrupted=True)
+        except (ExecutionError,OSError) as exc:
+            s['snapshot_note']='The child tree is kept; its interrupted version could not be recorded: '+getattr(exc,'code',type(exc).__name__)+'.'
+            self.history_view(r)
+            return None
+
+    async def join_unit(self,row,parent,unit):
+        async def join(c,r):
+            if not r.get('child_trees_version') or not r['run'].get('history'): return None
+            state=self.history_view(r); name=parent+'/'+unit
+            if name not in state['units']: return None
+            receipt=await asyncio.to_thread(self.history(r).join,name,state['joined_commit'])
+            self.history_view(r)
+            await self.event(c,r,'unit_join',receipt,parent)
+            return receipt
+        return await self.change(row,join)
+
+    async def apply_joined(self,row,key):
+        async def apply(c,r):
+            if not r.get('child_trees_version') or not r['run'].get('history'): return
+            s=self.stage(r,key)
+            await self.store.wf_writer(c,row,self.auth(r),r,s)
+            try:
+                from core.tool_jobs.service import effective_scope
+                receipt=await asyncio.to_thread(self.history(r).apply,self.root(r),scope=effective_scope(self.auth(r)))
+            except ExecutionError as exc:
+                self.history_view(r)
+                # Commit drift evidence even though the action will be refused.
+                return exc
+            self.history_view(r)
+            # Legacy stages following foreach continue from the applied files.
+            r['workspace_head']=None
+            s['applied']=True
+            await self.event(c,r,'workspace_apply',receipt,key)
+        error=await self.change(row,apply)
+        if error: raise error
 
     def resolve(self,r,ref,prefix='',item=None):
         if 'literal' in ref: return ref['literal']
@@ -315,21 +668,36 @@ class WorkflowController:
     async def ensure_stage(self,row,key,spec,unit=None):
         async def ensure(c,r):
             existing=next((s for s in r['run']['stages'] if s['key']==key),None)
-            if existing: return deepcopy(existing)
+            if existing:
+                if unit and not existing.get('foreach_parent'):
+                    parents=[p for p in r['run']['stages'] if p['kind']=='foreach' and key.startswith(p['key']+'/')]
+                    if parents:
+                        existing['foreach_parent']=max(parents,key=lambda p:len(p['key']))['key']
+                        await self.stage_event(c,r,existing)
+                return deepcopy(existing)
             s={'key':key,'ordinal':len(r['run']['stages']),'kind':spec['kind'],'state':'pending','unit_id':unit,
                'agent_alias':spec.get('agent'),'conversation_id':None,'request_id':None,'actual_models':[],
                'input_digest':None,'output_artifact_id':None,'snapshot':None,'reason':None}
+            if unit:
+                parents=[p for p in r['run']['stages'] if p['kind']=='foreach' and key.startswith(p['key']+'/')]
+                if parents: s['foreach_parent']=max(parents,key=lambda p:len(p['key']))['key']
             r['run']['stages'].append(s)
             await self.stage_event(c,r,s)
             return deepcopy(s)
         return await self.change(row,ensure)
 
+    async def settle_pause(self,c,row,r):
+        await self.state(c,r,'paused')
+        clean = await self.store.wf_cleanup(c,row,self.auth(r),r)
+        if clean and r.get('wake_enrollment'):
+            await self.service.finish_report(c,self.auth(r),r)
+        else:
+            await self.service.make_report(c,self.auth(r),r)
+
     async def boundary(self,row):
         async def boundary(c,r):
             if r['run']['status']=='pausing':
-                await self.state(c,r,'paused')
-                await self.store.wf_cleanup(c,row,self.auth(r),r)
-                await self.service.make_report(c,self.auth(r),r)
+                await self.settle_pause(c,row,r)
                 return False
             if r['run']['status']=='stopping': raise ExecutionError('owner_stopped',409)
             if r['run']['status'] in TERMINAL: return False
@@ -344,6 +712,9 @@ class WorkflowController:
             # Validate the frozen artifact as well as observing the current
             # workspace. Other sprint units may have landed before this review
             # began, but nothing may change underneath a running review.
+            if ref.get('kind')=='commit':
+                await asyncio.to_thread(self.history(r).tree_digest, ref['digest'])
+                return
             await self.frozen(c,r,ref)
             observed=await self.freeze(c,r,self.root(r))
             if not observed or observed['digest']!=ctx.stage['review_workspace_digest']:
@@ -357,6 +728,50 @@ class WorkflowController:
         r=await self.load(row)
         stage=await self.ensure_stage(row,key,{'kind':'agent',**spec},item['id'] if item else None)
         if stage['state']=='succeeded': return stage['output']
+        if item:
+            catalog={b['binding_id']:b for b in await self.service.runtime.bindings(self.auth(r))}
+            async def spawn(c,r):
+                s=self.stage(r,key)
+                frozen=r['coverage']['bindings'][spec['agent']]
+                live=catalog.get(frozen['binding_id'])
+                from .workflow_children import refuse, SENTENCES
+                if not live or not live.get('runnable') or any(live.get(k)!=frozen.get(k) for k in ('backend','model','model_identity','family')):
+                    refuse('binding_unavailable')
+                if s.get('child_id'):
+                    old=await self.store.wf_child(c,(row['lane'],row['owner'],row['id']),s['child_id'])
+                    if old['state']!='interrupted':
+                        await self.store.wf_validate_child(c,row,r,s,spec,live)
+                        return deepcopy(r),deepcopy(s)
+                    if s.get('tree_bound') and not s.get('result_digest'):
+                        s['snapshot']=await self.finish_tree(c,row,r,s,interrupted=True)
+                        await self.stage_event(c,r,s)
+                request_key=key+'/attempt/'+str(s.get('child_attempt',0)+1)
+                child=await self.store.wf_spawn_child(c,row,r,s,spec,item,frozen,request_key,inputs)
+                if child is None:
+                    s.update(state='queued',reason='wait_capacity')
+                    await self.stage_event(c,r,s)
+                    await self.state(c,r,'queued',SENTENCES['wait_capacity'])
+                    return None,None
+                s['child_spec']=deepcopy(spec)
+                s['interrupted_attempt']=bool(s.get('interrupted_attempt'))
+                await self.stage_event(c,r,s)
+                await self.event(c,r,'child_spawn',{'child_id':child['id'],'receipt':child['spawn_receipt']},key)
+                return deepcopy(r),deepcopy(s)
+            try:
+                r,stage=await self.change(row,spawn)
+            except (OSError,TimeoutError) as exc:
+                from .workflow_children import SENTENCES
+                import logging
+                logging.getLogger(__name__).error('child record not saved: %s',type(exc).__name__)
+                raise ExecutionError('receipt_storage_unavailable',503,SENTENCES['receipt_storage_unavailable']) from exc
+            except Exception as exc:
+                import asyncpg
+                if not isinstance(exc,(asyncpg.PostgresError,asyncpg.InterfaceError)): raise
+                from .workflow_children import SENTENCES
+                import logging
+                logging.getLogger(__name__).error('child record not saved: %s %s',type(exc).__name__,getattr(exc,'sqlstate',''))
+                raise ExecutionError('receipt_storage_unavailable',503,SENTENCES['receipt_storage_unavailable']) from exc
+            if r is None: raise WorkflowParked()
         from core.permissions import task_requires_approval
         task=r['coverage']['inputs'].get('task','')+'\n'+spec['brief']
         if not stage.get('task_approved') and task_requires_approval(task):
@@ -367,6 +782,7 @@ class WorkflowController:
                       'record_id':'task-approval','prompt':'This stage requires approval under the existing task policy. Review this brief before approving: '+task,
                       'choices':['approve','reject'],'conversation_id':s['conversation_id'],'request_id':s['request_id'],
                       'requires_owner':True,'expires_at':r['run']['grant']['expires_at']}
+                wait['file_changes'] = gate_facts(r['run']['stages'])
                 r['run']['needs_you'].append(wait); s['state']='waiting'
                 await self.store.wf_open_wait(c,self.auth(r),row['id'],s,wait)
                 await self.stage_event(c,r,s); await self.event(c,r,'wait',{'wait':wait},key)
@@ -380,30 +796,42 @@ class WorkflowController:
         lock=self.writer_locks.setdefault(row['id'],asyncio.Lock()) if spec.get('access')=='write' or spec['output']=='verdict' else None
         if lock: await lock.acquire()
         try:
+            await self.allocate_tree(row, key, spec)
+            if not await self.boundary(row): return None
             async def prepare(c,r):
                 if r['run']['status']=='pausing':
-                    await self.state(c,r,'paused')
-                    await self.store.wf_cleanup(c,row,self.auth(r),r)
-                    await self.service.make_report(c,self.auth(r),r)
+                    await self.settle_pause(c,row,r)
                     return None,None,None
                 s=self.stage(r,key)
+                s['access']=spec.get('access')
                 root=self.root(r)
                 if spec['output']=='verdict' and not review_ref:
                     raise ExecutionError('review_snapshot_mismatch',409,'Review requires the producer snapshot before requesting a verdict.')
                 if spec.get('access')=='write': await self.store.wf_writer(c,row,self.auth(r),r,s)
-                base=review_ref or await self.freeze(c,r,root)
+                # Preparatory read turns must not impose the old DB snapshot
+                # bounds on a project destined for a Git import. They receive
+                # supplied evidence; the first writer freezes the actual base.
+                writing_children=any(leaf['kind']=='foreach' and any(
+                    nested['kind']=='repair' or nested.get('access')=='write'
+                    for _,nested in schema.stages({'stages':leaf['body']}))
+                    for _,leaf in schema.stages(r['coverage']['definition']))
+                preparatory=r.get('child_trees_version') and writing_children and spec.get('access')!='write' and not review_ref
+                base=review_ref or await self.child_tree(c,row,r,s)
+                if not base and not preparatory: base=await self.freeze(c,r,root)
                 head=r.get('workspace_head')
-                if spec.get('access')=='write' and head and base and base['digest']!=head['digest'] and not s.get('interrupted_attempt'):
+                if spec.get('access')=='write' and not s.get('tree_bound') and head and base and base['digest']!=head['digest'] and not s.get('interrupted_attempt'):
                     raise ExecutionError('workspace_changed',409)
                 if not r.get('workspace_initial'): r['workspace_initial']=base
+                faces=r['coverage']['definition']['agents']
                 envelope={'original_inputs':r['coverage']['inputs'],'evidence':r['resolved']['evidence'],
-                          'inputs':inputs,'unit':item,'prior_receipts':[x for x in r['run']['stages'] if x.get('output')],
+                          'inputs':inputs,'unit':item,'prior_receipts':[prior_receipt(x,faces,row['id'])
+                              for x in r['run']['stages'] if x.get('output')],
                           'snapshot':base,'stage_steering':s.get('steering',[]),'interrupted_attempt':bool(s.get('interrupted_attempt'))}
                 if spec['output'] in {'verdict','units'}:
                     envelope['output_instructions']=output_instructions(spec['output'],
                         snapshot_digest=review_ref['digest'] if review_ref else None,
                         max_units=spec.get('max_output_units',64))
-                if spec['output']=='verdict':
+                if spec['output']=='verdict' and review_ref.get('kind')!='commit':
                     observed=await self.freeze(c,r,root)
                     s['review_workspace_digest']=observed['digest'] if observed else None
                 if envelope['interrupted_attempt']:
@@ -414,9 +842,11 @@ class WorkflowController:
                     content_chars=min(prompt_char_cap(limits) or limits.window_tokens*3,int(limits.window_tokens*2.4))-len(canonical(envelope))-30000
                     envelope['review_evidence']=await self.review_input(c,r,review_ref,review_base,max(0,content_chars))
                     s['review_omitted']=envelope['review_evidence']['omitted']
+                s.pop('finished_at',None)
                 s.update(state='running',reason=None,base_snapshot=base,input_digest=digest(envelope),
                     conversation_id=s['conversation_id'] or str(uuid.uuid5(uuid.NAMESPACE_URL,row['id']+'/'+key)),
-                    request_id=str(uuid.uuid4()),envelope=envelope,binding=binding,access=spec.get('access'))
+                    request_id=str(uuid.uuid4()),envelope=stored_envelope(envelope),binding=binding,
+                    face=face,access=spec.get('access'))
                 await self.store.wf_conversation(c,self.auth(r),r,s,face)
                 if face=='builder':
                     await c.execute('''INSERT INTO builder_modes(lane,owner,conversation_id,project_id,session_id,session_until,mode,
@@ -476,6 +906,9 @@ class WorkflowController:
                         await self.stage_event(c,r,s)
                     await self.change(row,request)
                     output=await self.turn.repair(ctx,envelope,message)
+            if spec.get('access') == 'write':
+                await self.record_finished_tree(row, key)
+                if not await self.boundary(row): return None
             async def finish(c,r):
                 s=self.stage(r,key)
                 # Close the validation-to-persistence window without changing the
@@ -489,16 +922,30 @@ class WorkflowController:
                         'content':f'The {spec["output"]} answer was accepted after {len(s["format_repairs"])} format repair request(s).',
                         'attempts':len(s['format_repairs'])},key)
                 if spec.get('access')=='write':
-                    result['snapshot']=await self.freeze(c,r,self.root(r))
-                    r['workspace_head']=result['snapshot']
-                    before=await self.frozen(c,r,s['base_snapshot'])
-                    after=await self.frozen(c,r,result['snapshot'])
-                    from .workspaces import proposal
-                    s['changed_files']=proposal(before,after,{})['files']
+                    result['snapshot']=self.commit_ref(r,s['result_digest']) if s.get('tree_bound') else await self.freeze(c,r,self.root(r))
+                    if not s.get('tree_bound'): r['workspace_head']=result['snapshot']
+                    if not s.get('tree_bound'):
+                        before=await self.frozen(c,r,s['base_snapshot'])
+                        after=await self.frozen(c,r,result['snapshot'])
+                        from .workspaces import proposal
+                        s['changed_files']=proposal(before,after,{})['files']
                 s.update(state='succeeded',output=result,snapshot=result['snapshot'])
+                if s.get('receipts'):
+                    body=canonical(s['receipts']).encode()
+                    s['receipt_artifact_id']='receipts-'+hashlib.sha256(body).hexdigest()
+                    await self.store.wf_artifact(c,self.auth(r),row['id'],s['receipt_artifact_id'],body)
                 await self.stage_event(c,r,s)
                 return result
             return await self.change(row,finish)
+        except ExecutionError as exc:
+            if exc.code in {'run_paused','run_stopped','owner_stopped'}: raise
+            async def failed(c,r):
+                s=self.stage(r,key)
+                if s.get('child_id'):
+                    s.update(state='unknown' if exc.code=='worker_outcome_unknown' else 'failed',reason=exc.detail or exc.code,reason_code=exc.code)
+                    await self.stage_event(c,r,s)
+            await self.change(row,failed)
+            raise
         finally:
             if lock: lock.release()
 
@@ -507,18 +954,19 @@ class WorkflowController:
         if not await self.boundary(row): return None
         if not ref: raise ExecutionError('snapshot_required',409)
         stage=await self.ensure_stage(row,key,{'kind':'check'})
-        if stage['state']=='succeeded': return stage['output']['checks']
+        if stage['state']=='succeeded' and stage.get('snapshot')==ref: return stage['output']['checks']
         r=await self.load(row)
         specs=[next(c for c in r['coverage']['checks'] if c['id']==id) for id in ids]
+        tree_digest=await asyncio.to_thread(self.history(r).tree_digest,ref['digest']) if ref.get('kind')=='commit' else ref['digest']
+        cached={x['command_digest']:x for s in r['run']['stages'] for x in s.get('checks',[])
+                if x.get('tree_digest',x.get('snapshot_digest'))==tree_digest and x.get('passed')}
         async def prepare(c,r):
             if r['run']['status']=='pausing':
-                await self.state(c,r,'paused')
-                await self.store.wf_cleanup(c,row,self.auth(r),r)
-                await self.service.make_report(c,self.auth(r),r)
+                await self.settle_pause(c,row,r)
                 return None
             s=self.stage(r,key); s.update(state='running',snapshot=ref,input_digest=digest(specs),checks=[])
             await self.stage_event(c,r,s)
-            return await self.frozen(c,r,ref)
+            return ref if ref.get('kind')=='commit' else await self.frozen(c,r,ref)
         frozen=await self.change(row,prepare)
         if frozen is None: return None
         # Use the existing no-follow materializer and isolated Builder worker.
@@ -526,7 +974,10 @@ class WorkflowController:
         from core.worker.client import configuration
         cfg=configuration()
         parent=Path(cfg['run_workspace_root'])
-        scratch=await asyncio.to_thread(materialize,parent,uuid.uuid4().hex,frozen,worker_gid=cfg.get('worker_gid'))
+        if ref.get('kind') == 'commit':
+            scratch = await asyncio.to_thread(self.history(r).checkout, parent, uuid.uuid4().hex, ref['digest'])
+        else:
+            scratch=await asyncio.to_thread(materialize,parent,uuid.uuid4().hex,frozen,worker_gid=cfg.get('worker_gid'))
         results=[]
         try:
             from core.builder.service import Builder, execution
@@ -540,6 +991,10 @@ class WorkflowController:
             token=current.set(ctx)
             try:
                 for check in specs:
+                    if digest(check) in cached:
+                        receipt={**cached[digest(check)],'snapshot_digest':ref['digest'],'reused':True}
+                        results.append(receipt)
+                        continue
                     await self.validate(ctx,tools=True)
                     detail={**check,'network':False}
                     if not task_check(check['command']) or command_scope_reason(scratch,detail):
@@ -550,7 +1005,7 @@ class WorkflowController:
                     try: result=await builder.worker(auth,scratch,'shell_run',args)
                     finally: execution.reset(context)
                     receipt={'check_id':check['id'],'command':check['command'],'command_digest':digest(check),
-                        'snapshot_digest':ref['digest'],**result,
+                        'snapshot_digest':ref['digest'],'tree_digest':tree_digest,**result,
                         'passed':result.get('exit_code')==0 and result.get('cleanup')=='idle_proved' and not result.get('error')}
                     results.append(receipt)
                     async def save(c,r):
@@ -560,9 +1015,19 @@ class WorkflowController:
             finally: current.reset(token)
         finally:
             import shutil
-            await asyncio.to_thread(shutil.rmtree,scratch)
+            async def cleanup(c,r):
+                idle=await self.store.wf_cleanup(c,row,self.auth(r),r,release_workspace=False)
+                entry=r['check_workspaces']['run_'+scratch.name]
+                entry['cleanup']='idle_proved' if idle else 'unknown'
+                entry['retained']=not idle
+                return idle
+            if await self.change(row,cleanup):
+                await asyncio.to_thread(shutil.rmtree,scratch)
         async def finish(c,r):
-            s=self.stage(r,key); s.update(state='succeeded' if all(x['passed'] for x in results) else 'failed',output={'checks':results,'snapshot':ref})
+            s=self.stage(r,key); s.update(state='succeeded' if all(x['passed'] for x in results) else 'failed',checks=results,output={'checks':results,'snapshot':ref})
+            body=canonical(results).encode()
+            s['check_artifact_id']='checks-'+hashlib.sha256(body).hexdigest()
+            await self.store.wf_artifact(c,self.auth(r),row['id'],s['check_artifact_id'],body)
             await self.stage_event(c,r,s)
         await self.change(row,finish)
         return results
@@ -668,14 +1133,17 @@ class WorkflowController:
                         if not wave:
                             items.extend({'id':u['id'],'state':'skipped','reason':'A predecessor was not accepted.'} for u in remaining.values())
                             break
-                        width=min(spec['width'],r['coverage']['limits']['workflow_parallelism'])
+                        from .limits import value
+                        width=min(spec['width'],r['coverage']['limits']['workflow_parallelism'],value('workflow.serial_children'))
                         sem=asyncio.Semaphore(width)
                         async def unit_result(u,state,reason=None):
                             latest=await self.load(row)
                             prefix_=key+'/'+u['id']+'/'
                             leaves=[s for s in latest['run']['stages'] if s['key'].startswith(prefix_)]
                             snapshots=[s['snapshot'] for s in leaves if s.get('snapshot')]
+                            progress=(latest['run'].get('history') or {}).get('units',{}).get(key+'/'+u['id'],{}).get('progress',{})
                             return {'id':u['id'],'state':state,'reason':reason,'snapshot':snapshots[-1] if snapshots else None,
+                                **{k:bool(progress.get(k)) for k in ('built','reviewed','joined','checks_passed','applied')},
                                 'receipts':[{k:v for k,v in s.items() if k in {'key','state','reason','actual_models','output_artifact_id','checks'}} for s in leaves]}
                         async def unit(u):
                             async with sem:
@@ -683,6 +1151,10 @@ class WorkflowController:
                                     ok=await self.stages(row,spec['body'],key+'/'+u['id']+'/',u)
                                     latest=await self.load(row)
                                     waiting=any(w['stage_key'].startswith(key+'/'+u['id']+'/') for w in latest['run']['needs_you'])
+                                    if ok:
+                                        joined=await self.join_unit(row,key,u['id'])
+                                        if joined and joined['state']=='conflict':
+                                            return await unit_result(u,'conflict','join_conflict')
                                     return await unit_result(u,'accepted' if ok else 'waiting' if waiting else 'blocked')
                                 except ExecutionError as exc:
                                     from .agent_turn import ToolStopped
@@ -692,12 +1164,12 @@ class WorkflowController:
                                     return await unit_result(u,'blocked' if exc.code in {'repair_limit_exhausted','no_progress','review_requires_changes'} else 'failed',exc.code)
                                 except WorkflowParked:
                                     return await unit_result(u,'waiting','An owner decision is required.')
-                        children=[asyncio.create_task(unit(u)) for u in wave]
-                        try: results=await asyncio.gather(*children)
-                        finally:
-                            for child in children:
-                                if not child.done(): child.cancel()
-                            await asyncio.gather(*children,return_exceptions=True)
+                        results=[]
+                        for u in wave:
+                            results.append(await unit(u))
+                            latest=await self.load(row)
+                            if any(s.get('reason')=='wait_capacity' and s['state']=='queued' for s in latest['run']['stages']):
+                                return False
                         for result in results:
                             items.append(result); remaining.pop(result['id'])
                     output={'items':items,'requested_width':spec['width'],'effective_width':width if units else 0}
@@ -709,6 +1181,17 @@ class WorkflowController:
                             await self.stage_event(c,r,s); await self.state(c,r,'needs_you')
                         await self.change(row,waiting)
                         return False
+                    if latest.get('child_trees_version') and latest['run'].get('history'):
+                        check_ids=sorted({id for _,leaf in schema.stages({'stages':spec['body']}) for id in leaf.get('check_ids',[])})
+                        joined=self.commit_ref(latest,latest['run']['history']['joined_commit'])
+                        checks=await self.checks(row,key+'/composed-checks',check_ids,joined)
+                        if checks is None: return False
+                        if not all(x['passed'] for x in checks): raise ExecutionError('check_failed',409)
+                        await self.apply_joined(row,key)
+                        latest=await self.load(row)
+                        for result in items:
+                            progress=latest['run']['history']['units'].get(key+'/'+result['id'],{}).get('progress',{})
+                            result.update({k:bool(progress.get(k)) for k in ('built','reviewed','joined','checks_passed','applied')})
                     if any(x['state']!='accepted' for x in items):
                         async def partial(c,r):
                             s=self.stage(r,key); s.update(output=output,state='blocked',reason='unit_blocked')
@@ -724,6 +1207,7 @@ class WorkflowController:
                         wait={'wait_id':uuid.uuid4().hex,'stage_key':key,'kind':'gate','state':'open','revision':1,
                               'record_id':key,'prompt':spec['prompt'],'choices':['approve','reject'],
                               'conversation_id':None,'request_id':None,'requires_owner':True,'expires_at':r['run']['grant']['expires_at']}
+                        wait['file_changes'] = gate_facts(r['run']['stages'])
                         r['run']['needs_you'].append(wait); s['state']='waiting'
                         await self.store.wf_open_wait(c,self.auth(r),row['id'],s,wait)
                         await self.stage_event(c,r,s); await self.event(c,r,'wait',{'wait':wait},key)
@@ -742,6 +1226,10 @@ class WorkflowController:
     async def terminal(self,row,status,reason=None,*,detail=None):
         async def finish(c,r):
             auth=self.auth(r); w=r['run']
+            enrolled = bool(r.get('wake_enrollment'))
+            if enrolled and w['status'] in TERMINAL:
+                return False
+            if w.get('history'): self.history_view(r)
             w['budget']['unknown_calls']+=await self.store.wf_interrupted_calls(c,row)
             w['budget'].update(await self.store.wf_job_usage(c,auth,row['id']))
             clean=await self.store.wf_cleanup(c,row,auth,r)
@@ -749,8 +1237,10 @@ class WorkflowController:
             else: status_,reason_=status,reason
             w['reason_code']=reason_ if reason_ and ' ' not in reason_ else None
             explanations={**PROVIDER_FAILURE_SENTENCES,'owner_stopped':'The owner stopped this run. Work that did not finish is listed below.',
-                'call_budget_exhausted':'The call budget was exhausted before all required work finished.',
-                'active_time_budget_exhausted':'The active time budget was exhausted.',
+                'call_budget_exhausted':PROVIDER_FAILURE_SENTENCES['budget_used'],
+                'active_time_budget_exhausted':PROVIDER_FAILURE_SENTENCES['budget_used'],
+                'stage_time_budget_exhausted':PROVIDER_FAILURE_SENTENCES['budget_used'],
+                'tool_round_limit':PROVIDER_FAILURE_SENTENCES['steps_limit'],
                 'invalid_review_verdict':"The Reviewer's answer could not be read after two requests. This review did not pass. The files are as the build stage left them.",
                 'invalid_units':"The planner's units answer could not be read after two requests. No units were started.",
                 'review_snapshot_mismatch':'The workspace changed during review. This review did not pass.',
@@ -758,12 +1248,24 @@ class WorkflowController:
                 'repair_limit_exhausted':'The allowed repair attempts were exhausted without an accepted result.',
                 'no_progress':'Three repair attempts made no progress on the same snapshot and findings.',
                 'unit_blocked':'One or more units could not be accepted. Independent completed work is retained.',
+                'workspace_changed':"The workspace changed outside this run. Nothing was applied; the run's result is kept.",
                 'binding_mismatch':'The provider returned a different model from the frozen binding.'}
             if reason_:
                 reason_=detail if clean and detail else explanations.get(reason_,reason_ if ' ' in reason_ else reason_.replace('_',' ').capitalize()+'.')
             for s in w['stages']:
-                if s['state'] in {'running','waiting'}:
-                    if clean and s.get('access')=='write' and s.get('base_snapshot'):
+                if s.get('tree_bound') and not s.get('result_digest') and clean:
+                    s['snapshot']=await self.partial_tree(c,row,r,s)
+                    await self.stage_event(c,r,s)
+                if s['state']=='failed' and s.get('child_id') and s.get('reason_code')==w['reason_code']:
+                    s['reason']=reason_
+                    await self.stage_event(c,r,s)
+                if s['state'] in {'running','waiting','interrupted','queued'}:
+                    if s.get('tree_bound'):
+                        if clean:
+                            s['snapshot']=await self.partial_tree(c,row,r,s)
+                        else:
+                            s['snapshot_note']='The child tree is kept because its jobs have not proved idle.'
+                    elif clean and s.get('access')=='write' and s.get('base_snapshot'):
                         try:
                             observed=await self.freeze(c,r,self.root(r))
                             before=await self.frozen(c,r,s['base_snapshot']); after=await self.frozen(c,r,observed)
@@ -781,16 +1283,17 @@ class WorkflowController:
                 await self.event(c,r,'wait',{'wait':deepcopy(wait)},wait['stage_key'])
             w['needs_you']=[]
             w['grant']['active']=False
-            await self.store.wf_stop(c,auth,r,release_holds=not bool(r['coverage'].get('assistant_binding')))
+            summary = not enrolled and bool(r['coverage'].get('assistant_binding'))
+            await self.store.wf_stop(c,auth,r,release_holds=not summary)
             await self.state(c,r,status_,reason_)
-            await self.service.make_report(c,auth,r,publish=not bool(w['origin_conversation_id'] and r['coverage'].get('assistant_binding')))
-        await self.change(row,finish)
-        # A deterministic report is committed before the optional Assistant turn.
-        await self.assistant_summary(row)
+            await self.service.finish_report(c,auth,r,publish=not bool(w['origin_conversation_id'] and summary))
+            return not enrolled
+        if await self.change(row,finish):
+            await self.assistant_summary(row)
 
     async def assistant_summary(self,row):
         r=await self.load(row)
-        if not r['run']['origin_conversation_id']: return
+        if r.get('wake_enrollment') or not r['run']['origin_conversation_id']: return
         binding=r['coverage'].get('assistant_binding')
         if not binding: return
         existing=next((s for s in r['run']['stages'] if s['key']=='assistant-summary'),None)
@@ -800,7 +1303,9 @@ class WorkflowController:
                     r['run']['budget']['unknown_calls']+=await self.store.wf_interrupted_calls(c,row)
                     r['assistant_summary']='skipped'
                     r['assistant_summary_note']='Assistant summary was interrupted after dispatch. Its call remains spent and it was not automatically repeated.'
-                    s=self.stage(r,'assistant-summary'); s.update(state='interrupted',reason=r['assistant_summary_note'])
+                    s=self.stage(r,'assistant-summary')
+                    await self.store.wf_finish_interrupted_reply(c,s)
+                    s.update(state='interrupted',reason=r['assistant_summary_note'])
                     await self.stage_event(c,r,s)
                 await self.service.make_report(c,self.auth(r),r)
                 await self.store._release_holds(c,(self.auth(r).lane,self.auth(r).owner,row['id']))
@@ -828,10 +1333,14 @@ class WorkflowController:
             await self.change(row,finish)
         except Exception as exc:
             async def skipped(c,r):
-                s=self.stage(r,stage['key']); s.update(state='skipped',reason=(exc.detail if isinstance(exc,ExecutionError)
-                    and (exc.code=='binding_mismatch' or exc.code in PROVIDER_FAILURE_SENTENCES) else getattr(exc,'code',type(exc).__name__)))
+                from core.backends.provider_failure import stop_code
+                code = exc.code if isinstance(exc, ExecutionError) else 'internal_error'
+                reason = PROVIDER_FAILURE_SENTENCES.get(stop_code(code), code)
+                if code == 'binding_mismatch':
+                    reason = exc.detail
+                s=self.stage(r,stage['key']); s.update(state='skipped',reason=reason)
                 r['assistant_summary']='skipped'
-                r['assistant_summary_note']='Assistant summary skipped: '+s['reason']+'. The deterministic report is available.'
+                r['assistant_summary_note']='Bob skipped the summary. '+reason.rstrip('.')+'. The report is available.'
                 await self.stage_event(c,r,s)
             await self.change(row,skipped)
         finally:
@@ -842,19 +1351,23 @@ class WorkflowController:
                 await self.store._release_holds(c,(self.auth(r).lane,self.auth(r).owner,row['id']))
             await self.change(row,report)
 
-    async def interrupted(self,row):
+    async def interrupted(self,row,reason='Core restarted during this stage.'):
         async def recover(c,r):
             inflight=[s for s in r['run']['stages'] if s['state'] in {'running','waiting'} and s['kind'] in {'agent','check'}]
             if not inflight: return False
             auth=self.auth(r)
             r['run']['budget']['unknown_calls']+=await self.store.wf_interrupted_calls(c,row)
             # Old in-process Futures/cards cannot dispatch an interrupted intent.
+            await c.execute("UPDATE builder_approvals SET state='expired' WHERE lane=$1 AND owner=$2 AND conversation_id IN (SELECT conversation_id FROM builder_modes WHERE lane=$1 AND owner=$2 AND workflow_run_id=$3) AND state='pending'",auth.lane,auth.owner,row['id'])
             for wait in r['run']['needs_you']:
                 wait['state']='expired'; await self.store.wf_wait(c,auth,row['id'],wait,{'reason':'Core restarted during this stage.'})
             r['run']['needs_you']=[]
-            await c.execute("UPDATE builder_approvals SET state='expired' WHERE lane=$1 AND owner=$2 AND conversation_id IN (SELECT conversation_id FROM builder_modes WHERE lane=$1 AND owner=$2 AND workflow_run_id=$3) AND state='pending'",auth.lane,auth.owner,row['id'])
+            clean=await self.store.wf_cleanup(c,row,auth,r,release_workspace=False)
             for s in inflight:
-                s.update(state='interrupted',reason='Core restarted during this stage.',interrupted_attempt=True)
+                if clean and s.get('tree_bound'):
+                    s['snapshot']=await self.partial_tree(c,row,r,s)
+                await self.store.wf_finish_interrupted_reply(c,s)
+                s.update(state='interrupted',reason=reason,interrupted_attempt=True)
                 await self.stage_event(c,r,s)
                 wait={'wait_id':uuid.uuid4().hex,'stage_key':s['key'],'kind':'recovery','state':'open','revision':1,
                       'record_id':s['key'],'prompt':'This stage was interrupted. Inspect the work so far, then choose Resume this stage or Stop.',
@@ -865,7 +1378,7 @@ class WorkflowController:
                 await self.event(c,r,'wait',{'wait':wait},s['key'])
             await self.state(c,r,'needs_you','A stage was interrupted. Your decision is required.')
             # Reclaim only after the existing worker queue proves old jobs idle.
-            await self.store.wf_cleanup(c,row,auth,r)
+            await self.store.wf_cleanup(c,row,auth,r,release_workspace=not bool(r['run'].get('history')))
             return True
         return await self.change(row,recover)
 
@@ -893,6 +1406,12 @@ class WorkflowController:
         task=monitor=None
         try:
             r=await self.load(row)
+            if r['run'].get('history'):
+                state=self.history(r).journal()
+                if state.get('apply_intent',{}).get('state')=='intent':
+                    key=next(s['key'] for s in reversed(r['run']['stages']) if s['kind']=='foreach')
+                    await self.apply_joined(row,key)
+                    r=await self.load(row)
             if r['run']['status'] in TERMINAL:
                 await self.assistant_summary(row); return
             if utc(r['run']['grant']['expires_at'])<=self.executor.clock():
@@ -920,23 +1439,26 @@ class WorkflowController:
             # the explicit recovery choice rather than silently replaying it.
             raise
         except ExecutionError as exc:
-            if exc.code=='workspace_busy':
+            if exc.code=='run_paused':
+                await self.interrupted(row,'The run was paused during this stage.')
+            elif exc.code=='workspace_busy':
                 async def wait(c,r): await self.state(c,r,'queued','This workspace is busy with another workflow. This run is waiting.')
                 await self.change(row,wait)
             else:
-                status='stopped' if exc.code=='owner_stopped' else 'expired' if exc.code in {
+                status='stopped' if exc.code in {'owner_stopped','run_stopped'} else 'expired' if exc.code in {
                     'call_budget_exhausted','active_time_budget_exhausted','grant_expired','tool_round_limit','stage_time_budget_exhausted',
                     'job_time_budget_exhausted','job_attempt_budget_exhausted','run_wall_exhausted'} else 'blocked' if exc.code in {
-                    'repair_limit_exhausted','no_progress','unit_blocked','review_requires_changes','approval_denied'} else 'unknown' if exc.code=='worker_outcome_unknown' else 'failed'
+                    'repair_limit_exhausted','no_progress','unit_blocked','review_requires_changes','approval_denied','workspace_changed','apply_recovery_required'} else 'unknown' if exc.code=='worker_outcome_unknown' else 'failed'
                 from .agent_turn import ToolStopped
-                await self.terminal(row,status,exc.code,detail=exc.detail if isinstance(exc,ToolStopped) or exc.code in {'binding_mismatch','tool_refusal_limit'} or exc.code in PROVIDER_FAILURE_SENTENCES else None)
+                from .workflow_children import SENTENCES
+                await self.terminal(row,status,exc.code,detail=(exc.detail or SENTENCES.get(exc.code)) if isinstance(exc,ToolStopped) or exc.code in {'binding_mismatch','tool_refusal_limit','spawn_depth_limit','snapshot_too_large'} or exc.code in PROVIDER_FAILURE_SENTENCES or exc.code in SENTENCES else None)
         except TimeoutError:
             await self.terminal(row,'expired','The stage reached its active time limit.')
         except Exception as exc:
             from .executor import _log_unexpected
             _log_unexpected(row,None,None,exc)
             from core.worker.contract import WorkerUnavailable
-            reason=str(exc) if isinstance(exc,WorkerUnavailable) else type(exc).__name__
+            reason=str(exc) if isinstance(exc,WorkerUnavailable) else 'internal_error'
             status='expired' if reason in {'job_time_budget_exhausted','job_attempt_budget_exhausted','run_wall_exhausted'} else 'failed'
             await self.terminal(row,status,reason)
         finally:

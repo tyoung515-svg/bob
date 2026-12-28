@@ -480,7 +480,7 @@ async def run_refute_and_vote(
         raise ResearchConvergeError("asserter_backend is required (non-empty string)")
     if not isinstance(max_rounds, int) or isinstance(max_rounds, bool) or max_rounds <= 0:
         raise ResearchConvergeError("max_rounds must be a positive int")
-    if not isinstance(max_usd, (int, float)) or isinstance(max_usd, bool) or max_usd <= 0:
+    if max_usd is not None and (not isinstance(max_usd, (int, float)) or isinstance(max_usd, bool) or max_usd <= 0):
         raise ResearchConvergeError("max_usd must be positive")
     if not isinstance(round_usd, (int, float)) or isinstance(round_usd, bool) or round_usd <= 0:
         raise ResearchConvergeError("round_usd must be positive")
@@ -516,7 +516,7 @@ async def run_refute_and_vote(
             converged_reason = "empty surviving set"
             break
         # budget: fail loud BEFORE spending another round (debate parity — return the best-so-far survivors).
-        if cost + round_usd > max_usd:
+        if max_usd is not None and cost + round_usd > max_usd:
             converged_reason = f"budget ceiling ${max_usd:.2f}"
             budget_bound = True
             break

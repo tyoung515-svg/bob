@@ -37,14 +37,17 @@ if [[ $ready != 1 ]]; then
     echo 'Firstboot did not complete. If systemd reports cgroup permissions, this host may require explicit BOB_SMOKE_PRIVILEGED=1.' >&2
     exit 1
 fi
-head -c 32 /dev/urandom | base64 | docker exec -i "$name" bob-lane add owner --password-stdin
+head -c 32 /dev/urandom | base64 | docker exec -i "$name" bob-lane add owner --password-stdin >/dev/null
 for ((attempt=0; attempt<120; attempt++)); do
-    if docker exec "$name" bob-health > "$health"; then
+    if docker exec "$name" bob-health > "$health" &&
+       docker exec "$name" systemctl is-active --quiet bob-phone@owner.service &&
+       docker exec "$name" sh -c 'test "$(stat -c %a /var/lib/bob-channels/owner/app/state/endpoint.key)" = 600' &&
+       docker exec -u postgres "$name" psql -d bobclaw -Atqc "SELECT 1 FROM phone_doors WHERE owner='owner'" | grep -qx 1; then
         cat "$health"
         exit 0
     fi
     sleep 2
 done
 cat "$health"
-docker exec "$name" journalctl --no-pager -u bob-core@owner.service -u bob-gateway@owner.service -n 80 >&2 || true
+docker exec "$name" journalctl --no-pager -u bob-core@owner.service -u bob-gateway@owner.service -u bob-phone@owner.service -n 80 >&2 || true
 exit 1

@@ -4,6 +4,7 @@ from contextlib import nullcontext
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import sys
 from types import ModuleType, SimpleNamespace
@@ -14,7 +15,7 @@ import pytest
 
 BACKEND = Path(__file__).resolve().parents[2]
 BROKERS = [BACKEND / "portal-broker/portal-broker.py",
-           BACKEND.parent / "app/portal/portal-broker.py"]
+           Path(os.environ.get("BOB_CANONICAL_APP_ROOT", BACKEND)) / "portal/portal-broker.py"]
 
 
 @pytest.fixture(autouse=True)
@@ -26,7 +27,7 @@ def _isolated_gateway_db():
 @pytest.fixture(params=BROKERS, ids=["backend", "app"])
 def broker_path(request):
     if not request.param.exists():
-        pytest.skip("Sibling app broker copy absent")
+        pytest.skip("App broker copy absent")
     return request.param
 
 
@@ -54,7 +55,7 @@ def broker_module(broker_path, monkeypatch):
 
 def test_canonical_and_backend_brokers_are_byte_identical_lf():
     if not BROKERS[1].exists():
-        pytest.skip("Sibling app broker copy absent")
+        pytest.skip("App broker copy absent")
     canonical = BROKERS[1].read_bytes()
     assert BROKERS[0].read_bytes() == canonical
     assert b"\r" not in canonical

@@ -1,6 +1,18 @@
 #[cfg(not(windows))]
 mod bridge;
+#[cfg(any(target_os = "linux", windows))]
+mod instance;
 mod local_store;
+mod local_gguf;
+mod local_http;
+mod local_engines;
+mod local_run;
+mod local_relay;
+mod local_bench;
+mod local_install;
+mod local_linked;
+mod local_card;
+mod local_pc;
 #[cfg(not(windows))]
 mod functional;
 mod ide;
@@ -12,6 +24,7 @@ mod pc;
 mod pc_sign;
 mod pc_policy;
 mod pc_execute;
+mod pc_text;
 #[cfg(unix)]
 mod portal_unix;
 #[cfg(not(windows))]
@@ -38,6 +51,7 @@ pub const LOCAL_COMMANDS: &[&str] = &[
     "store_load",
     "store_save",
     "library_launch",
+    "calendar_notify",
     "local_auth_status",
     "runtime_status",
     "runtime_upgrade_status",
@@ -46,6 +60,7 @@ pub const LOCAL_COMMANDS: &[&str] = &[
     "runtime_repair_start",
     "runtime_repair_restore",
     "pc_poll",
+    "pc_phone_approvals",
     "pc_decide",
     "pc_set_mode",
     "pc_revoke",
@@ -55,6 +70,16 @@ pub const LOCAL_COMMANDS: &[&str] = &[
     "runtime_embedder_install",
     "runtime_model_openai_models",
     "runtime_model_openai_set_model",
+    "runtime_link_status",
+    "runtime_link_probe",
+    "runtime_link_set",
+    "runtime_link_clear",
+    "runtime_channel_status",
+    "runtime_channel_set_token",
+    "runtime_channel_pair",
+    "runtime_channel_unpair",
+    "runtime_channel_options",
+    "runtime_channel_clear",
     "runtime_model_status",
     "runtime_model_providers",
     "runtime_model_openai_login",
@@ -67,6 +92,27 @@ pub const LOCAL_COMMANDS: &[&str] = &[
     "runtime_model_set_key",
     "runtime_model_set_default",
     "runtime_model_open_url",
+    "local_snapshot",
+    "local_settings_save",
+    "local_engine_start",
+    "local_engine_stop",
+    "local_engine_logs",
+    "local_model_test",
+    "local_telemetry",
+    "local_link_status",
+    "local_link_set",
+    "local_benches",
+    "local_bench_run",
+    "local_benches_restore",
+    "local_benches_open",
+    "local_engine_offer",
+    "local_engine_install",
+    "local_engine_install_status",
+    "local_engine_install_cancel",
+    "local_engine_download_page",
+    "local_model_card",
+    "local_model_page",
+    "local_opendeck_scan",
 ];
 
 #[cfg(not(windows))]
@@ -154,7 +200,15 @@ fn slice_shutdown(window: tauri::WebviewWindow, state: State<ShellState>) -> Res
 #[cfg(not(windows))]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    let Some(instance) = instance::Instance::acquire(&portal::data_root())
+        .expect("Could not open Bob’s data folder.") else { return };
     tauri::Builder::default()
+        .setup(move |_app| {
+            #[cfg(target_os = "linux")]
+            instance.listen(_app.handle().clone());
+            Ok(())
+        })
         .manage(std::sync::Arc::new(portal::PortalState::default()))
         .manage(Mutex::new(None::<bridge::SliceStdin>) as ShellState)
         .manage(functional::AppState::default())
@@ -202,6 +256,7 @@ pub fn run() {
                 local_store::store_load,
                 local_store::store_save,
                 local_store::library_launch,
+                local_store::calendar_notify,
                 local_store::local_auth_status,
                 runtime::runtime_status,
                 runtime::runtime_upgrade_status,
@@ -210,6 +265,7 @@ pub fn run() {
                 self_repair::runtime_repair_start,
                 self_repair::runtime_repair_restore,
                 pc::pc_poll,
+                pc::pc_phone_approvals,
                 pc::pc_decide,
                 pc::pc_set_mode,
                 pc::pc_revoke,
@@ -219,6 +275,16 @@ pub fn run() {
                 runtime::runtime_embedder_install,
                 runtime::runtime_model_openai_models,
                 runtime::runtime_model_openai_set_model,
+                runtime::runtime_link_status,
+                runtime::runtime_link_probe,
+                runtime::runtime_link_set,
+                runtime::runtime_link_clear,
+                runtime::runtime_channel_status,
+                runtime::runtime_channel_set_token,
+                runtime::runtime_channel_pair,
+                runtime::runtime_channel_unpair,
+                runtime::runtime_channel_options,
+                runtime::runtime_channel_clear,
                 runtime::runtime_model_status,
                 runtime::runtime_model_providers,
                 runtime::runtime_model_openai_login,
@@ -230,7 +296,28 @@ pub fn run() {
                 runtime::runtime_model_cancel,
                 runtime::runtime_model_set_key,
                 runtime::runtime_model_set_default,
-                runtime::runtime_model_open_url
+                runtime::runtime_model_open_url,
+                local_engines::local_snapshot,
+                local_engines::local_settings_save,
+                local_run::local_engine_start,
+                local_run::local_engine_stop,
+                local_run::local_engine_logs,
+                local_run::local_model_test,
+                local_run::local_telemetry,
+                local_relay::local_link_status,
+                local_relay::local_link_set,
+                local_bench::local_benches,
+                local_bench::local_bench_run,
+                local_bench::local_benches_restore,
+                local_bench::local_benches_open,
+                local_install::local_engine_offer,
+                local_install::local_engine_install,
+                local_install::local_engine_install_status,
+                local_install::local_engine_install_cancel,
+                local_install::local_engine_download_page,
+                local_card::local_model_card,
+                local_card::local_model_page,
+                local_linked::local_opendeck_scan
             ];
             move |invoke: tauri::ipc::Invoke| {
                 let command = invoke.message.command().to_owned();
@@ -296,7 +383,7 @@ mod local_command_tests {
         source.split(concat!("tauri::", "generate_handler![")).skip(1)
             .flat_map(|handler| handler.split_once(']').expect("handler list must close").0.split(','))
             .map(str::trim)
-            .filter(|entry| entry.starts_with("ide::") || entry.starts_with("local_store::") || entry.starts_with("runtime::") || entry.starts_with("self_repair::") || entry.starts_with("crate::self_repair::") || entry.starts_with("pc::") || entry.starts_with("crate::pc::"))
+            .filter(|entry| entry.starts_with("ide::") || entry.starts_with("local_store::") || entry.starts_with("local_engines::") || entry.starts_with("crate::local_engines::") || entry.starts_with("local_run::") || entry.starts_with("crate::local_run::") || entry.starts_with("local_relay::") || entry.starts_with("crate::local_relay::") || entry.starts_with("local_bench::") || entry.starts_with("crate::local_bench::") || entry.starts_with("local_install::") || entry.starts_with("crate::local_install::") || entry.starts_with("local_linked::") || entry.starts_with("crate::local_linked::") || entry.starts_with("local_card::") || entry.starts_with("crate::local_card::") || entry.starts_with("runtime::") || entry.starts_with("self_repair::") || entry.starts_with("crate::self_repair::") || entry.starts_with("pc::") || entry.starts_with("crate::pc::"))
             .map(|entry| entry.rsplit("::").next().unwrap())
             .collect()
     }
@@ -307,7 +394,7 @@ mod local_command_tests {
         assert_eq!(config["identifier"], super::APP_DATA_DIR);
         assert_eq!(super::APP_DATA_DIR, "com.canopyseed.bob");
         assert_eq!(config["bundle"]["publisher"], "Canopy Seed");
-        assert_eq!(config["version"], "0.99.1");
+        assert_eq!(config["version"], "0.99.2");
         let product = config["productName"].as_str().unwrap();
         assert_ne!(product.to_lowercase(), super::APP_DATA_DIR.to_lowercase());
     }
@@ -319,7 +406,7 @@ mod local_command_tests {
         assert_eq!(handler_commands(include_str!("lib.rs")), expected, "Linux handlers");
         assert_eq!(handler_commands(include_str!("windows.rs")), expected, "Windows handlers");
 
-        let declared: BTreeSet<_> = [include_str!("ide.rs"), include_str!("local_store.rs"), include_str!("runtime.rs"), include_str!("self_repair.rs"), include_str!("pc.rs")]
+        let declared: BTreeSet<_> = [include_str!("ide.rs"), include_str!("local_store.rs"), include_str!("runtime.rs"), include_str!("self_repair.rs"), include_str!("pc.rs"), include_str!("local_engines.rs"), include_str!("local_run.rs"), include_str!("local_relay.rs"), include_str!("local_bench.rs"), include_str!("local_install.rs"), include_str!("local_linked.rs"), include_str!("local_card.rs")]
             .into_iter()
             .flat_map(|source| source.split("#[tauri::command").skip(1))
             .map(|command| {

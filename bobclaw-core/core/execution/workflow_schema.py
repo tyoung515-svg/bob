@@ -4,6 +4,7 @@ import json
 import re
 
 from .models import ExecutionError, canonical, integer, only
+from .limits import value as limit_value, REPRESENTATION_MAX
 
 SCHEMA = 'workflow/v1'
 ALIAS = re.compile(r'[a-z][a-z0-9_-]{0,47}\Z')
@@ -77,7 +78,7 @@ def _validate(value):
         fail('unsupported schema/extensions')
     string(d['name'], 1, 80); string(d['summary'], 0, 1000)
     for key in ('agents', 'inputs'):
-        if not isinstance(d[key], dict) or len(d[key]) > 16:
+        if not isinstance(d[key], dict) or len(d[key]) > limit_value('workflow.definition.'+key):
             fail('invalid ' + key)
         for name in d[key]:
             alias(name)
@@ -109,12 +110,15 @@ def _validate(value):
     if checks and 'check' not in ops:
         fail('checks require check authority')
     obj(d['budget'], {'calls', 'active_seconds', 'job_seconds', 'max_job_attempts'})
-    for k, maximum in [('calls', 100000), ('active_seconds', 604800), ('job_seconds', 604800), ('max_job_attempts', 10000)]:
-        integer(d['budget'][k], 1, maximum)
+    for k in ('calls','active_seconds','job_seconds','max_job_attempts'):
+        raw = d['budget'][k]
+        if isinstance(raw,str) and re.fullmatch(r'[1-9][0-9]{0,18}',raw):
+            raw = int(raw)
+        d['budget'][k] = integer(raw, 1, REPRESENTATION_MAX)
     if d['review_policy'] not in {'any', 'different_model', 'different_family'}:
         fail('invalid review policy')
-    for group in array(d.get('distinct_models', []), 16):
-        unique(group, 16, 2)
+    for group in array(d.get('distinct_models', []), limit_value('workflow.definition.agents')):
+        unique(group, limit_value('workflow.definition.agents'), 2)
         if set(group) - d['agents'].keys():
             fail('unknown distinct model alias')
 
@@ -125,7 +129,7 @@ def _validate(value):
         string(s['brief'], 1, 12000); skills(s['skills'])
 
     def block(stages, inside=False, prefix=''):
-        array(stages, 16 if inside else 32, 1)
+        array(stages, limit_value('workflow.body_stages' if inside else 'workflow.top_stages'), 1)
         ids = [alias(s.get('id')) if isinstance(s, dict) else fail('invalid stage') for s in stages]
         if len(set(ids)) != len(ids):
             fail('duplicate sibling id')
@@ -138,7 +142,7 @@ def _validate(value):
             if key in closure:
                 return closure[key]
             visiting.add(key)
-            deps = unique(by_id[key].get('depends_on'), 32)
+            deps = unique(by_id[key].get('depends_on'), limit_value('workflow.body_stages' if inside else 'workflow.top_stages'))
             if set(deps) - by_id.keys():
                 fail('unknown dependency')
             found = set(deps)
@@ -251,7 +255,7 @@ def _validate(value):
         return static, expanded
 
     static, expanded = block(d['stages'])
-    if static > 128 or expanded > 4096:
+    if static > limit_value('workflow.static_leaves') or expanded > limit_value('workflow.expanded_leaves'):
         fail('worst-case expansion exceeds bounds')
     return d
 

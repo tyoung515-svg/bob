@@ -20,6 +20,14 @@ async def end_sessions(pool, lane, owner, conversations=None, *, reason='stopped
             mode=CASE WHEN mode='yolo' THEN 'auto' ELSE mode END,
             expires_at=NULL,revision=revision+1 WHERE lane=$1 AND owner=$2
             AND ($3::uuid[] IS NULL OR conversation_id=ANY($3))''',lane,owner,ids)
+        if reason in ('stopped', 'task_ended_by_you'):
+            # A lost lease can also produce task_stopped. Record the person's
+            # Stop separately, without overwriting the worker's final receipt.
+            await c.execute('''UPDATE builder_approvals SET resume_context =
+                resume_context || '{"stopped_by_user":true}'::jsonb
+                WHERE lane=$1 AND owner=$2 AND ($3::uuid[] IS NULL OR conversation_id=ANY($3))
+                AND parked_at IS NOT NULL AND state='allowed' AND execution_state IN ('pending','running')''',
+                lane,owner,ids)
         await c.execute('''UPDATE builder_approvals SET state='stopped',execution_state='stopped',
             result=$4::jsonb WHERE lane=$1 AND owner=$2
             AND ($3::uuid[] IS NULL OR conversation_id=ANY($3))

@@ -41,6 +41,8 @@ async def pg():
         pytest.skip("S4B_TEST_POSTGRES_DSN not set; real Postgres required")
     if urlparse(dsn).hostname not in {None, "localhost", "127.0.0.1", "::1"}:
         pytest.fail("S4b tests permit only local Postgres")
+    from postgres_schema import install_schema
+
     schema = "s4b_" + uuid.uuid4().hex
     assert re.fullmatch(r"s4b_[a-f0-9]{32}", schema)
     admin = await asyncpg.connect(dsn, timeout=5)
@@ -49,9 +51,7 @@ async def pg():
     try:
         pool = await asyncpg.create_pool(dsn, min_size=1, max_size=6,
                                         server_settings={"search_path": schema}, command_timeout=5)
-        # Minimal independent resource ownership tables used by this protocol.
-        await pool.execute("CREATE TABLE projects (id UUID PRIMARY KEY,user_id TEXT,is_archived BOOLEAN DEFAULT FALSE);"
-                           "CREATE TABLE conversations (id UUID PRIMARY KEY,user_id TEXT,project_id UUID)")
+        await install_schema(pool)
         yield pool
     finally:
         if pool:
@@ -306,7 +306,7 @@ async def test_foreign_lane_owner_project_and_agent_self_grant_denied(harness):
             await h.store.get(auth, rid)
         assert exc.value.status == 404
     project = str(uuid.uuid4())
-    await h.pg.execute("INSERT INTO projects (id,user_id) VALUES ($1,'foreign')", uuid.UUID(project))
+    await h.pg.execute("INSERT INTO projects(id,user_id,name) VALUES ($1,'foreign','Fixture')", uuid.UUID(project))
     assert (await h.start("foreign-project", project_id=project))[0].status == 404
     denied = await h.client.get("/agent-services/runs", params={"contract_version": 2, "project_id": project}, headers=h.headers)
     assert denied.status == 404

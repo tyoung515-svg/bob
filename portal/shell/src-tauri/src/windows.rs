@@ -135,7 +135,7 @@ static STARTUP_REPORTED:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicB
 fn wide(value:&str)->Vec<u16>{value.encode_utf16().chain(std::iter::once(0)).collect()}
 /// Owner-facing startup dialogs are BOUNDED. An unattended launch (SSH, a scheduled task, or
 /// any session without a desktop) cannot click a message box: without a bound the process parks
-/// on an invisible modal forever, keeps its build-directory mutex and then tells the owner to end
+/// on an invisible modal forever, keeps its data folder and then tells the owner to end
 /// it in Task Manager. 2026-10-24: pid 33120 and its r9 siblings were exactly that.
 /// The default is generous for a human and finite for a machine; 0 skips the dialog altogether.
 const DIALOG_DEFAULT_MS:u64=180_000;
@@ -156,7 +156,7 @@ fn wait_bounded<F:FnOnce()+Send+'static>(work:F,budget_ms:u64)->bool{
 }
 /// Show a message box without waiting on it forever: the caller proceeds (and exits) when the
 /// box RETURNS or when the budget elapses, whichever comes first. Waiting on the return, not on
-/// the clock, is what releases the build-directory mutex immediately when the owner clicks OK
+/// the clock, is what releases the data folder immediately when the owner clicks OK
 /// (R12-1): a clock-only wait kept a dismissed-but-not-exited process holding it for the whole
 /// budget. 0 skips the dialog entirely.
 fn bounded_dialog(body:&str,title:&str,flags:u32,timeout_ms:u64){
@@ -167,46 +167,12 @@ fn bounded_dialog(body:&str,title:&str,flags:u32,timeout_ms:u64){
 }
 
 
-/// Stable per-build-directory mutex name. Two copies of one build directory ask WebView2 for
-/// the same user-data folder; on 2026-10-24 a launch from an identical copy was followed by
-/// the window that was already running exiting. A named mutex - released by the OS when the
-/// process ends, so it cannot go stale - refuses the second copy instead of letting WebView2
-/// arbitrate. Different build directories keep different names, so revisions can coexist.
-fn instance_guard_name(dir:&Path)->String{
+/// Stable per-data-directory name in the current desktop session.
+pub(crate) fn instance_guard_name(dir:&Path)->String{
  let mut hash:u64=0xcbf29ce484222325u64;
  for byte in dir.to_string_lossy().to_lowercase().bytes(){hash^=byte as u64;hash=hash.wrapping_mul(0x100000001b3u64);}
  format!("Local\\BoB-portal-{hash:016x}")
 }
-static INSTANCE_GUARD:std::sync::OnceLock<usize>=std::sync::OnceLock::new();
-/// Take the per-directory single-instance mutex. Err means another copy already holds it.
-fn acquire_instance_guard(dir:&Path)->Result<usize,String>{
- use windows_sys::Win32::Foundation::{CloseHandle,SetLastError};
- use windows_sys::Win32::System::Threading::CreateMutexW;
- let name=wide(&instance_guard_name(dir));
- // R9-5: clear the thread last-error first. A stale 183 left by an earlier call
- // would otherwise refuse a legitimate first launch of this directory.
- unsafe{SetLastError(0)};
- let handle=unsafe{CreateMutexW(std::ptr::null(),0,name.as_ptr())};
- if handle.is_null(){return Err(format!("the single-instance guard could not be created: {}",std::io::Error::last_os_error()))}
- // A pre-existing mutex still returns a valid handle; GetLastError is how Windows says so.
- if std::io::Error::last_os_error().raw_os_error()==Some(183){
-  unsafe{CloseHandle(handle)};
-  return Err("another copy of this build directory is already open; if no window is visible, end BoB in Task Manager and launch again".into())
- }
- Ok(handle as usize)
-}
-/// Refusal path for a second copy: log it, tell the owner, exit 4. Never returns.
-fn startup_refused(dir:&Path,detail:&str)->!{
- let log_path=log_dir(dir).join("startup-error.log");
- let logged=append_log(dir,"startup-error.log",detail);
- if std::env::var_os("BOB_PORTAL_NO_DIALOG").is_none(){
-  use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONINFORMATION,MB_OK,MB_SETFOREGROUND,MB_TOPMOST};
-  let note=if logged{format!("Details were written to {}",log_path.display())}else{format!("The log could NOT be written under {}",log_path.display())};
-  bounded_dialog(&format!("{detail}\r\n\r\n{note}"),"BoB - already open",MB_OK|MB_ICONINFORMATION|MB_TOPMOST|MB_SETFOREGROUND,dialog_timeout_ms());
- }
- std::process::exit(4)
-}
-
 /// The WebView2 user-data folder. An explicit ABSOLUTE folder wins: two copies of one build
 /// that ask WebView2 for different browser arguments (a debug port, say) cannot share a
 /// profile, and the second one then fails at startup. Otherwise use LOCALAPPDATA\<bundle identifier>\webview,
@@ -294,10 +260,11 @@ pub fn run(){
  let exe=match std::env::current_exe(){Ok(path)=>path,Err(error)=>{startup_failed(Path::new("."),&format!("cannot resolve own executable path: {error}"));return}};
  let dir=match exe.parent(){Some(path)=>path.to_path_buf(),None=>{startup_failed(Path::new("."),&format!("executable has no parent directory: {}",exe.display()));return}};
  let dir=dir.as_path();
- match acquire_instance_guard(dir){
-  Ok(handle)=>{let _=INSTANCE_GUARD.set(handle);}
-  Err(reason)=>startup_refused(dir,&format!("BoB is already open from this build directory.\r\nClose that window, then start BoB again.\r\n\r\n({reason})")),
- }
+ let instance=match crate::instance::Instance::acquire(&portal::data_root()){
+  Ok(Some(instance))=>instance,
+  Ok(None)=>return,
+  Err(_)=>{startup_failed(dir,"Could not open Bob’s data folder.");return},
+ };
  set_webview_folder(dir);
  tauri::Builder::default().manage(Arc::new(LazyProxy::default())).manage(ide::IdeState::default()).manage(Arc::new(portal::PortalState::default())).invoke_handler({
   let local_handler:fn(tauri::ipc::Invoke<tauri::Wry>)->bool=tauri::generate_handler![
@@ -314,6 +281,7 @@ pub fn run(){
    local_store::store_load,
    local_store::store_save,
    local_store::library_launch,
+   local_store::calendar_notify,
    local_store::local_auth_status,
    runtime::runtime_status,
    runtime::runtime_upgrade_status,
@@ -322,6 +290,7 @@ pub fn run(){
    crate::self_repair::runtime_repair_start,
    crate::self_repair::runtime_repair_restore,
    crate::pc::pc_poll,
+   crate::pc::pc_phone_approvals,
    crate::pc::pc_decide,
    crate::pc::pc_set_mode,
    crate::pc::pc_revoke,
@@ -329,6 +298,16 @@ pub fn run(){
    runtime::runtime_add_lane,
                 runtime::runtime_model_openai_models,
                 runtime::runtime_model_openai_set_model,
+                runtime::runtime_link_status,
+                runtime::runtime_link_probe,
+                runtime::runtime_link_set,
+                runtime::runtime_link_clear,
+                runtime::runtime_channel_status,
+                runtime::runtime_channel_set_token,
+                runtime::runtime_channel_pair,
+                runtime::runtime_channel_unpair,
+                runtime::runtime_channel_options,
+                runtime::runtime_channel_clear,
                 runtime::runtime_model_status,
                 runtime::runtime_embedder_status,
                 runtime::runtime_embedder_install,
@@ -342,7 +321,28 @@ pub fn run(){
                 runtime::runtime_model_cancel,
                 runtime::runtime_model_set_key,
                 runtime::runtime_model_set_default,
-                runtime::runtime_model_open_url
+                runtime::runtime_model_open_url,
+                crate::local_engines::local_snapshot,
+                crate::local_engines::local_settings_save,
+                crate::local_run::local_engine_start,
+                crate::local_run::local_engine_stop,
+                crate::local_run::local_engine_logs,
+                crate::local_run::local_model_test,
+                crate::local_run::local_telemetry,
+                crate::local_relay::local_link_status,
+                crate::local_relay::local_link_set,
+                crate::local_bench::local_benches,
+                crate::local_bench::local_bench_run,
+                crate::local_bench::local_benches_restore,
+                crate::local_bench::local_benches_open,
+                crate::local_install::local_engine_offer,
+                crate::local_install::local_engine_install,
+                crate::local_install::local_engine_install_status,
+                crate::local_install::local_engine_install_cancel,
+                crate::local_install::local_engine_download_page,
+                crate::local_card::local_model_card,
+                crate::local_card::local_model_page,
+                crate::local_linked::local_opendeck_scan
   ];
   move |invoke:tauri::ipc::Invoke|{
   let command=invoke.message.command().to_owned();
@@ -365,7 +365,13 @@ pub fn run(){
   let args=match invoke.message.payload(){tauri::ipc::InvokeBody::Json(v)=>v.clone(),_=>{invoke.resolver.reject("binary IPC unsupported");return true}};
   let state=invoke.message.webview().state::<Arc<LazyProxy>>().inner().clone();
   std::thread::spawn(move||{let reply=state.get().and_then(|p|p.call(&command,args));match reply{Ok(v)=>invoke.resolver.resolve(v),Err(e)=>invoke.resolver.reject(e)}});true
- }}).on_window_event(|window,event|{
+ }}).setup(move |app|{
+  instance.listen(app.handle().clone());
+  crate::pc::start_background_poll(app.state::<Arc<portal::PortalState>>().inner().clone(), &CLOSING);
+  // Bob's link to the model engines on this PC, when the owner turned it on (LT3).
+  crate::local_relay::supervise();
+  Ok(())
+ }).on_window_event(|window,event|{
   if window.label()!="main"{return}
   match event{
    tauri::WindowEvent::CloseRequested{api,..}=>{api.prevent_close();begin_shutdown(window.app_handle());let _=window.hide();},
@@ -418,13 +424,7 @@ pub fn run(){
   assert!(matches!(result,Ok(Err(_))),"a broken protocol reader must refuse subsequent work immediately, never execute without a reader");
  }
  #[test]fn instance_guard_name_is_stable_and_case_insensitive(){assert_eq!(instance_guard_name(Path::new(r"C:\build\r8")),instance_guard_name(Path::new(r"c:\BUILD\R8")))}
- #[test]fn instance_guard_name_differs_per_build_directory(){assert_ne!(instance_guard_name(Path::new(r"C:\build\r8")),instance_guard_name(Path::new(r"C:\build\r7")));assert!(instance_guard_name(Path::new(r"C:\build\r8")).starts_with("Local\\BoB-portal-"))}
- #[test]fn a_second_copy_of_one_directory_is_refused_and_another_directory_is_not(){
-  let dir=std::env::temp_dir().join(format!("bob-guard-{}",std::process::id()));
-  let first=acquire_instance_guard(&dir);assert!(first.is_ok(),"the first copy must be allowed: {first:?}");
-  let second=acquire_instance_guard(&dir);assert!(second.is_err(),"a second copy from the same directory must be refused");
-  let other=acquire_instance_guard(&dir.join("other"));assert!(other.is_ok(),"a different build directory must not be blocked: {other:?}");
- }
+ #[test]fn instance_guard_name_differs_per_data_directory(){assert_ne!(instance_guard_name(Path::new(r"C:\build\r8")),instance_guard_name(Path::new(r"C:\build\r7")));assert!(instance_guard_name(Path::new(r"C:\build\r8")).starts_with("Local\\BoB-portal-"))}
  #[test]fn drive_path_is_argv_not_shell(){assert_eq!(wsl_path(Path::new(r"C:\Users\owner\package space\bob-wsl-host")).unwrap(),"/mnt/c/Users/owner/package space/bob-wsl-host")}
  #[test]fn unc_device_and_relative_paths_refused(){for path in [r"\\server\share\x",r"\\?\C:\x",r"C:x",r"relative\x"]{assert!(wsl_path(Path::new(path)).is_err(),"{path}")}}
  #[test]fn command_inventory_preserves_current_workflows(){let mut actual:Vec<_>=COMMANDS.iter().map(|s|s.to_string()).collect();let mut expected:Vec<String>=serde_json::from_str(include_str!("../../../host/commands.json")).unwrap();actual.sort();expected.sort();assert_eq!(actual,expected)}

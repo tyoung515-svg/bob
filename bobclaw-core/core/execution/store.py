@@ -29,7 +29,16 @@ EXECUTION_MIGRATIONS = ("2026-11-03_agent_runs.sql", "2026-11-03_agent_runs_loop
                         "2026-11-06_builder_sessions.sql", "2026-11-07_builder_network.sql",
                         "2026-11-08_builder_workspace.sql", "2026-11-09_builder_task.sql", "2026-11-10_pc_requests.sql",
                         "2026-11-16_workflows.sql", "2026-11-16_workflows_controller.sql",
-                        "2026-11-16_z_chat_turn_rows.sql", "2026-11-17_step_questions.sql")
+                        "2026-11-16_z_chat_turn_rows.sql", "2026-11-17_step_questions.sql",
+                        "2026-11-20_channel_events.sql", "2026-11-20_workflow_children.sql",
+                        "2026-11-22_conversation_effort.sql", "2026-11-22_workflow_reply_pieces.sql",
+                         "2026-11-23_conversation_wakes.sql",
+                         "2026-11-23_pc_phone_decisions.sql",
+                          "2026-11-24_conversation_turn_admission.sql",
+                          "2026-11-26_workflow_wakes.sql", "2026-11-30_pc_conversation_modes.sql",
+                          "2026-12-13_parked_waits.sql", "2026-12-27_owner_looks.sql",
+                          "2026-12-27_phone_link.sql", "2026-12-27_phone_retry.sql",
+                          "2026-12-27_work_1.sql", "2026-12-27_work_2.sql")
 
 
 def decoded(value):
@@ -72,6 +81,7 @@ class Store(Budgets, LoopStore, Grants, Policies, FailureStore, WorkflowStore):
             await conn.execute("SELECT pg_advisory_xact_lock($1::bigint)", 0x424F42534348454D)
             for name in EXECUTION_MIGRATIONS:
                 await conn.execute(MIGRATION.with_name(name).read_text(encoding="utf-8"))
+            await self.wf_recover_leases(conn)
 
     async def available(self):
         try:
@@ -94,6 +104,17 @@ class Store(Budgets, LoopStore, Grants, Policies, FailureStore, WorkflowStore):
             if row["payload_hash"] != digest(payload):
                 raise ExecutionError("idempotency_conflict", 409)
             return record(row)
+        if op in ("runs.start", "workflows.propose") and key.startswith("calendar:"):
+            # The mutation key is unique per operation. A tap switching from a
+            # team to a workflow (or a PC recording a run) shares one day across
+            # both operations. Serialize that check with the gateway's next tap.
+            day = await conn.fetchrow(
+                """SELECT request->>'contract_version' AS version,run_id,proposal_id
+                   FROM work_entry_runs WHERE lane=$1 AND owner=$2 AND request->>'request_key'=$3
+                   FOR UPDATE""", auth.lane, auth.owner, key)
+            if day and (day["run_id"] or day["proposal_id"] or
+                        day["version"] != ("1" if op == "workflows.propose" else "2")):
+                raise ExecutionError("idempotency_conflict", 409)
 
     async def _remember(self, conn, auth, op, key, payload, resource, result):
         operation_id = str(uuid.uuid4())
@@ -232,11 +253,23 @@ class Store(Budgets, LoopStore, Grants, Policies, FailureStore, WorkflowStore):
         return record(row)
 
     async def _event(self, conn, keys, kind, detail):
-        seq = await conn.fetchval(
-            "UPDATE agent_runs SET event_seq=event_seq+1,revision=revision+1,updated_at=clock_timestamp() "
-            "WHERE lane=$1 AND owner=$2 AND id=$3 RETURNING event_seq", *keys)
+        row = await conn.fetchrow(
+            "SELECT topology,event_seq FROM agent_runs WHERE lane=$1 AND owner=$2 AND id=$3 FOR UPDATE", *keys)
+        # Owner policy changes can reach a workflow through this shared ledger
+        # path. Its cursor must include stream events beyond the last checkpoint.
+        workflow = row["topology"] == "workflow/v1"
+        position = await self.wf_event_position(conn,*keys) if workflow else row["event_seq"]
+        update = await conn.fetchrow(
+            "UPDATE agent_runs SET event_seq=$4,revision=revision+1,updated_at=clock_timestamp() "
+            "WHERE lane=$1 AND owner=$2 AND id=$3 RETURNING revision,updated_at", *keys,position+1)
+        if workflow:
+            lane,owner,run_id=keys
+            await self.wf_event(conn, Authority(lane,owner,owner,{},'human'), {
+                'run_id':run_id,'seq':position+1,'revision':update['revision'],'at':update['updated_at'].isoformat(),
+                'kind':kind,'stage_key':None,'conversation_id':None,'request_id':None,'payload':detail})
+            return
         await conn.execute("INSERT INTO agent_run_events (lane,owner,run_id,seq,kind,detail) VALUES ($1,$2,$3,$4,$5,$6::jsonb)",
-                           *keys, seq, kind, canonical(detail))
+                           *keys, position+1, kind, canonical(detail))
 
     async def get(self, auth, run_id, after=0, receipt_cursor=0):
         async with self.transaction() as conn:
@@ -369,11 +402,11 @@ class Store(Budgets, LoopStore, Grants, Policies, FailureStore, WorkflowStore):
 
     async def claim(self, controller, *, workflows=False):
         async with self.transaction() as conn:
-            # One lane lock makes the two-controller limit deterministic across pumps.
+            # One lane lock makes the registry controller limit deterministic across pumps.
             await conn.execute("SELECT pg_advisory_xact_lock($1::bigint)", int(digest([self.lane, "pump"])[:15], 16))
             active = await conn.fetchval("SELECT count(*) FROM agent_runs WHERE lane=$1 AND controller IS NOT NULL AND lease_until>clock_timestamp() AND (topology<>'workflow/v1' OR status<>'needs_you')", self.lane)
-            import os
-            if active >= max(1,min(16,int(os.environ.get('BOB_WORKFLOW_RUN_CONTROLLER_LIMIT','2')))):
+            from .limits import value as limit_value
+            if active >= limit_value('workflow.controllers'):
                 return None
             raw = await conn.fetchrow(
                 "SELECT * FROM agent_runs WHERE lane=$1 AND (topology<>'workflow/v1' OR $2) "

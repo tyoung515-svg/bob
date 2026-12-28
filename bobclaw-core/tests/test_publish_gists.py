@@ -9,7 +9,7 @@ built in tmp_path (nothing here touches the real repo or the real bob tree):
   (2) landings ride along only for a public receiver, and only when they are evidence
       for an eligible gist;
   (3) the mirror is idempotent — a second run over the same target writes nothing;
-  (4) the bob-guard refuses a target inside C:\\dev\\projects\\bob unless --i-am-travis,
+  (4) the bob-guard refuses a target inside C:\\dev\\projects\\bob unless --i-am-owner,
       tested with an injected sandbox bob-tree (full refuse/allow cycle in tmp_path) AND
       a pure path-containment assertion against the real constant (no disk I/O).
 
@@ -181,22 +181,22 @@ def test_idempotent_second_run_is_a_noop(tmp_path):
 
 
 # ── (4) the bob-guard ────────────────────────────────────────────────────────
-def test_bob_guard_refuses_without_travis_flag(tmp_path):
+def test_bob_guard_refuses_without_owner_flag(tmp_path):
     """Injected sandbox bob-tree: a target inside it is refused, and NOTHING is written."""
     src = _build_source(tmp_path / "truth")
     fake_bob = tmp_path / "bob"
     target = fake_bob / "gists"  # resolves inside the (sandbox) bob tree
     with pytest.raises(pg.BobGuardRefusal):
-        pg.publish_gists(src, target, i_am_travis=False, bob_tree=fake_bob)
+        pg.publish_gists(src, target, i_am_owner=False, bob_tree=fake_bob)
     assert not fake_bob.exists(), "a refused publish must not create anything under bob"
 
 
-def test_bob_guard_allows_with_travis_flag(tmp_path):
-    """Same injected sandbox tree, but --i-am-travis lets the attended cut through."""
+def test_bob_guard_allows_with_owner_flag(tmp_path):
+    """Same injected sandbox tree, but --i-am-owner lets the attended cut through."""
     src = _build_source(tmp_path / "truth")
     fake_bob = tmp_path / "bob"
     target = fake_bob / "gists"
-    result = pg.publish_gists(src, target, i_am_travis=True, bob_tree=fake_bob)
+    result = pg.publish_gists(src, target, i_am_owner=True, bob_tree=fake_bob)
     assert {p.name for p in target.glob("*.md")} == ELIGIBLE
 
 

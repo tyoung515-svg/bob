@@ -1,5 +1,4 @@
 """builder-command/1. Launched ONLY by the proxy-bound Landlocked profile."""
-import base64
 import json
 import os
 from pathlib import Path
@@ -7,13 +6,13 @@ import sys
 
 from core.portal_resources import relative_parts, safe_open, filesystem_stage
 from core.execution.models import ExecutionError
-from core.builder.files import read, search
+from core.builder.files import read, search, file_parts
 
 ADAPTER = 'builder-command/1'
 
 
 def put(root, path, data):
-    parts = relative_parts(path)
+    parts = file_parts(path)
     # Create ancestors through checked dirfds, never recursive path-following.
     for n in range(1, len(parts)):
         with safe_open(root, parts[:n-1], directory=True) as (fd, parent, _):
@@ -64,7 +63,7 @@ def put(root, path, data):
 
 
 def remove(root, path, *, directory=False):
-    parts = relative_parts(path)
+    parts = file_parts(path)
     with safe_open(root, parts, directory=directory):
         pass
     with safe_open(root, parts[:-1], directory=True) as (fd, parent, _):
@@ -80,17 +79,8 @@ def execute(payload, root):
     root = Path(root).absolute()
     operation, args = payload['operation'], payload['args']
     if operation in {'fs_write','fs_edit','fs_delete'} and '_preimage' in args:
-        import hashlib
-        from core.portal_resources import ResourceError
-        try:
-            current, size = read(root,args['path'])
-            actual=hashlib.sha256(current).hexdigest()
-            if size>len(current):raise ExecutionError('builder_preimage_changed',409)
-        except ResourceError as exc:
-            if exc.status!=404:raise
-            actual=None
-        if actual != args['_preimage']:
-            raise ExecutionError('builder_preimage_changed',409)
+        from core.builder.files import check_preimage
+        check_preimage(root, operation, args['path'], args['_preimage'])
     if operation == 'shell_run':
         if os.name != 'posix':
             raise ExecutionError('isolated_linux_worker_required', 503)
@@ -137,6 +127,14 @@ def execute(payload, root):
         remove(root, args['path'])
         return {'path': args['path'], 'deleted': True}
     if operation == 'checkpoint_restore':
+        if 'operations' in args:
+            from .builder_restore import apply
+            progress = {'applied':0}
+            try:
+                return apply(root, args['operations'], progress)
+            except Exception as exc:
+                exc.progress = progress
+                raise
         from core.builder.files import checkpoint_snapshot
         frozen = args['snapshot']
         # Validate the entire immutable payload before removing anything.
@@ -145,17 +143,8 @@ def execute(payload, root):
             relative_parts(item['path'])
             if item['kind'] != 'file':
                 continue
-            data = base64.b64decode(frozen['blobs'][item['sha256']], validate=True)
-            if frozen.get('encoding') == 'zlib-base64':
-                import zlib
-                decoder=zlib.decompressobj()
-                data=decoder.decompress(data,4*1024*1024+1)
-                if len(data)>4*1024*1024 or decoder.unconsumed_tail or not decoder.eof:
-                    raise ExecutionError('checkpoint_blob_too_large',413)
-            import hashlib
-            if hashlib.sha256(data).hexdigest() != item['sha256']:
-                raise ExecutionError('checkpoint_digest_conflict',409)
-            verified[item['sha256']]=data
+            from core.builder.version_paths import legacy_blob
+            verified[item['sha256']] = legacy_blob(frozen, item['sha256'])
         current = checkpoint_snapshot(root)
         keep = {r['path']: r for r in frozen['manifest']}
         for item in reversed(current['manifest']):
@@ -193,6 +182,7 @@ def main():
         if hasattr(os, 'getuid'):
             diagnostic.update(uid=os.getuid(), gid=os.getgid(), groups=os.getgroups())
         print(json.dumps({'adapter': ADAPTER, 'error': getattr(exc, 'code', 'io_error'),
+                          'result': getattr(exc, 'progress', {}),
                           'diagnostics': diagnostic}))
         raise SystemExit(1)
 

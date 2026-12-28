@@ -8,7 +8,7 @@ distribution, the z-score, and a positive control (a planted convergence motif m
 random graph ~0).
 
 Runs on a SYNTHETIC graph here. The frozen eval-LKS git tag + the κ≥0.6 human calibration panel
-are Travis-only inputs (BLOCKED — see LOOP-TRACKER), needed for the real-corpus run and the
+are owner-only inputs (BLOCKED — see LOOP-TRACKER), needed for the real-corpus run and the
 epistemic-irreducibility ceiling (`GATE-CEILING-HUMAN`). PURE given an injected ``random.Random``.
 """
 from __future__ import annotations

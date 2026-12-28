@@ -32,7 +32,7 @@ const block = id => '```bob-builder-approval\n'+JSON.stringify({schema_version:1
 const passed = id => ({schema_version:1,conversation_id:'c',approval_id:id,kind:'command',summary:'check',detail:{command:'test'},mode:'auto',state:'allowed',expires_at:Date.now()/1000+300,execution_state:'completed',result:{status:'completed',exit_code:0}});
 const listing = {project_id:'p',path:'',root_label:'Project',truncated:false,entries:[{name:'index.html',kind:'file',size:1,mtime:1},{name:'escape.html',kind:'symlink',size:1,mtime:1}]};
 (async()=>{
-  // P1: the real app loads and persists the default and an explicit stored Pro.
+  // P1: the real app uses defaults without writing the old key and imports an explicit stored Pro.
   assert.equal(DEFAULT_APPEARANCE.experience,'simple');
   const hello = {identity:{sub:'gl4',gateway:'fixture',faces:['builder'],may_touch:[],may_not_touch:[]},server:{boot:'test',version:'test'},gaps:[]};
   const appInvoke = async cmd => {
@@ -46,7 +46,7 @@ const listing = {project_id:'p',path:'',root_label:'Project',truncated:false,ent
   localStorage.clear();
   await mount(el(PortalApp,{invoke:appInvoke,profiles:null,onProfiles:()=>{}}));
   assert.ok(document.querySelector('.portal.simple'));
-  assert.equal(JSON.parse(localStorage.getItem('bobportal.appearance')).experience,'simple');
+  assert.equal(localStorage.getItem('bobportal.appearance'),null,'recommended settings leave the rollback key untouched');
   await unmount();
   localStorage.setItem('bobportal.appearance',JSON.stringify({...DEFAULT_APPEARANCE,experience:'pro'}));
   await mount(el(PortalApp,{invoke:appInvoke,profiles:null,onProfiles:()=>{}}));
@@ -118,25 +118,24 @@ const listing = {project_id:'p',path:'',root_label:'Project',truncated:false,ent
     assert.ok(providerRestartMessage(observed,transport));
   } finally {Date.now=originalNow;global.setTimeout=originalTimeout;global.clearTimeout=originalClear;}
 
-  // P3: latest step wins, but pending/missing outcomes never claim done.
+  // P3: only a confirmed change can offer a result.
+  const write = {...passed('write'),kind:'write',detail:{path:'index.html'}};
   const fail={...passed('bad'),execution_state:'failed',result:{exit_code:1}};
   const cases=[
-    [[], 'Job done',null], [[passed('ok')],'Job done',null],
-    [[fail,passed('ok')],'Job done','1 earlier check did not pass; the Builder carried on. See the steps above.'],
-    [[fail,{...fail,approval_id:'bad2'},passed('ok')],'Job done','2 earlier checks did not pass; the Builder carried on. See the steps above.'],
-    [[passed('ok'),fail],'A check or action did not pass',null],
-    [[{...passed('wait'),state:'pending',execution_state:'pending',result:null}],'The Builder is waiting for you',null],
-    [[{...passed('wait'),state:'pending',result:null},passed('ok')],'The Builder is waiting for you',null],
-    ...['stopped','denied','expired'].map(state=>[[{...passed(state),state}], 'Some steps are not confirmed — nothing will be replayed',null]),
-    [[{...passed('expired-pending'),state:'pending',execution_state:'pending',result:null,expires_at:1}], 'Some steps are not confirmed — nothing will be replayed',null],
-    [[{...passed('unknown'),execution_state:'unknown',result:null}], 'Some steps are not confirmed — nothing will be replayed',null],
+    [[],null], [[passed('ok')],null], [[write],'Job done'],
+    [[write,fail],null], [[fail,passed('ok')],null], [[fail,{...fail,approval_id:'bad2'},passed('ok')],null],
+    [[{...passed('wait'),state:'pending',execution_state:'pending',result:null}],null],
+    [[{...passed('wait'),state:'pending',result:null},write],null],
+    ...['stopped','denied','expired'].map(state=>[[{...write,state}],null]),
+    [[{...write,state:'pending',execution_state:'pending',result:null,expires_at:1}],null],
+    [[{...write,execution_state:'unknown',result:null}],null],
   ];
-  for (const [records,label,note] of cases) {
-    const client={builderModeGet:async()=>({conversation_id:'c',project_id:'p',mode:'auto',revision:1,expires_at:null,network:{allowlist:[],project_extra:[]},approval_records:records})};
+  for (const [records,label] of cases) {
+    const client={builderModeGet:async()=>({conversation_id:'c',project_id:'p',result_path:'index.html',mode:'auto',revision:1,expires_at:null,network:{allowlist:[],project_extra:[]},approval_records:records})};
     const store=builderReadStore(client,'c','finish'); records.forEach(record=>store.setRecord(record.approval_id,record));
     await mount(el(BuilderFinishStrip,{client,store:{apps:async()=>[]},projectId:'p',conversationId:'c',scope:'finish',content:records.map(record=>block(record.approval_id)).join('\n')}));
-    assert.equal(document.querySelector('.builder-finish strong').textContent,label);
-    assert.equal(document.querySelector('.builder-finish .hint')?.textContent??null,note);
+    assert.equal(document.querySelector('.builder-finish strong')?.textContent??null,label);
+    assert.equal(!!document.querySelector('.builder-finish button'),!!label);
     await unmount();
   }
 

@@ -83,6 +83,8 @@ def make_audit_log_middleware(enabled: bool = True) -> Callable[
             }
             if error_class is not None:
                 record["error_class"] = error_class
-            _emit(record)
+            # The phone link reads its list once a second. Only its failures are worth a line.
+            if (status, request.method, request.path) != (200, "GET", "/channel/app/devices"):
+                _emit(record)
 
     return audit_log_middleware

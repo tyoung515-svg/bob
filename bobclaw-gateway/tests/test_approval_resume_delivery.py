@@ -118,6 +118,22 @@ class TestPersistResumeOutput(unittest.TestCase):
         self.assertEqual(meta["resumed_from_approval"], "abc123")
         self.assertEqual(meta["tokens_in"], 7)
 
+    def test_failed_resume_keeps_explanation_or_partial_and_ledger(self):
+        from core.backends.provider_failure import reply_failure
+        for partial in (True, False):
+            problem = reply_failure("model_unreachable", partial=partial, changed=True)
+            text = "First words" if partial else problem["text"]
+            self._drain(_StreamingResponse([_sse(
+                {"type": "tool_ledger", "text": "memory_save | {} | ok"},
+                _chunk(text), _complete(failure=problem))]))
+            row = self.pool.messages[-1]
+            self.assertEqual(row["content"], text)
+            meta = _metadata(row)
+            self.assertEqual(meta["failure"], problem)
+            self.assertEqual(meta["tool_ledger"], "memory_save | {} | ok")
+            for field in ("stopped_reason", "error", "error_type"):
+                self.assertEqual(meta[field], problem["code"])
+
     def test_frame_split_across_reads_is_reassembled(self):
         """A `data:` frame split over two socket reads must not be stored as raw JSON."""
         frame = _sse(_chunk("SPLIT_OK"), _complete())
@@ -185,6 +201,27 @@ class TestPersistResumeOutput(unittest.TestCase):
         result = self._drain(response, conversation_id=None)
         self.assertEqual(result["status"], "discarded_no_conversation")
         self.assertEqual(self.pool.messages, [])
+
+
+    def test_open_apps_are_told_when_the_approved_work_is_saved(self):
+        from routers.approvals import _drain_resume_response
+        from routers.chat_work import TURN_RUNTIME
+        told = []
+
+        class Runtime:
+            async def work_changed(_, *args):
+                told.append((args, len(self.pool.messages)))
+
+        class Session:
+            async def close(_):
+                pass
+
+        with patch("routers.chat._publish_approval", side_effect=RuntimeError("no redis")):
+            self._run(_drain_resume_response(
+                Session(), _StreamingResponse([_sse(_chunk("All 48 tests passed."), _complete())]),
+                pool=self.pool, conversation_id=self.conv, user_id="admin", approval_id_hex="abc123",
+                decision="approve", app={TURN_RUNTIME: Runtime()}))
+        self.assertEqual(told, [(("admin", "chat", self.conv, "Bob answered"), 1)])
 
 
 def _streaming_session(lines, gate=None):

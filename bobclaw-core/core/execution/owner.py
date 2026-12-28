@@ -95,6 +95,15 @@ async def require_owner(auth, operation, now=None):
             or auth.session_kind != "owner_stepup" or auth.audience != AUDIENCE
             or operation not in auth.allowed_operations):
         raise ExecutionError("not_found", 404)
+    if auth.channel_principal:
+        from core.channel_state import channel_current
+        if not channel_current({'sub':auth.owner,'channel_kind':auth.channel_kind,
+                'channel_generation':auth.channel_generation,'approvals':auth.channel_approvals}):
+            raise ExecutionError('channel_not_allowed',403)
+        if (os.environ.get('BOB_OWNER_WORK_APPROVAL') != 'signed_in_user'
+                or operation not in {'runs.resume','flags.resolve','jobs.decide','builder.approve',
+                                     'workflows.grant_start','workflows.resume','workflows.gate'}):
+            raise ExecutionError('channel_not_allowed',403)
     await check_epoch(auth)
     row = await asyncio.to_thread(_read, "SELECT * FROM owner_sessions WHERE token_hash=?", (auth.credential_id,))
     if (not row or operation not in session_operations(row) or row["revoked"] or row["expires_at"] <= (time.time() if now is None else now)

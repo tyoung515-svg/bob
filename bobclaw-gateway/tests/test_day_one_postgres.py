@@ -43,7 +43,6 @@ async def work(checked_api,monkeypatch):
     monkeypatch.setattr(owner,'job_time_capabilities',AsyncMock(return_value={'available':True,'profile_revisions':{'checked':h.revision}}))
     h.owner=replace(h.auth,session_kind='owner_stepup',audience='bob-owner-controls',allowed_operations=('work.publish','work.workspace.create'))
     h.work=Workbench(h.admission)
-    await h.pg.execute("ALTER TABLE projects ADD COLUMN name TEXT DEFAULT 'Fixture', ADD COLUMN updated_at TIMESTAMPTZ DEFAULT now()")
     h.calls=[]
     h.content='def add(a,b): return a+b\n'
     return h
@@ -143,7 +142,6 @@ async def test_durable_answer_is_owned_idempotent_and_in_history(work,monkeypatc
     from core.execution import chat_records
     from core.tools.ask import _PENDING
     monkeypatch.setattr(chat_records,'POOL',h.pg)
-    await h.pg.execute('CREATE TABLE messages(id UUID PRIMARY KEY,conversation_id UUID,role TEXT,content TEXT,metadata JSONB)')
     cid=uuid.uuid4();await h.pg.execute('INSERT INTO conversations(id,user_id) VALUES($1,$2)',cid,'owner')
     import time
     await chat_records.question('q','owner',str(cid),'Which project?',[],time.time()+60)

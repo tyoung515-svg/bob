@@ -1,3 +1,4 @@
+import { themeEditor } from './look/editor';
 // Workspace IDE pane: explorer, Monaco editor tabs and real terminals over a
 // folder on this PC. Loaded lazily so chat never pays for Monaco or xterm.
 import { useCallback, useEffect, useImperativeHandle, useRef, useState, forwardRef } from 'react';
@@ -7,6 +8,8 @@ import * as monaco from 'monaco-editor/esm/vs/editor/editor.api';
 import 'monaco-editor/esm/vs/editor/edcore.main';
 import 'monaco-editor/esm/vs/basic-languages/monaco.contribution';
 import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker?worker';
+import { looks, useLook } from './look/store';
+import { codeFont, codeInk } from './look/apply';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
@@ -57,28 +60,32 @@ function baseName(path: string): string {
 function TerminalView({ client, id, active }: { client: IdeClient; id: string; active: boolean }) {
   const host = useRef<HTMLDivElement>(null);
   const fit = useRef<FitAddon | null>(null);
+  const terminal = useRef<Terminal | null>(null);
+  const view = useLook();
   useEffect(() => {
-    const term = new Terminal({
-      fontFamily: '"Cascadia Code", "DejaVu Sans Mono", monospace',
-      fontSize: 13,
-      cursorBlink: true,
-      theme: { background: '#121417', foreground: '#edece8', cursor: '#c8dccd', selectionBackground: '#34413a' },
-    });
+    const term = new Terminal();
+    terminal.current = term;
     const addon = new FitAddon();
     term.loadAddon(addon);
     fit.current = addon;
     term.open(host.current as HTMLDivElement);
     addon.fit();
-    void client.termResize(id, term.cols, term.rows).catch(() => undefined);
     const typed = term.onData((data) => void client.termWrite(id, data).catch(() => undefined));
-    const sized = term.onResize(({ cols, rows }) => void client.termResize(id, cols, rows).catch(() => undefined));
+    let sized: { dispose(): void } | undefined;
     let unlisten: (() => void) | undefined;
     let gone = false;
     void listen<TermFrame>(TERM_EVENT, (event) => {
       if (event.payload.id !== id) return;
       if (event.payload.data) term.write(event.payload.data);
       if (event.payload.exit) term.write('\r\n\x1b[2m[shell exited]\x1b[0m\r\n');
-    }).then((fn) => (gone ? fn() : (unlisten = fn)));
+    }).then((fn) => {
+      if (gone) return fn();
+      unlisten = fn;
+      // The first size tells the native side that this window now hears the shell.
+      const size = () => void client.termResize(id, term.cols, term.rows).catch(() => undefined);
+      sized = term.onResize(size);
+      size();
+    });
     const observer = new ResizeObserver(() => {
       if (host.current?.offsetParent) addon.fit();
     });
@@ -88,12 +95,25 @@ function TerminalView({ client, id, active }: { client: IdeClient; id: string; a
       unlisten?.();
       observer.disconnect();
       typed.dispose();
-      sized.dispose();
+      sized?.dispose();
       term.dispose();
     };
   }, [client, id]);
   useEffect(() => {
-    if (active) requestAnimationFrame(() => fit.current?.fit());
+    const c = view.palette;
+    if (terminal.current) terminal.current.options = {
+      ...codeFont(view), fontWeight:view.weight, cursorBlink:view.motion === 'full',
+      theme:{ background:c.code, foreground:codeInk(c), cursor:c.link, selectionBackground:c.selected,
+        red:c.danger, green:c.good, yellow:c.warning, blue:c.link, cyan:c.working, magenta:c.attention },
+    };
+    fit.current?.fit();
+  }, [view,id,client]);
+  useEffect(() => {
+    if (active) requestAnimationFrame(() => {
+      fit.current?.fit();
+      // Opened or chosen from the terminal's own buttons: type there, not on the button.
+      if (document.activeElement?.closest('.ide-panel')) terminal.current?.focus();
+    });
   }, [active]);
   return <div ref={host} className="ide-term" hidden={!active} />;
 }
@@ -114,6 +134,7 @@ type IdeProps = {
 };
 
 const IdeEditor = forwardRef<IdeHandle, IdeProps>(function IdeEditor({ client, generation = 0, operations, agents, agentsPing = 0, jobs, onContext, openRequest }, ref) {
+  const view = useLook();
   const [source, setSource] = useState<'pc' | 'server'>('pc');
   const [serverRoots, setServerRoots] = useState<ServerRoot[]>([]);
   const [serverRoot, setServerRoot] = useState<ServerRoot | null>(null);
@@ -190,10 +211,9 @@ const IdeEditor = forwardRef<IdeHandle, IdeProps>(function IdeEditor({ client, g
   useEffect(() => {
     serverAlive.current = true;
     const common = {
-      theme: 'vs-dark',
+      theme: looks.get().mode === 'dark' ? 'vs-dark' : 'vs',
       automaticLayout: true,
-      fontFamily: '"Cascadia Code", "DejaVu Sans Mono", monospace',
-      fontSize: 13,
+      ...codeFont(looks.get()),
       minimap: { enabled: true },
       scrollBeyondLastLine: false,
     };
@@ -210,6 +230,12 @@ const IdeEditor = forwardRef<IdeHandle, IdeProps>(function IdeEditor({ client, g
       for (const model of [...models.current.values(), ...originals.current.values()]) model.dispose();
     };
   }, []);
+
+  useEffect(() => {
+    themeEditor(monaco,view);
+    editor.current?.updateOptions(codeFont(view));
+    diffEditor.current?.updateOptions(codeFont(view));
+  }, [view]);
 
   const listDir = useCallback(
     async (path: string) => {
@@ -344,7 +370,7 @@ const IdeEditor = forwardRef<IdeHandle, IdeProps>(function IdeEditor({ client, g
       }
       originals.current.get(id)?.dispose();
       originals.current.set(id, monaco.editor.createModel(head, undefined, monaco.Uri.parse(`git-head:${path}`)));
-      const tab: Tab = { id, title: `${baseName(path)} ↔ HEAD`, kind: 'head', path, dirty: false };
+      const tab: Tab = { id, title: `${baseName(path)} ↔ Last saved version`, kind: 'head', path, dirty: false };
       setTabs((list) => (list.some((item) => item.id === id) ? list : [...list, tab]));
       show(tab);
     } catch (error) {
@@ -483,7 +509,7 @@ const IdeEditor = forwardRef<IdeHandle, IdeProps>(function IdeEditor({ client, g
     const entries = serverChildren[path];
     if (!entries) return <p className="ide-loading">Reading…</p>;
     return <ul className="ide-tree">{entries.map((entry) => <li key={entry.path}>
-      <button type="button" className={`ide-node${entry.dir ? ' dir' : ''}`} style={{ paddingLeft: 8 + depth * 12 }} onClick={() => {
+      <button type="button" className={`ide-node${entry.dir ? ' dir' : ''}`} style={{ paddingLeft: `calc(var(--gap-8) + ${depth} * var(--gap-12))` }} onClick={() => {
         if (!entry.dir) { void openServerFile(entry.path); return; }
         setServerExpanded((prior) => { const next = new Set(prior); if (next.has(entry.path)) next.delete(entry.path); else next.add(entry.path); return next; });
         if (!serverChildren[entry.path]) void listServer(entry.path);
@@ -515,7 +541,7 @@ const IdeEditor = forwardRef<IdeHandle, IdeProps>(function IdeEditor({ client, g
 
   function renderTree(path: string, depth: number) {
     const entries = children[path];
-    if (!entries) return <p className="ide-loading" style={{ paddingLeft: 12 + depth * 12 }}>…</p>;
+    if (!entries) return <p className="ide-loading" style={{ paddingLeft: `calc(var(--gap-12) + ${depth} * var(--gap-12))` }}>…</p>;
     return (
       <ul className="ide-tree">
         {entries.map((entry) => {
@@ -525,10 +551,10 @@ const IdeEditor = forwardRef<IdeHandle, IdeProps>(function IdeEditor({ client, g
               <button
                 type="button"
                 className={`ide-node${entry.dir ? ' dir' : ''}${tabs.some((tab) => tab.id === `file:${entry.path}` && tab.id === activeTab) ? ' active' : ''}${mark ? ` git-${mark}` : ''}`}
-                style={{ paddingLeft: 8 + depth * 12 }}
+                style={{ paddingLeft: `calc(var(--gap-8) + ${depth} * var(--gap-12))` }}
                 onClick={() => (entry.dir ? toggle(entry.path) : void openFile(entry.path))}
                 onDoubleClick={() => !entry.dir && mark && void openHeadDiff(entry.path)}
-                title={mark ? `${entry.path} · ${mark === 'U' ? 'untracked' : 'changed'} — double-click to compare with HEAD` : entry.path}
+                title={mark ? `${entry.path} · ${mark === 'U' ? 'untracked' : 'changed'} — double-click to compare with the last saved version` : entry.path}
               >
                 <span className="twisty">{entry.dir ? (expanded.has(entry.path) ? '▾' : '▸') : ''}</span>
                 <span className="name">{entry.name}</span>
@@ -635,8 +661,8 @@ const IdeEditor = forwardRef<IdeHandle, IdeProps>(function IdeEditor({ client, g
           {!current && (
             <div className="ide-welcome">
               <h1>Workspace</h1>
-              <p>Open a folder, pick a file, and talk to your agent on the right — it can see the open file.</p>
-              <p className="subtle">Ctrl+S saves · double-click a changed file (M/U) to compare it with HEAD · proposals from agents open here as diffs.</p>
+              <p>Open a folder and pick a file. <span className="side-chat-tip">You can ask your agent about the open file.</span></p>
+              <p className="subtle">Ctrl+S saves · double-click a changed file (M/U) to compare it with the last saved version · proposals from agents open here as diffs.</p>
             </div>
           )}
         </div>

@@ -279,9 +279,10 @@ async def test_grounding_restart_budget_exhausted_converges():
 
 # ─── cost ceiling (fail loud) ────────────────────────────────────────────────
 
-async def test_grounding_ceiling_breach_fails_loud():
+async def test_grounding_ceiling_breach_fails_loud(monkeypatch):
     """Simulated cost breach → fail-loud END (error + best handoff), no spawn."""
-    from core.config import COUNCIL_MAX_USD
+    COUNCIL_MAX_USD=5.0  # Explicit owner cap; fresh lanes have no dollar cap.
+    monkeypatch.setattr(grounding_mod,'COUNCIL_MAX_USD',COUNCIL_MAX_USD)
 
     st = _state(council_cost_usd=COUNCIL_MAX_USD + 1.0)
     spawned = {"called": False}
@@ -303,15 +304,17 @@ async def test_grounding_ceiling_breach_fails_loud():
     assert "council_restart" not in out         # converge / END
 
 
-async def test_grounding_ceiling_projected_breach_fails_loud():
+async def test_grounding_ceiling_projected_breach_fails_loud(monkeypatch):
     """Cost just under the ceiling such that one more spawn would breach."""
-    from core.config import COUNCIL_MAX_USD
+    COUNCIL_MAX_USD=5.0
+    monkeypatch.setattr(grounding_mod,'COUNCIL_MAX_USD',COUNCIL_MAX_USD)
     from core.nodes.grounding import GROUNDING_SPAWN_USD
 
     st = _state(council_cost_usd=COUNCIL_MAX_USD - (GROUNDING_SPAWN_USD / 2))
     with patch("core.backends.claude_code.ClaudeCodeClient", _mock_cc("{}")):
         out = await grounding_node(st)
     assert out["error"] and "ceiling" in out["error"].lower()
+    assert out["error_type"] == "budget_used"
 
 
 # ─── spawn failure fails open ────────────────────────────────────────────────

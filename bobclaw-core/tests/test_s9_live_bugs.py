@@ -26,7 +26,7 @@ def builder_loop(monkeypatch):
                                list_skills=lambda face: [],
                                get_face=lambda face: SimpleNamespace(tool_loop_max_rounds=3))
     monkeypatch.setattr('core.faces.registry.get_default_registry', lambda: registry)
-    monkeypatch.setattr('core.faces.prompt.interactive_messages', lambda messages, *a: messages)
+    monkeypatch.setattr('core.faces.prompt.interactive_messages', lambda messages, *a, **kw: messages)
     monkeypatch.setattr(execute, 'check_tool_access', lambda *a: True)
 
 
@@ -194,8 +194,9 @@ async def test_failed_turn_has_safe_traceback_text_and_ids(monkeypatch, caplog, 
              'agent_service_single_turn': path == 'single'}
     with caplog.at_level(logging.ERROR):
         result = await execute.execute_node(state)
-    assert result['error_type'] == 'AttributeError'
-    assert result['turn_id'] in result['messages'][0]['content']
+    assert result['error_type'] == 'internal_error'
+    assert result['turn_id'] in caplog.text
+    assert result['messages'][0]['content'] == 'Something went wrong inside Bob.'
     assert save.call_args.kwargs['assistant_response'] == result['messages'][0]['content']
     assert save.call_args.args[0]['turn_id'] == result['turn_id']
     assert 'Traceback (most recent call last)' in caplog.text
@@ -227,7 +228,7 @@ async def test_api_streams_unstreamed_failure_and_logs_ids(caplog, partial):
             response = await client.get('/')
             body = await response.text()
     events = [json.loads(line[5:]) for line in body.splitlines() if line.startswith('data:')]
-    assert ''.join(e['content'] for e in events if e['type'] == 'chunk') == ('partial' if partial else '') + 'Builder failed turn turn-9'
+    assert ''.join(e['content'] for e in events if e['type'] == 'chunk') == ('partial' if partial else 'Something went wrong inside Bob.')
     error = next(e for e in events if e['type'] == 'error')
     assert error['error_type'] == 'AttributeError' and error['turn_id'] == 'turn-9'
     assert 'conversation_id=conv-9 turn_id=turn-9' in caplog.text

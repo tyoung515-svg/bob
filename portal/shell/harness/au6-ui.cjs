@@ -63,9 +63,9 @@ const folds = [
       await flush(()=>{button('Add to Tasks').click();button('Add to Tasks').click();});assert.equal(saved,1);assert.equal(JSON.parse(data)[0].id,id(1));
       await render(fold(block(handoff)+'\n'+block(calendar)),mode,{managedRun:actionId=>actionId===id(0)?el('p',null,'Already started'):null});
       assert.ok(button('Open Tasks'),'existing added receipt survives extraction and remount');assert.match(document.body.textContent,/Already started/);assert.equal(button('Start Builder'),undefined);
-      await reset();await render(fold(block(workflow)),mode);const [card]=visibleCards(1);assert.ok(card.classList.contains('workflow-proposal'));assert.equal(button('Start').disabled,false);assert.equal(starts.length,0);
-      await flush(()=>button('Start').click());assert.equal(starts.length,1);assert.deepEqual({...starts[0],request_key:undefined},{proposal_id:'p',proposal_revision:1,proposal_digest:workflow.proposal_digest,allow_same_model_review:false,request_key:undefined});assert.ok(starts[0].request_key);
-      await reset();await render(fold(block(workflow)),mode,{streaming:true});const placeholder=[...document.querySelector('.md').children].find(n=>/being prepared/.test(n.textContent)&&n.tagName==='P');assert.ok(placeholder);assert.equal(placeholder.closest('.md-subtask'),null);assert.equal(button('Start'),undefined);assert.equal(starts.length,0);
+      await reset();await render(fold(block(workflow)),mode);const [card]=visibleCards(1);assert.ok(card.classList.contains('workflow-proposal'));assert.equal(button('Approve').disabled,false);assert.equal(starts.length,0);
+      await flush(()=>button('Approve').click());assert.equal(starts.length,1);assert.deepEqual({...starts[0],request_key:undefined},{proposal_id:'p',proposal_revision:1,proposal_digest:workflow.proposal_digest,allow_same_model_review:false,request_key:undefined});assert.ok(starts[0].request_key);
+      await reset();await render(fold(block(workflow)),mode,{streaming:true});const placeholder=[...document.querySelector('.md').children].find(n=>/being prepared/.test(n.textContent)&&n.tagName==='P');assert.ok(placeholder);assert.equal(placeholder.closest('.md-subtask'),null);assert.equal(button('Approve'),undefined);assert.equal(starts.length,0);
       await render(fold(block(handoff)+'\n'+block(calendar)),mode,{streaming:true});visibleCards(2);for(const label of ['Start Builder','Open in Builder instead','Add to Tasks']){assert.ok(button(label).disabled);await flush(()=>button(label).click());}assert.equal(handoffs.length+saved+starts.length,0);
     }
     for(const wrap of [b=>'Details:\n'+b,b=>'<details>\n'+b+'\n</details>',b=>'### Subtask 1\n'+b,b=>'Details:\n<details>\n'+b+'\n</details>']){
@@ -76,5 +76,13 @@ const folds = [
     await reset();await render(block({...calendar,date:'invalid'})+'\nDetails:\n'+block(handoff)+'\n'+block(calendar),mode);visibleCards(1);await flush(()=>button('Start Builder').click());assert.equal(handoffs[0].id,id(1),'invalid fences still consume their original index; the third action stays capped');
     await reset();await render('### Subtask 1\nOrdinary folded text.\n## Answer\nVisible.',mode);assert.equal(document.querySelectorAll('.md-subtask').length,1);assert.match(document.querySelector('.md-subtask').textContent,/Ordinary folded text/);
   }
-  console.log('AU6: PASS (Simple/Pro Details paragraph, heading, literal and nested folds, subtasks; visible ordered cards, working buttons, stable indices and receipts, workflow start payload and streaming placeholder, incomplete streaming fence, empty folds, before-Details actions, unchanged two-action cap)');
+  for(const mode of ['simple','pro']) {
+    // Clicking Details in a chat bubble once did nothing: the fold opened onto a second closed "Details".
+    await reset();await render('Answer.\n\nDetails:\nRun 10c7c02e-351a-4a87-b351-40b14b6f9933 came back.',mode);
+    assert.equal(document.querySelectorAll('details').length,1,'an id inside Details is not folded a second time');
+    assert.match(document.querySelector('.md-subtask .md-subtask-body > p').textContent,/came back/);
+    await reset();await render('Run 10c7c02e-351a-4a87-b351-40b14b6f9933 came back.',mode);
+    assert.equal(document.querySelectorAll('.md > details').length,1,'an id outside a fold still starts behind Details');
+  }
+  console.log('AU6: PASS (Simple/Pro Details paragraph, heading, literal and nested folds, subtasks, one fold for an id inside Details; visible ordered cards, working buttons, stable indices and receipts, workflow start payload and streaming placeholder, incomplete streaming fence, empty folds, before-Details actions, unchanged two-action cap)');
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{if(root)await flush(()=>root.unmount());workflows?.dispose();dom.window.close();});

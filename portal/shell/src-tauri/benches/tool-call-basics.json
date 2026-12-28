@@ -1,0 +1,30 @@
+{
+  "id": "tool-call-basics",
+  "title": "Tool calls",
+  "kind": "tool_call",
+  "description": "Given a list of tools, the model must call the right one with arguments that parse and include the named keys.",
+  "prompts": [
+    {
+      "messages": [{ "role": "user", "content": "What's the weather like in Lisbon right now?" }],
+      "max_tokens": 4096,
+      "tools": [
+        { "type": "function", "function": { "name": "get_weather", "description": "Current weather for a city.",
+          "parameters": { "type": "object", "properties": { "city": { "type": "string" } }, "required": ["city"] } } },
+        { "type": "function", "function": { "name": "search_web", "description": "Search the web.",
+          "parameters": { "type": "object", "properties": { "query": { "type": "string" } }, "required": ["query"] } } }
+      ],
+      "expect": { "tool": "get_weather", "args": ["city"] }
+    },
+    {
+      "messages": [{ "role": "user", "content": "Add a meeting with Sam on 2026-12-03 at 10:00 for 30 minutes." }],
+      "max_tokens": 4096,
+      "tools": [
+        { "type": "function", "function": { "name": "create_event", "description": "Create a calendar event.",
+          "parameters": { "type": "object", "properties": { "title": { "type": "string" }, "start": { "type": "string", "description": "ISO 8601" }, "minutes": { "type": "integer" } }, "required": ["title", "start", "minutes"] } } },
+        { "type": "function", "function": { "name": "send_email", "description": "Send an email.",
+          "parameters": { "type": "object", "properties": { "to": { "type": "string" }, "body": { "type": "string" } }, "required": ["to", "body"] } } }
+      ],
+      "expect": { "tool": "create_event", "args": ["title", "start", "minutes"] }
+    }
+  ]
+}

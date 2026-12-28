@@ -59,11 +59,6 @@ async def test_two_question_turn_rows_are_correlated_and_answer_replay_is_durabl
     from core.tools import ask
     from routers.chat import _save_message
     pool, context, _, _ = receipts
-    await pool.execute("""CREATE TABLE messages (
-        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-        conversation_id UUID NOT NULL REFERENCES conversations(id),
-        role TEXT NOT NULL, content TEXT NOT NULL, metadata JSONB NOT NULL DEFAULT '{}',
-        created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp())""")
     conversation = context['conversation_id']
     turn = 'bu1-postgres-synthetic-turn'
     token = chat_records.request_id.set(turn)
@@ -94,11 +89,6 @@ async def test_platform_step_question_requires_a_committed_owner_answer(receipts
     from core.tools import ask
     from core.tools.projects import _current_user_id, _current_conversation_id
     pool, context, _, _ = receipts
-    await pool.execute("""CREATE TABLE messages (
-        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-        conversation_id UUID NOT NULL REFERENCES conversations(id),
-        role TEXT NOT NULL, content TEXT NOT NULL, metadata JSONB NOT NULL DEFAULT '{}',
-        created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp())""")
     frames = []
     tokens = [chat_records.request_id.set('bu2-postgres-turn'),
               _current_user_id.set('owner'), _current_conversation_id.set(context['conversation_id']),

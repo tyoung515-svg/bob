@@ -324,11 +324,13 @@ def test_firstboot_and_upgrade_share_transactional_ordered_sql_runner(tmp_path, 
 
 
 @pytest.mark.parametrize('shared_limits,lane_limits,expected', [
-    ({}, {}, ('600', '300')),
-    ({'RATE_LIMIT_PER_MINUTE': '900', 'RATE_LIMIT_BURST': '450'}, {}, ('900', '450')),
+    ({}, {}, ('1200', '600')),
+    ({'RATE_LIMIT_PER_MINUTE': '900', 'RATE_LIMIT_BURST': '450', 'BOB_OWNER_SESSION_SECONDS':'900'},
+     {}, ('900', '450')),
     ({'RATE_LIMIT_PER_MINUTE': '900', 'RATE_LIMIT_BURST': '450'},
-     {'RATE_LIMIT_PER_MINUTE': '120', 'RATE_LIMIT_BURST': '75'}, ('120', '75')),
-    ({}, {'RATE_LIMIT_BURST': '80'}, ('600', '80')),
+      {'RATE_LIMIT_PER_MINUTE': '120', 'RATE_LIMIT_BURST': '75', 'BOB_OWNER_SESSION_SECONDS':'7200'},
+     ('120', '75')),
+    ({}, {'RATE_LIMIT_BURST': '80'}, ('1200', '80')),
 ])
 def test_env_refresh_adds_default_without_changing_secrets(tmp_path, monkeypatch,
                                                           shared_limits, lane_limits, expected):
@@ -355,6 +357,7 @@ def test_env_refresh_adds_default_without_changing_secrets(tmp_path, monkeypatch
     assert lane.read_bytes() == original
     values = common.read_env(lane.parent / 'gateway.env')
     assert values['BOB_OWNER_WORK_APPROVAL'] == 'signed_in_user'
+    assert values.get('BOB_OWNER_SESSION_SECONDS') == {**shared_limits,**lane_limits}.get('BOB_OWNER_SESSION_SECONDS')
     assert (values['RATE_LIMIT_PER_MINUTE'], values['RATE_LIMIT_BURST']) == expected
     assert shared.read_bytes() == shared_original
     # The upgrade refresh calls the same generator; repeated upgrades are idempotent.
@@ -364,6 +367,7 @@ def test_env_refresh_adds_default_without_changing_secrets(tmp_path, monkeypatch
     assert values['BOBCLAW_PASSWORD'] == 'keep-password' and values['JWT_SECRET'] == 'keep-jwt'
     assert values['TOTP_SECRET'] == 'keep-factor' and values['POSTGRES_URL'] == 'keep-url'
     assert 'BOBCLAW_PASSWORD' not in common.read_env(lane.parent / 'core.env')
+    assert 'BOB_OWNER_SESSION_SECONDS' not in common.read_env(lane.parent / 'core.env')
 
 
 def test_image_build_emits_version_manifest_and_app_sidecar():
@@ -1006,3 +1010,139 @@ def test_stale_attempt_pointer_cannot_hide_a_new_active_upgrade(tmp_path, module
     receipt = engine.status()['upgrade']
     assert receipt['id'] == state['id'] and receipt['phase'] == 'preflight'
     assert 'failure_code' not in receipt
+
+
+@pytest.fixture
+def launcher(tmp_path):
+    """The engine as the desktop's launcher loads it from a verified archive:
+    this file and upgrade_payload alone in a folder of their own, with the
+    packaged library off the module search path."""
+    incoming = tmp_path / 'incoming'
+    incoming.mkdir()
+    names = ('runtime_upgrade', 'upgrade_payload', 'agent_model_backup')
+    for name in names[:2]:
+        (incoming / (name + '.py')).write_bytes((LIB / (name + '.py')).read_bytes())
+    saved_modules = {name: sys.modules.pop(name, None) for name in names}
+    saved_path = sys.path[:]
+    sys.path[:] = [str(incoming)] + [p for p in saved_path if Path(p or '.').resolve() != LIB]
+    try:
+        import upgrade_payload as payload
+        import runtime_upgrade as upgrade
+        assert Path(upgrade.__file__).parent == incoming
+        yield payload, upgrade
+    finally:
+        sys.path[:] = saved_path
+        for name, module in saved_modules.items():
+            sys.modules.pop(name, None)
+            if module is not None:
+                sys.modules[name] = module
+
+
+def test_engine_loaded_alone_from_the_archive_takes_its_helper_from_the_payload(tmp_path, launcher, installed):
+    # An early 0.99.2 build could not be updated to from the app: the engine copied a
+    # helper from beside itself, where the launcher had extracted only two files.
+    _, upgrade = launcher
+    helper = (LIB / 'agent_model_backup.py').read_text(encoding='utf-8')
+    file(tmp_path / 'image-c5', 'usr/local/lib/bob_runtime/agent_model_backup.py', helper)
+    archive, digest, _ = package(tmp_path, launcher)
+    engine = upgrade.Upgrade(installed, FakeOperations(installed))
+    receipt = engine.run(archive, digest)
+    assert receipt['upgrade']['outcome'] == 'completed'
+    runner = engine.store / receipt['upgrade']['id'] / 'runner'
+    assert (runner / 'agent_model_backup.py').read_text(encoding='utf-8') == helper
+    assert sorted(p.name for p in runner.iterdir()) == [
+        'agent_model_backup.py', 'runtime_upgrade.py', 'upgrade_payload.py']
+
+
+def test_backup_helper_is_loaded_from_the_journal_when_the_search_path_lacks_it(tmp_path, launcher):
+    _, upgrade = launcher
+    with pytest.raises(ImportError):
+        importlib.import_module('agent_model_backup')
+    folder = tmp_path / 'journal'
+    (folder / 'runner').mkdir(parents=True)
+    (folder / 'runner' / 'agent_model_backup.py').write_bytes((LIB / 'agent_model_backup.py').read_bytes())
+    assert upgrade.runner_helper(folder, 'agent_model_backup').backup(folder, []) == {}
+    assert json.loads((folder / 'agent-models' / 'index.json').read_text()) == {}
+
+
+def test_engine_needs_nothing_beside_itself_that_the_launcher_does_not_extract():
+    # The launcher extracts runtime_upgrade and upgrade_payload only. Any other
+    # file of the packaged library must be reached through helper_source and
+    # runner_helper, never by a path beside the engine or a plain import that
+    # runs before the swap.
+    source = (LIB / 'runtime_upgrade.py').read_text(encoding='utf-8')
+    beside = re.findall(r"with_name\('([^']+)'\)", source)
+    assert beside == [], beside
+    assert "from agent_model_backup import" not in source and "import agent_model_backup" not in source
+
+
+@pytest.mark.parametrize('existing', [False, True])
+def test_payload_phone_hook_enables_without_engine_support_and_rolls_back(tmp_path, modules, monkeypatch, existing):
+    import channel
+    import upgrade_hooks
+    _, upgrade = modules
+    engine = upgrade.Upgrade(tmp_path)
+    monkeypatch.setattr(upgrade, 'Upgrade', lambda: engine)
+    file(engine.store, 'pending', 'test-upgrade\n')
+    folder = engine.journal('test-upgrade')
+    file(folder, 'control-files.json', '{}')
+    systemd = tmp_path / 'etc/systemd/system'
+    template = file(systemd, 'bob-phone@.service', '[Install]\nWantedBy=multi-user.target\n')
+    service = 'bob-phone@owner.service'
+    link = systemd / 'multi-user.target.wants' / service
+    link.parent.mkdir()
+    identity = service + '.d/identity.conf'
+    if existing:
+        link.symlink_to(template)
+        file(systemd, identity, 'fixture')
+    active = file(tmp_path, 'owner/lane.env', '')
+    disabled = file(tmp_path, 'inactive/lane.env', '')
+    disabled.with_name('.disabled').touch()
+    monkeypatch.setitem(sys.modules, 'lane', SimpleNamespace(lanes=lambda: [('owner', active), ('inactive', disabled)]))
+    monkeypatch.setitem(sys.modules, 'worker', SimpleNamespace(load_identity=lambda name: {}))
+    calls = []
+
+    def provision(name, root, ids):
+        assert name == 'owner'
+        file(systemd, identity, 'fixture')
+        return service
+
+    def systemctl(*args):
+        calls.append(args)
+        if args[0] == 'enable' and not link.is_symlink():
+            link.symlink_to(template)
+
+    monkeypatch.setattr(channel, 'provision_phone', provision)
+    monkeypatch.setitem(sys.modules, 'common', SimpleNamespace(SYSTEMD=systemd, systemctl=systemctl))
+    for _ in range(2):
+        assert upgrade_hooks.phone_links() == [service]
+        assert calls[-2:] == [('daemon-reload',), ('enable', service)]
+        assert link.is_file()
+    if not existing:
+        template.unlink()
+    monkeypatch.setattr(upgrade, 'Path', lambda value: tmp_path / Path(value).relative_to('/'))
+    engine.ops.restore_controls(folder, {})
+    assert link.is_symlink() == existing
+    assert (systemd / identity).exists() == existing
+
+
+def test_one_damaged_phone_link_does_not_stop_the_upgrade(tmp_path, modules, monkeypatch, capsys):
+    import channel
+    import upgrade_hooks
+    _, upgrade = modules
+    monkeypatch.setattr(upgrade, 'Upgrade', lambda: SimpleNamespace(store=tmp_path))
+    lanes = [(name, file(tmp_path, f'{name}/lane.env', '')) for name in ('broken', 'owner')]
+    monkeypatch.setitem(sys.modules, 'lane', SimpleNamespace(lanes=lambda: lanes))
+    monkeypatch.setitem(sys.modules, 'worker', SimpleNamespace(load_identity=lambda name: {}))
+    calls = []
+
+    def provision(name, root, ids):
+        if name == 'broken':
+            json.loads('{"version": 1, "enrol')
+        return f'bob-phone@{name}.service'
+
+    monkeypatch.setattr(channel, 'provision_phone', provision)
+    monkeypatch.setitem(sys.modules, 'common', SimpleNamespace(SYSTEMD=tmp_path, systemctl=lambda *a: calls.append(a)))
+    assert upgrade_hooks.phone_links() == ['bob-phone@owner.service']
+    assert calls == [('daemon-reload',), ('enable', 'bob-phone@owner.service')]
+    assert 'phone link for broken left as it is: JSONDecodeError' in capsys.readouterr().err

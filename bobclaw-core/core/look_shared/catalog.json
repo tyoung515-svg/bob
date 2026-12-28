@@ -1,0 +1,2140 @@
+{
+ "v": 1,
+ "rules": {
+  "detail": [
+   "enum",
+   "simple",
+   "pro"
+  ],
+  "theme": [
+   "enum",
+   "system",
+   "light",
+   "dark"
+  ],
+  "accent": [
+   "color"
+  ],
+  "shape.radius": [
+   "int",
+   0,
+   28
+  ],
+  "narrow.shape.radius": [
+   "int",
+   0,
+   28
+  ],
+  "shape.density": [
+   "enum",
+   "compact",
+   "comfortable",
+   "roomy"
+  ],
+  "shape.border": [
+   "enum",
+   "none",
+   "thin",
+   "strong"
+  ],
+  "shape.disc": [
+   "enum",
+   "two",
+   "one"
+  ],
+  "shape.scrimOpacity.dark": [
+   "int",
+   0,
+   90
+  ],
+  "shape.scrimOpacity.light": [
+   "int",
+   0,
+   90
+  ],
+  "motion": [
+   "enum",
+   "system",
+   "full",
+   "reduced",
+   "off"
+  ],
+  "mascot": [
+   "bool"
+  ],
+  "wide.scale": [
+   "int",
+   70,
+   160
+  ],
+  "colors.*.*": [
+   "color"
+  ],
+  "type.size": [
+   "int",
+   80,
+   160
+  ],
+  "wide.type.size": [
+   "int",
+   80,
+   160
+  ],
+  "narrow.type.size": [
+   "int",
+   80,
+   160
+  ],
+  "type.line": [
+   "int",
+   120,
+   200
+  ],
+  "type.weight": [
+   "enum",
+   "normal",
+   "medium",
+   "bold"
+  ],
+  "type.family": [
+   "text",
+   80
+  ],
+  "type.title": [
+   "text",
+   80
+  ],
+  "type.mono": [
+   "text",
+   80
+  ],
+  "wide.type.steps.tiny": [
+   "int",
+   12,
+   48
+  ],
+  "narrow.type.steps.tiny": [
+   "int",
+   12,
+   48
+  ],
+  "wide.type.steps.small": [
+   "int",
+   12,
+   48
+  ],
+  "narrow.type.steps.small": [
+   "int",
+   12,
+   48
+  ],
+  "wide.type.steps.body": [
+   "int",
+   12,
+   48
+  ],
+  "narrow.type.steps.body": [
+   "int",
+   12,
+   48
+  ],
+  "wide.type.steps.title": [
+   "int",
+   12,
+   48
+  ],
+  "narrow.type.steps.title": [
+   "int",
+   12,
+   48
+  ],
+  "wide.type.steps.large": [
+   "int",
+   12,
+   48
+  ],
+  "wide.type.steps.huge": [
+   "int",
+   12,
+   48
+  ],
+  "shape.bubbles": [
+   "enum",
+   "bubble",
+   "plain",
+   "lines"
+  ],
+  "thread.replies": [
+   "enum",
+   "bubble",
+   "plain",
+   "compact"
+  ],
+  "thread.names": [
+   "enum",
+   "auto",
+   "always",
+   "never"
+  ],
+  "thread.width": [
+   "enum",
+   "narrow",
+   "comfortable",
+   "full"
+  ],
+  "thread.activity": [
+   "enum",
+   "inline",
+   "panel",
+   "both",
+   "off"
+  ],
+  "thread.steps.done": [
+   "enum",
+   "folded",
+   "open"
+  ],
+  "thread.steps.working": [
+   "int",
+   0,
+   20
+  ],
+  "thread.steps.times": [
+   "bool"
+  ],
+  "thread.show.*": [
+   "bool"
+  ],
+  "thread.clock": [
+   "enum",
+   "auto",
+   "12",
+   "24"
+  ],
+  "composer.layout.wide": [
+   "enum",
+   "inside",
+   "below",
+   "line"
+  ],
+  "composer.layout.narrow": [
+   "enum",
+   "inside",
+   "below",
+   "line"
+  ],
+  "composer.order": [
+   "ids"
+  ],
+  "composer.hidden": [
+   "ids"
+  ],
+  "narrow.composer.order": [
+   "ids"
+  ],
+  "narrow.composer.hidden": [
+   "ids"
+  ],
+  "composer.enter.wide": [
+   "enum",
+   "send",
+   "newline"
+  ],
+  "composer.enter.narrow": [
+   "enum",
+   "send",
+   "newline"
+  ],
+  "composer.suggest.show": [
+   "bool"
+  ],
+  "composer.accept.wide": [
+   "enum",
+   "enter",
+   "button"
+  ],
+  "composer.accept.narrow": [
+   "enum",
+   "enter",
+   "button"
+  ],
+  "tabs.order": [
+   "ids"
+  ],
+  "tabs.hidden": [
+   "ids"
+  ],
+  "tabs.start": [
+   "text",
+   80
+  ],
+  "wide.tabs.order": [
+   "ids"
+  ],
+  "wide.tabs.hidden": [
+   "ids"
+  ],
+  "wide.tabs.start": [
+   "text",
+   80
+  ],
+  "narrow.tabs.order": [
+   "ids"
+  ],
+  "narrow.tabs.hidden": [
+   "ids"
+  ],
+  "narrow.tabs.start": [
+   "text",
+   80
+  ],
+  "narrow.more.place": [
+   "enum",
+   "menu",
+   "tab"
+  ],
+  "narrow.more.order": [
+   "ids"
+  ],
+  "narrow.bar": [
+   "enum",
+   "bottom",
+   "top"
+  ],
+  "narrow.dock.show": [
+   "bool"
+  ],
+  "narrow.dock.agents.*": [
+   "text",
+   60
+  ],
+  "wide.rail": [
+   "enum",
+   "left",
+   "right",
+   "top"
+  ],
+  "wide.list.side": [
+   "enum",
+   "left",
+   "right"
+  ],
+  "wide.list.width": [
+   "int",
+   200,
+   480
+  ],
+  "wide.list.open": [
+   "enum",
+   "auto",
+   "open",
+   "closed"
+  ],
+  "wide.inspector.side": [
+   "enum",
+   "left",
+   "right"
+  ],
+  "wide.inspector.width": [
+   "int",
+   220,
+   560
+  ],
+  "wide.inspector.open": [
+   "enum",
+   "auto",
+   "open",
+   "closed"
+  ],
+  "wide.sideChat.side": [
+   "enum",
+   "left",
+   "right"
+  ],
+  "wide.sideChat.width": [
+   "int",
+   280,
+   720
+  ],
+  "wide.sideChat.open": [
+   "enum",
+   "auto",
+   "open",
+   "closed"
+  ],
+  "wide.inspector.order": [
+   "ids"
+  ],
+  "wide.inspector.hidden": [
+   "ids"
+  ],
+  "wide.keys.*": [
+   "key"
+  ],
+  "today.week": [
+   "bool"
+  ],
+  "today.map": [
+   "bool"
+  ],
+  "board.columns.order": [
+   "ids"
+  ],
+  "board.columns.hidden": [
+   "ids"
+  ],
+  "window.open": [
+   "enum",
+   "auto",
+   "open",
+   "closed"
+  ],
+  "window.versions": [
+   "bool"
+  ],
+  "narrow.window.side": [
+   "enum",
+   "top",
+   "bottom"
+  ],
+  "narrow.window.split": [
+   "int",
+   20,
+   80
+  ],
+  "wide.window.side": [
+   "enum",
+   "left",
+   "right"
+  ],
+  "wide.window.chat": [
+   "int",
+   360,
+   900
+  ],
+  "wide.window.list": [
+   "int",
+   200,
+   400
+  ],
+  "markup.tools": [
+   "ids"
+  ],
+  "markup.color": [
+   "enum",
+   "mark",
+   "blue",
+   "black",
+   "white"
+  ],
+  "markup.snap": [
+   "bool"
+  ],
+  "clip.seconds": [
+   "int",
+   5,
+   30
+  ],
+  "clip.stills": [
+   "int",
+   3,
+   12
+  ],
+  "clip.voice": [
+   "bool"
+  ],
+  "agents.*.name": [
+   "text",
+   60
+  ],
+  "agents.*.color": [
+   "color"
+  ],
+  "agents.*.letters": [
+   "text",
+   2
+  ],
+  "agents.*.icon": [
+   "text",
+   80
+  ],
+  "agents.*.pinned": [
+   "bool"
+  ],
+  "agents.*.hidden": [
+   "bool"
+  ],
+  "agents.*.group": [
+   "text",
+   60
+  ],
+  "agentOrder": [
+   "ids"
+  ],
+  "home.tiles": [
+   "tiles"
+  ],
+  "pages": [
+   "pages"
+  ],
+  "actions": [
+   "actions"
+  ],
+  "narrow.quick": [
+   "ids"
+  ],
+  "words.*": [
+   "text",
+   200
+  ],
+  "narrow.words.*": [
+   "text",
+   200
+  ],
+  "words.*.*": [
+   "text",
+   200
+  ],
+  "narrow.words.*.*": [
+   "text",
+   200
+  ],
+  "notify.lock": [
+   "enum",
+   "count",
+   "title",
+   "full"
+  ],
+  "notify.quiet.from": [
+   "time"
+  ],
+  "notify.quiet.to": [
+   "time"
+  ],
+  "notify.kinds.*.sound": [
+   "text",
+   80
+  ],
+  "notify.kinds.*.vibrate": [
+   "bool"
+  ],
+  "narrow.hand": [
+   "enum",
+   "auto",
+   "left",
+   "right"
+  ],
+  "narrow.swipe.left": [
+   "text",
+   80
+  ],
+  "narrow.swipe.right": [
+   "text",
+   80
+  ],
+  "narrow.haptics": [
+   "enum",
+   "system",
+   "off"
+  ],
+  "narrow.dynamic": [
+   "enum",
+   "off",
+   "surfaces",
+   "all"
+  ],
+  "css": [
+   "text",
+   32768
+  ]
+ },
+ "groups": {
+  "look": "Look and feel",
+  "colors": "Colours",
+  "text": "Text",
+  "messages": "Messages",
+  "box": "Message box",
+  "tabs": "Tabs",
+  "panels": "PC layout",
+  "today": "Today and Board",
+  "window": "Working window",
+  "marks": "Marks and clips",
+  "agents": "Agents",
+  "pages": "Pages and buttons",
+  "words": "Words",
+  "notices": "Notifications",
+  "touch": "Phone",
+  "expert": "For experts"
+ },
+ "settings": {
+  "detail": {
+   "group": "look",
+   "label": "Detail",
+   "help": "Simple hides technical information. Pro shows it.",
+   "choices": {
+    "simple": "Simple",
+    "pro": "Pro"
+   }
+  },
+  "theme": {
+   "group": "look",
+   "label": "Theme",
+   "help": "Light, dark, or the same as this device.",
+   "choices": {
+    "system": "Same as this device",
+    "light": "Light",
+    "dark": "Dark"
+   }
+  },
+  "accent": {
+   "group": "look",
+   "label": "Accent colour",
+   "help": "One colour for buttons, links and your messages. Text on it stays readable."
+  },
+  "shape.radius": {
+   "group": "look",
+   "label": "Rounded corners",
+   "help": "0 is square. The phone uses this too, unless it has its own.",
+   "unit": "px"
+  },
+  "narrow.shape.radius": {
+   "group": "look",
+   "label": "Rounded corners on the phone",
+   "help": "Only for phones and small windows.",
+   "unit": "px"
+  },
+  "shape.density": {
+   "group": "look",
+   "label": "Spacing",
+   "help": "How much room there is between things.",
+   "choices": {
+    "compact": "Compact",
+    "comfortable": "Comfortable",
+    "roomy": "Roomy"
+   }
+  },
+  "shape.border": {
+   "group": "look",
+   "label": "Borders",
+   "help": "How strong the lines around cards and boxes are.",
+   "choices": {
+    "none": "None",
+    "thin": "Thin",
+    "strong": "Strong"
+   }
+  },
+  "shape.disc": {
+   "group": "look",
+   "label": "Letters for each agent",
+   "help": "How many letters stand on an agent's disc.",
+   "choices": {
+    "two": "Two letters",
+    "one": "One letter"
+   }
+  },
+  "shape.scrimOpacity.dark": {
+   "group": "look",
+   "label": "Dimming in dark",
+   "help": "How much the page behind an open sheet darkens. 0 is not at all.",
+   "unit": "percent"
+  },
+  "shape.scrimOpacity.light": {
+   "group": "look",
+   "label": "Dimming in light",
+   "help": "How much the page behind an open sheet darkens. 0 is not at all.",
+   "unit": "percent"
+  },
+  "motion": {
+   "group": "look",
+   "label": "Motion",
+   "help": "How much things move on the screen.",
+   "choices": {
+    "system": "Same as this device",
+    "full": "Full",
+    "reduced": "Less",
+    "off": "None"
+   }
+  },
+  "mascot": {
+   "group": "look",
+   "label": "Show Bob's mascot",
+   "help": "The small robot at the top."
+  },
+  "wide.scale": {
+   "group": "look",
+   "label": "Interface size",
+   "help": "Makes everything larger or smaller in a wide window.",
+   "unit": "percent"
+  },
+  "colors.*.*": {
+   "group": "colors",
+   "label": "Single colours",
+   "help": "Any named colour, for light and dark apart. Colours you leave alone follow the others.",
+   "keys": [
+    "modes",
+    "colors"
+   ]
+  },
+  "type.size": {
+   "group": "text",
+   "label": "Text size",
+   "help": "On the phone this comes on top of the phone's own text size.",
+   "unit": "percent"
+  },
+  "wide.type.size": {
+   "group": "text",
+   "label": "Text size, PC",
+   "help": "Only for wide windows. It replaces the shared text size there.",
+   "unit": "percent"
+  },
+  "narrow.type.size": {
+   "group": "text",
+   "label": "Text size, phone",
+   "help": "Only for phones and small windows. It replaces the shared text size there.",
+   "unit": "percent"
+  },
+  "type.line": {
+   "group": "text",
+   "label": "Line spacing",
+   "help": "150 is recommended.",
+   "unit": "percent"
+  },
+  "type.weight": {
+   "group": "text",
+   "label": "Text weight",
+   "help": "How heavy normal text is.",
+   "choices": {
+    "normal": "Normal",
+    "medium": "Medium",
+    "bold": "Bold"
+   }
+  },
+  "type.family": {
+   "group": "text",
+   "label": "Text font",
+   "help": "One of ours, or the name of a font installed on this device.",
+   "from": "fonts"
+  },
+  "type.title": {
+   "group": "text",
+   "label": "Title font",
+   "help": "One of ours, or the name of a font installed on this device.",
+   "from": "fonts"
+  },
+  "type.mono": {
+   "group": "text",
+   "label": "Code font",
+   "help": "One of ours, or the name of a font installed on this device.",
+   "from": "fonts"
+  },
+  "wide.type.steps.tiny": {
+   "group": "text",
+   "label": "Times and small labels, PC",
+   "help": "Size in a wide window, before the text size setting.",
+   "unit": "px"
+  },
+  "narrow.type.steps.tiny": {
+   "group": "text",
+   "label": "Times and small labels, phone",
+   "help": "Size on phones and in small windows, before the text size setting.",
+   "unit": "px"
+  },
+  "wide.type.steps.small": {
+   "group": "text",
+   "label": "Second lines, PC",
+   "help": "Size in a wide window, before the text size setting.",
+   "unit": "px"
+  },
+  "narrow.type.steps.small": {
+   "group": "text",
+   "label": "Second lines, phone",
+   "help": "Size on phones and in small windows, before the text size setting.",
+   "unit": "px"
+  },
+  "wide.type.steps.body": {
+   "group": "text",
+   "label": "Messages and names, PC",
+   "help": "Size in a wide window, before the text size setting.",
+   "unit": "px"
+  },
+  "narrow.type.steps.body": {
+   "group": "text",
+   "label": "Messages and names, phone",
+   "help": "Size on phones and in small windows, before the text size setting.",
+   "unit": "px"
+  },
+  "wide.type.steps.title": {
+   "group": "text",
+   "label": "Titles, PC",
+   "help": "Size in a wide window, before the text size setting.",
+   "unit": "px"
+  },
+  "narrow.type.steps.title": {
+   "group": "text",
+   "label": "Titles, phone",
+   "help": "Size on phones and in small windows, before the text size setting.",
+   "unit": "px"
+  },
+  "wide.type.steps.large": {
+   "group": "text",
+   "label": "Page titles, PC",
+   "help": "Size in a wide window, before the text size setting.",
+   "unit": "px"
+  },
+  "wide.type.steps.huge": {
+   "group": "text",
+   "label": "The largest text, PC",
+   "help": "Size in a wide window, before the text size setting.",
+   "unit": "px"
+  },
+  "shape.bubbles": {
+   "group": "messages",
+   "label": "Message style",
+   "help": "For the whole chat. Agents' replies follow it, unless they have their own style below.",
+   "choices": {
+    "bubble": "Bubbles",
+    "plain": "Plain text",
+    "lines": "Plain text with lines between"
+   },
+   "unset": "Yours in bubbles, replies plain"
+  },
+  "thread.replies": {
+   "group": "messages",
+   "label": "Agents' replies",
+   "help": "Bubbles, plain text across the page, or plain text packed closer together.",
+   "choices": {
+    "bubble": "Bubbles",
+    "plain": "Plain text",
+    "compact": "Compact"
+   },
+   "unset": "Like the message style"
+  },
+  "thread.names": {
+   "group": "messages",
+   "label": "Names on messages",
+   "help": "Who wrote each message.",
+   "choices": {
+    "auto": "Only with several agents",
+    "always": "Always",
+    "never": "Never"
+   }
+  },
+  "thread.width": {
+   "group": "messages",
+   "label": "Message width",
+   "help": "How wide messages may get.",
+   "choices": {
+    "narrow": "Narrow",
+    "comfortable": "Comfortable",
+    "full": "Full"
+   }
+  },
+  "thread.activity": {
+   "group": "messages",
+   "label": "Where steps are shown",
+   "help": "The steps an agent takes while it works.",
+   "choices": {
+    "inline": "In the chat",
+    "panel": "In the activity panel",
+    "both": "In both",
+    "off": "Not at all"
+   }
+  },
+  "thread.steps.done": {
+   "group": "messages",
+   "label": "Steps after a reply",
+   "help": "One line you can open, or every step.",
+   "choices": {
+    "folded": "One line",
+    "open": "Every step"
+   }
+  },
+  "thread.steps.working": {
+   "group": "messages",
+   "label": "Steps while working",
+   "help": "How many of the newest steps show during a reply. 0 shows only the count.",
+   "unit": "steps"
+  },
+  "thread.steps.times": {
+   "group": "messages",
+   "label": "How long each step took",
+   "help": "Shown at the end of the step."
+  },
+  "thread.show.times": {
+   "group": "messages",
+   "label": "Show times",
+   "help": "When each message was sent."
+  },
+  "thread.show.model": {
+   "group": "messages",
+   "label": "Show the model",
+   "help": "Which model wrote the reply."
+  },
+  "thread.show.sources": {
+   "group": "messages",
+   "label": "Show where messages came from",
+   "help": "For example the phone or Telegram."
+  },
+  "thread.clock": {
+   "group": "messages",
+   "label": "Clock",
+   "help": "How times are written.",
+   "choices": {
+    "auto": "Same as this device",
+    "12": "12-hour",
+    "24": "24-hour"
+   }
+  },
+  "composer.layout.wide": {
+   "group": "box",
+   "label": "Message box, PC",
+   "help": "Where the buttons around your text are.",
+   "choices": {
+    "inside": "Buttons in the box",
+    "below": "Buttons under the box",
+    "line": "All on one line"
+   }
+  },
+  "composer.layout.narrow": {
+   "group": "box",
+   "label": "Message box, phone",
+   "help": "Where the buttons around your text are.",
+   "choices": {
+    "inside": "Buttons in the box",
+    "below": "Buttons under the box",
+    "line": "All on one line"
+   }
+  },
+  "composer.order": {
+   "group": "box",
+   "label": "Buttons by the message box",
+   "help": "In this order. Buttons you place here are on the phone too.",
+   "from": "composer"
+  },
+  "composer.hidden": {
+   "group": "box",
+   "label": "Buttons kept behind More",
+   "help": "They leave the message box and stay under More.",
+   "from": "composer"
+  },
+  "narrow.composer.order": {
+   "group": "box",
+   "label": "Buttons by the message box, phone",
+   "help": "Empty uses the shared order.",
+   "from": "composer"
+  },
+  "narrow.composer.hidden": {
+   "group": "box",
+   "label": "Buttons kept behind the plus, phone",
+   "help": "They leave the message box and stay behind the plus, together with the ones hidden everywhere.",
+   "from": "composer"
+  },
+  "composer.enter.wide": {
+   "group": "box",
+   "label": "Enter key, PC",
+   "help": "What Enter does while you type.",
+   "choices": {
+    "send": "Send the message",
+    "newline": "Start a new line"
+   }
+  },
+  "composer.enter.narrow": {
+   "group": "box",
+   "label": "Enter key, phone",
+   "help": "What Enter does while you type.",
+   "choices": {
+    "send": "Send the message",
+    "newline": "Start a new line"
+   }
+  },
+  "composer.suggest.show": {
+   "group": "box",
+   "label": "Suggested replies",
+   "help": "Bob offers one likely answer in the empty message box. Off also stops Bob from writing them."
+  },
+  "composer.accept.wide": {
+   "group": "box",
+   "label": "Sending a suggestion, PC",
+   "help": "How you send a suggested reply as it is.",
+   "choices": {
+    "enter": "Enter or Send",
+    "button": "Only Send"
+   }
+  },
+  "composer.accept.narrow": {
+   "group": "box",
+   "label": "Sending a suggestion, phone",
+   "help": "How you send a suggested reply as it is.",
+   "choices": {
+    "enter": "Enter on a keyboard, or Send",
+    "button": "Only Send"
+   }
+  },
+  "tabs.order": {
+   "group": "tabs",
+   "label": "Tab order",
+   "help": "Tabs you leave out follow in our order. The phone's tabs are sorted by it too, until it has its own.",
+   "from": "tabs"
+  },
+  "tabs.hidden": {
+   "group": "tabs",
+   "label": "Tabs kept under More",
+   "help": "They leave the bar. Links and search still open them.",
+   "from": "tabs"
+  },
+  "tabs.start": {
+   "group": "tabs",
+   "label": "Bob opens on",
+   "help": "The first screen. The phone follows when that screen is on its bar.",
+   "from": "tabs"
+  },
+  "wide.tabs.order": {
+   "group": "tabs",
+   "label": "Tab order, PC",
+   "help": "Only for wide windows.",
+   "from": "tabs"
+  },
+  "wide.tabs.hidden": {
+   "group": "tabs",
+   "label": "Tabs kept under More, PC",
+   "help": "Only for wide windows.",
+   "from": "tabs"
+  },
+  "wide.tabs.start": {
+   "group": "tabs",
+   "label": "Bob opens on, PC",
+   "help": "Only for wide windows.",
+   "from": "tabs"
+  },
+  "narrow.tabs.order": {
+   "group": "tabs",
+   "label": "Tabs on the phone",
+   "help": "Up to five, in this order. The rest is under the three dots.",
+   "from": "tabs"
+  },
+  "narrow.tabs.hidden": {
+   "group": "tabs",
+   "label": "Tabs kept off the phone's bar",
+   "help": "They stay under the three dots.",
+   "from": "tabs"
+  },
+  "narrow.tabs.start": {
+   "group": "tabs",
+   "label": "Bob opens on, phone",
+   "help": "If that screen is not there yet, the next tab opens.",
+   "from": "tabs"
+  },
+  "narrow.more.place": {
+   "group": "tabs",
+   "label": "Other screens on the phone",
+   "help": "Where the screens go that are not on the bar.",
+   "choices": {
+    "menu": "Under the three dots",
+    "tab": "A More tab"
+   }
+  },
+  "narrow.more.order": {
+   "group": "tabs",
+   "label": "Order of the other screens",
+   "help": "The first ones in that list. The rest follows.",
+   "from": "tabs"
+  },
+  "narrow.bar": {
+   "group": "tabs",
+   "label": "Tab bar on the phone",
+   "help": "Where the tabs are.",
+   "choices": {
+    "bottom": "Bottom",
+    "top": "Top"
+   }
+  },
+  "narrow.dock.show": {
+   "group": "tabs",
+   "label": "Message bar above the tabs",
+   "help": "The bar on tab screens that starts a new chat."
+  },
+  "narrow.dock.agents.*": {
+   "group": "tabs",
+   "label": "Who the message bar asks",
+   "help": "The agent for each tab. No agent means no bar on that tab.",
+   "keys": [
+    "tabs"
+   ],
+   "from": "agents"
+  },
+  "wide.rail": {
+   "group": "panels",
+   "label": "Navigation position",
+   "help": "Where the tabs are in a wide window.",
+   "choices": {
+    "left": "Left",
+    "right": "Right",
+    "top": "Top"
+   }
+  },
+  "wide.list.side": {
+   "group": "panels",
+   "label": "Agent list side",
+   "help": "Which side of the window it is on.",
+   "choices": {
+    "left": "Left",
+    "right": "Right"
+   }
+  },
+  "wide.list.width": {
+   "group": "panels",
+   "label": "Agent list width",
+   "help": "Dragging its edge changes only this device.",
+   "unit": "px"
+  },
+  "wide.list.open": {
+   "group": "panels",
+   "label": "Agent list when Bob opens",
+   "help": "You can always open or close it.",
+   "choices": {
+    "auto": "When there is room",
+    "open": "Open",
+    "closed": "Closed"
+   }
+  },
+  "wide.inspector.side": {
+   "group": "panels",
+   "label": "Activity panel side",
+   "help": "Which side of the window it is on.",
+   "choices": {
+    "left": "Left",
+    "right": "Right"
+   }
+  },
+  "wide.inspector.width": {
+   "group": "panels",
+   "label": "Activity panel width",
+   "help": "Dragging its edge changes only this device.",
+   "unit": "px"
+  },
+  "wide.inspector.open": {
+   "group": "panels",
+   "label": "Activity panel when Bob opens",
+   "help": "You can always open or close it.",
+   "choices": {
+    "auto": "When there is room",
+    "open": "Open",
+    "closed": "Closed"
+   }
+  },
+  "wide.sideChat.side": {
+   "group": "panels",
+   "label": "Side chat side",
+   "help": "Which side of the window it is on.",
+   "choices": {
+    "left": "Left",
+    "right": "Right"
+   }
+  },
+  "wide.sideChat.width": {
+   "group": "panels",
+   "label": "Side chat width",
+   "help": "Dragging its edge changes only this device.",
+   "unit": "px"
+  },
+  "wide.sideChat.open": {
+   "group": "panels",
+   "label": "Side chat when Bob opens",
+   "help": "You can always open or close it.",
+   "choices": {
+    "auto": "When there is room",
+    "open": "Open",
+    "closed": "Closed"
+   }
+  },
+  "wide.inspector.order": {
+   "group": "panels",
+   "label": "Activity panel sections",
+   "help": "In this order.",
+   "from": "inspector"
+  },
+  "wide.inspector.hidden": {
+   "group": "panels",
+   "label": "Hidden activity sections",
+   "help": "Left out of the panel.",
+   "from": "inspector"
+  },
+  "wide.keys.*": {
+   "group": "panels",
+   "label": "Keyboard shortcuts",
+   "help": "For example Ctrl+K. Empty turns a shortcut off.",
+   "keys": [
+    "commands"
+   ],
+   "only": "pc"
+  },
+  "today.week": {
+   "group": "today",
+   "label": "Week strip",
+   "help": "The seven days at the top of Today."
+  },
+  "today.map": {
+   "group": "today",
+   "label": "Day map",
+   "help": "A small picture of who does what during the day."
+  },
+  "board.columns.order": {
+   "group": "today",
+   "label": "Stage order",
+   "help": "The stages on the Board, from first to last.",
+   "from": "board"
+  },
+  "board.columns.hidden": {
+   "group": "today",
+   "label": "Hidden stages",
+   "help": "Their projects stay in Explore. Their names are under Words.",
+   "from": "board"
+  },
+  "window.open": {
+   "group": "window",
+   "label": "Working window",
+   "help": "When the page an agent makes opens beside the chat.",
+   "choices": {
+    "auto": "When an agent changes it",
+    "open": "Always",
+    "closed": "Only when you open it"
+   }
+  },
+  "window.versions": {
+   "group": "window",
+   "label": "List of versions",
+   "help": "The earlier versions of the page."
+  },
+  "narrow.window.side": {
+   "group": "window",
+   "label": "Page position, phone",
+   "help": "Above or below the chat.",
+   "choices": {
+    "top": "Above the chat",
+    "bottom": "Below the chat"
+   }
+  },
+  "narrow.window.split": {
+   "group": "window",
+   "label": "Page height, phone",
+   "help": "How much of the space the page gets.",
+   "unit": "percent"
+  },
+  "wide.window.side": {
+   "group": "window",
+   "label": "Page position, PC",
+   "help": "Which side of the chat it is on.",
+   "choices": {
+    "left": "Left",
+    "right": "Right"
+   }
+  },
+  "wide.window.chat": {
+   "group": "window",
+   "label": "Chat width beside the page",
+   "help": "The page gets the rest.",
+   "unit": "px"
+  },
+  "wide.window.list": {
+   "group": "window",
+   "label": "Width of versions and notes",
+   "help": "The column at the edge of the page.",
+   "unit": "px"
+  },
+  "markup.tools": {
+   "group": "marks",
+   "label": "Drawing tools",
+   "help": "In this order. Tools you leave out are not shown.",
+   "from": "markup"
+  },
+  "markup.color": {
+   "group": "marks",
+   "label": "First colour for marks",
+   "help": "You can change it while drawing.",
+   "choices": {
+    "mark": "Your mark colour, red",
+    "blue": "Blue",
+    "black": "Black",
+    "white": "White"
+   }
+  },
+  "markup.snap": {
+   "group": "marks",
+   "label": "Marks snap to parts of the page",
+   "help": "A circle around a button becomes the button."
+  },
+  "clip.seconds": {
+   "group": "marks",
+   "label": "Longest screen clip",
+   "help": "Recording stops by itself.",
+   "unit": "seconds"
+  },
+  "clip.stills": {
+   "group": "marks",
+   "label": "Pictures from a clip",
+   "help": "How many are sent.",
+   "unit": "pictures"
+  },
+  "clip.voice": {
+   "group": "marks",
+   "label": "Record your voice",
+   "help": "How the voice switch starts. Other sound is never recorded."
+  },
+  "agents.*.name": {
+   "group": "agents",
+   "label": "Name",
+   "help": "What you call this agent. Approval cards also show its own name.",
+   "keys": [
+    "agents"
+   ]
+  },
+  "agents.*.color": {
+   "group": "agents",
+   "label": "Colour",
+   "help": "Its disc, letters and bars are made from this one colour.",
+   "keys": [
+    "agents"
+   ],
+   "from": "agent_colors"
+  },
+  "agents.*.letters": {
+   "group": "agents",
+   "label": "Letters",
+   "help": "One or two letters for the disc. Empty uses the name.",
+   "keys": [
+    "agents"
+   ]
+  },
+  "agents.*.icon": {
+   "group": "agents",
+   "label": "Icon",
+   "help": "Shown instead of the letters.",
+   "keys": [
+    "agents"
+   ],
+   "from": "icons"
+  },
+  "agents.*.pinned": {
+   "group": "agents",
+   "label": "Keep on top",
+   "help": "Stays at the top of the list.",
+   "keys": [
+    "agents"
+   ]
+  },
+  "agents.*.hidden": {
+   "group": "agents",
+   "label": "Hide",
+   "help": "It comes back while it needs you.",
+   "keys": [
+    "agents"
+   ]
+  },
+  "agents.*.group": {
+   "group": "agents",
+   "label": "Group",
+   "help": "Agents with the same group stand together.",
+   "keys": [
+    "agents"
+   ]
+  },
+  "agentOrder": {
+   "group": "agents",
+   "label": "Agent order",
+   "help": "Agents you leave out follow in our order.",
+   "from": "agents"
+  },
+  "home.tiles": {
+   "group": "pages",
+   "label": "Home",
+   "help": "The tiles on Home, in this order.",
+   "from": "tiles"
+  },
+  "pages": {
+   "group": "pages",
+   "label": "Your pages",
+   "help": "Pages made of tiles. Any page can be a tab.",
+   "from": "tiles"
+  },
+  "actions": {
+   "group": "pages",
+   "label": "Your buttons",
+   "help": "A button writes a text for an agent, or opens something."
+  },
+  "narrow.quick": {
+   "group": "pages",
+   "label": "Quick buttons on the phone",
+   "help": "Buttons and pages you can reach from anywhere."
+  },
+  "words.*": {
+   "group": "words",
+   "label": "Words",
+   "help": "Your own word for a tab, button or title. Empty uses ours.",
+   "keys": [
+    "words"
+   ]
+  },
+  "narrow.words.*": {
+   "group": "words",
+   "label": "Words on the phone",
+   "help": "Only for phones and small windows. Empty uses ours.",
+   "keys": [
+    "words"
+   ]
+  },
+  "notify.lock": {
+   "group": "notices",
+   "label": "Lock screen",
+   "help": "What a notification shows before you unlock.",
+   "choices": {
+    "count": "Only how many",
+    "title": "The title",
+    "full": "Everything"
+   }
+  },
+  "notify.quiet.from": {
+   "group": "notices",
+   "label": "Quiet from",
+   "help": "For example 22:00."
+  },
+  "notify.quiet.to": {
+   "group": "notices",
+   "label": "Quiet until",
+   "help": "For example 07:00."
+  },
+  "notify.kinds.*.sound": {
+   "group": "notices",
+   "label": "Sound",
+   "help": "default, silent, or a sound on this device.",
+   "keys": [
+    "notify"
+   ]
+  },
+  "notify.kinds.*.vibrate": {
+   "group": "notices",
+   "label": "Vibrate",
+   "help": "For this kind of notification.",
+   "keys": [
+    "notify"
+   ]
+  },
+  "narrow.hand": {
+   "group": "touch",
+   "label": "Main hand",
+   "help": "Puts Send on that side.",
+   "choices": {
+    "auto": "Automatic",
+    "left": "Left",
+    "right": "Right"
+   }
+  },
+  "narrow.swipe.left": {
+   "group": "touch",
+   "label": "Swipe left on a chat",
+   "help": "What it does.",
+   "from": "swipe",
+   "only": "phone"
+  },
+  "narrow.swipe.right": {
+   "group": "touch",
+   "label": "Swipe right on a chat",
+   "help": "What it does.",
+   "from": "swipe",
+   "only": "phone"
+  },
+  "narrow.haptics": {
+   "group": "touch",
+   "label": "Touch feedback",
+   "help": "Small vibrations when you press.",
+   "choices": {
+    "system": "Same as this phone",
+    "off": "Off"
+   },
+   "only": "phone"
+  },
+  "narrow.dynamic": {
+   "group": "touch",
+   "label": "Colours from the wallpaper",
+   "help": "Only on this phone. Warnings keep their colours.",
+   "choices": {
+    "off": "Off",
+    "surfaces": "Backgrounds only",
+    "all": "Everything"
+   },
+   "only": "phone"
+  },
+  "css": {
+   "group": "expert",
+   "label": "Your own styles",
+   "help": "CSS for the PC app. Ctrl+Alt+0 always opens Bob without it.",
+   "only": "pc"
+  }
+ },
+ "modes": {
+  "dark": "Dark",
+  "light": "Light"
+ },
+ "colors": {
+  "canvas": {
+   "label": "Background",
+   "help": "The page itself."
+  },
+  "panel": {
+   "label": "Panels",
+   "help": "Bars, side panels and the message box."
+  },
+  "raised": {
+   "label": "Cards",
+   "help": "Cards and chosen rows."
+  },
+  "field": {
+   "label": "Text boxes",
+   "help": "Where you type."
+  },
+  "line": {
+   "label": "Dividers",
+   "help": "Thin lines between things. Not for edges you can press."
+  },
+  "ink": {
+   "label": "Text",
+   "help": "Normal text."
+  },
+  "muted": {
+   "label": "Second lines",
+   "help": "Less important text."
+  },
+  "faint": {
+   "label": "Times",
+   "help": "Times and buttons that are off."
+  },
+  "suggest": {
+   "label": "Suggested reply",
+   "help": "The grey answer in the empty message box."
+  },
+  "action": {
+   "label": "Main buttons",
+   "help": "The fill of the main button."
+  },
+  "actionInk": {
+   "label": "Main button text",
+   "help": "Text on the main button."
+  },
+  "link": {
+   "label": "Links",
+   "help": "Links and small text buttons."
+  },
+  "focus": {
+   "label": "Keyboard focus",
+   "help": "The ring around what the keyboard is on."
+  },
+  "outline": {
+   "label": "Edges you can press",
+   "help": "The edge of buttons, chips and boxes."
+  },
+  "userBubble": {
+   "label": "Your messages",
+   "help": "The bubble behind what you write."
+  },
+  "userBubbleInk": {
+   "label": "Your message text",
+   "help": "Text in your bubble."
+  },
+  "agentBubble": {
+   "label": "Agents' messages",
+   "help": "The bubble behind replies, when they have one."
+  },
+  "own": {
+   "label": "You, on Today",
+   "help": "Your dots and bars."
+  },
+  "actionTint": {
+   "label": "Your events",
+   "help": "The fill of your events on Today."
+  },
+  "code": {
+   "label": "Code background",
+   "help": "Behind code and commands."
+  },
+  "working": {
+   "label": "Working",
+   "help": "An agent that is working."
+  },
+  "attention": {
+   "label": "Needs you",
+   "help": "The words and marks that ask for you."
+  },
+  "attentionFill": {
+   "label": "Needs you count",
+   "help": "The fill of the number."
+  },
+  "attentionInk": {
+   "label": "Needs you number",
+   "help": "The number itself."
+  },
+  "attentionTint": {
+   "label": "Needs you background",
+   "help": "Behind something that waits for you."
+  },
+  "handoff": {
+   "label": "Hand-over",
+   "help": "One agent passing work to another."
+  },
+  "good": {
+   "label": "Success",
+   "help": "Something went well."
+  },
+  "warning": {
+   "label": "Warning",
+   "help": "Something to look at."
+  },
+  "danger": {
+   "label": "Danger",
+   "help": "Something failed or cannot be undone."
+  },
+  "dangerInk": {
+   "label": "Danger button text",
+   "help": "Text on a danger button."
+  },
+  "dangerTint": {
+   "label": "Danger background",
+   "help": "Behind a danger note."
+  },
+  "selected": {
+   "label": "Chosen",
+   "help": "The row or tab you are on."
+  },
+  "raisedLow": {
+   "label": "Quiet cards",
+   "help": "Cards that stay in the background."
+  },
+  "raisedHigh": {
+   "label": "Strong cards",
+   "help": "Cards that stand out."
+  },
+  "bright": {
+   "label": "Highlights",
+   "help": "A row under the pointer."
+  },
+  "linkTint": {
+   "label": "Link background",
+   "help": "Behind a chosen link."
+  },
+  "scrim": {
+   "label": "Behind sheets",
+   "help": "The colour that dims the page behind an open sheet."
+  },
+  "mark": {
+   "label": "Your marks",
+   "help": "What you draw on pages and pictures."
+  },
+  "markInk": {
+   "label": "Mark numbers",
+   "help": "The number in your mark."
+  },
+  "markEdge": {
+   "label": "Edge of your marks",
+   "help": "Keeps a mark visible on any picture."
+  },
+  "highlight": {
+   "label": "Highlighter",
+   "help": "The highlighter pen."
+  },
+  "highlightInk": {
+   "label": "Highlighter number",
+   "help": "The number on a highlight."
+  },
+  "live": {
+   "label": "Agents' marks",
+   "help": "What an agent draws, and the part it is changing."
+  },
+  "liveInk": {
+   "label": "Agents' mark text",
+   "help": "Text on an agent's mark."
+  },
+  "fail": {
+   "label": "Failed check",
+   "help": "A check of the page that failed. It always has a warning sign too."
+  },
+  "failInk": {
+   "label": "Failed check text",
+   "help": "Text on a failed check."
+  }
+ },
+ "agent_colors": [
+  "#cf6a9f",
+  "#8fa0a8",
+  "#4c9a5b",
+  "#b8932f",
+  "#9085e9"
+ ],
+ "tabs": [
+  {
+   "id": "home",
+   "word": "Home",
+   "scope": [
+    "wide",
+    "narrow"
+   ],
+   "icon": "home"
+  },
+  {
+   "id": "agents",
+   "word": "Agents",
+   "scope": [
+    "wide",
+    "narrow"
+   ],
+   "icon": "chat"
+  },
+  {
+   "id": "needs",
+   "word": "Needs you",
+   "scope": [
+    "wide",
+    "narrow"
+   ],
+   "icon": "bell"
+  },
+  {
+   "id": "running",
+   "word": "Running",
+   "scope": [
+    "wide",
+    "narrow"
+   ],
+   "icon": "play"
+  },
+  {
+   "id": "workspace",
+   "word": "Workspace",
+   "scope": [
+    "wide"
+   ],
+   "icon": "window"
+  },
+  {
+   "id": "tasks",
+   "word": "Tasks",
+   "scope": [
+    "wide",
+    "narrow"
+   ],
+   "icon": "check",
+   "narrow_icon": "calendar",
+   "data": [
+    "today"
+   ]
+  },
+  {
+   "id": "board",
+   "word": "Board",
+   "scope": [
+    "narrow"
+   ],
+   "icon": "board",
+   "data": [
+    "projects.board"
+   ]
+  },
+  {
+   "id": "projects",
+   "word": "Projects",
+   "scope": [
+    "wide",
+    "narrow"
+   ],
+   "icon": "folder",
+   "data": [
+    "projects.list"
+   ]
+  },
+  {
+   "id": "memory",
+   "word": "Memory",
+   "scope": [
+    "wide",
+    "narrow"
+   ],
+   "icon": "memory"
+  },
+  {
+   "id": "library",
+   "word": "Library",
+   "scope": [
+    "wide",
+    "narrow"
+   ],
+   "icon": "books",
+   "narrow_icon": "explore",
+   "data": [
+    "library.list"
+   ]
+  },
+  {
+   "id": "local",
+   "word": "Local",
+   "scope": [
+    "wide"
+   ],
+   "icon": "server"
+  },
+  {
+   "id": "settings",
+   "word": "Settings",
+   "scope": [
+    "wide",
+    "narrow"
+   ],
+   "icon": "gear"
+  }
+ ],
+ "tiles": {
+  "needs": {
+   "word": "Needs you",
+   "size": "l"
+  },
+  "running": {
+   "word": "Running",
+   "size": "l"
+  },
+  "agents": {
+   "word": "Agents",
+   "size": "wide"
+  },
+  "threads": {
+   "word": "Recent",
+   "size": "l"
+  },
+  "tasks": {
+   "word": "Today",
+   "size": "l"
+  },
+  "usage": {
+   "word": "Usage",
+   "size": "m"
+  },
+  "note": {
+   "word": "Note",
+   "size": "m"
+  },
+  "action": {
+   "word": "Button",
+   "size": "s"
+  },
+  "list": {
+   "word": "List",
+   "size": "l"
+  }
+ },
+ "tile_sizes": {
+  "columns": {
+   "narrow": 2,
+   "mid": 4,
+   "wide": 6
+  },
+  "s": [
+   1,
+   1
+  ],
+  "m": [
+   2,
+   1
+  ],
+  "l": [
+   2,
+   2
+  ],
+  "wide": [
+   "full",
+   2
+  ]
+ },
+ "entry_fields": {
+  "hidden": "true switches the page, tile or button off. It stays in the list.",
+  "by": "Who made it. Written by the server when an agent adds one."
+ },
+ "composer": [
+  "add",
+  "model",
+  "asks",
+  "effort"
+ ],
+ "inspector": [
+  "activity",
+  "timers",
+  "sessions",
+  "pc",
+  "routing",
+  "audit"
+ ],
+ "board": [
+  "backlog",
+  "planned",
+  "in_progress",
+  "review",
+  "done"
+ ],
+ "markup": [
+  "pen",
+  "highlight",
+  "box",
+  "arrow",
+  "pin",
+  "blur"
+ ],
+ "mark_colors": {
+  "blue": {
+   "mark": "#1f5fbf",
+   "markInk": "#ffffff",
+   "markEdge": "#ffffff"
+  },
+  "black": {
+   "mark": "#15191b",
+   "markInk": "#ffffff",
+   "markEdge": "#ffffff"
+  },
+  "white": {
+   "mark": "#ffffff",
+   "markInk": "#15191b",
+   "markEdge": "#15191b"
+  }
+ },
+ "text_lines": {
+  "narrow": {
+   "tiny": [
+    16,
+    12
+   ],
+   "small": [
+    18,
+    13
+   ],
+   "body": [
+    21,
+    15
+   ],
+   "title": [
+    24,
+    19
+   ]
+  },
+  "wide": {
+   "tiny": [
+    3,
+    2
+   ],
+   "small": [
+    3,
+    2
+   ],
+   "body": [
+    3,
+    2
+   ],
+   "title": [
+    3,
+    2
+   ],
+   "large": [
+    3,
+    2
+   ],
+   "huge": [
+    3,
+    2
+   ]
+  }
+ },
+ "commands": [
+  "palette",
+  "list",
+  "inspector",
+  "needs",
+  "settings",
+  "newSession",
+  "stop",
+  "focusComposer"
+ ],
+ "icons": [
+  "home",
+  "chat",
+  "bell",
+  "play",
+  "window",
+  "check",
+  "folder",
+  "memory",
+  "books",
+  "server",
+  "gear",
+  "bot",
+  "tool",
+  "search",
+  "map",
+  "shield",
+  "star",
+  "sun",
+  "moon",
+  "heart",
+  "bolt",
+  "book",
+  "code",
+  "cart",
+  "calendar",
+  "camera",
+  "music",
+  "plane",
+  "leaf",
+  "mascot",
+  "board",
+  "explore"
+ ],
+ "fonts": {
+  "bob": "Barlow, titles in Barlow Semi Condensed",
+  "system": "This device's own font",
+  "serif": "Serif",
+  "mono": "Monospace"
+ },
+ "notify": [
+  "needs",
+  "answer",
+  "done",
+  "failed",
+  "digest"
+ ],
+ "swipe": [
+  "none",
+  "archive",
+  "pin",
+  "unread"
+ ],
+ "labels": {
+  "composer": {
+   "add": "Add a file or picture",
+   "model": "Model",
+   "asks": "What the agent may do alone",
+   "effort": "Effort"
+  },
+  "inspector": {
+   "activity": "Activity",
+   "timers": "Timers",
+   "sessions": "Conversations",
+   "pc": "PC access",
+   "routing": "Model choices",
+   "audit": "Conversation details"
+  },
+  "commands": {
+   "palette": "Search and commands",
+   "list": "Agent list",
+   "inspector": "Activity panel",
+   "needs": "Needs you",
+   "settings": "Settings",
+   "newSession": "New chat",
+   "stop": "Stop the reply",
+   "focusComposer": "Go to the message box"
+  },
+  "notify": {
+   "needs": "Something needs you",
+   "answer": "An agent answered",
+   "done": "Work finished",
+   "failed": "Work failed",
+   "digest": "Daily summary"
+  },
+  "swipe": {
+   "none": "Nothing",
+   "archive": "Archive",
+   "pin": "Pin",
+   "unread": "Mark as unread"
+  }
+ },
+ "hooks": [
+  "rail",
+  "tab",
+  "list",
+  "agent",
+  "thread",
+  "message",
+  "composer",
+  "inspector",
+  "side-chat",
+  "tile",
+  "page",
+  "window",
+  "markup",
+  "board",
+  "day-map",
+  "dock"
+ ],
+ "words": {
+  "composer.placeholder": "Message {agent}",
+  "composer.send": "Send",
+  "composer.queue": "Queue a message for {agent}",
+  "composer.suggested": "Suggested, tap to edit",
+  "thread.new": "New session",
+  "inspector.title": "Activity",
+  "agents.title": "Agents",
+  "agents.search": "Search agents and sessions",
+  "agents.empty": "No agents yet",
+  "needs.empty": "Nothing needs you",
+  "running.empty": "Nothing is running",
+  "home.greeting": "",
+  "tab.home": "Home",
+  "tab.agents": "Agents",
+  "tab.needs": "Needs you",
+  "tab.running": "Running",
+  "tab.workspace": "Workspace",
+  "tab.tasks": "Tasks",
+  "tab.board": "Board",
+  "tab.projects": "Projects",
+  "tab.memory": "Memory",
+  "tab.library": "Library",
+  "tab.local": "Local",
+  "tab.settings": "Settings",
+  "tab.more": "More",
+  "board.backlog": "Backlog",
+  "board.planned": "Planned",
+  "board.in_progress": "In progress",
+  "board.review": "Review",
+  "board.done": "Done",
+  "markup.pen": "Pen",
+  "markup.highlight": "Highlight",
+  "markup.box": "Box",
+  "markup.arrow": "Arrow",
+  "markup.pin": "Pin",
+  "markup.blur": "Blur",
+  "dock.tasks": "Add something, or ask {agent}",
+  "dock.board": "Ask about the board",
+  "dock.agents": "New chat with {agent}",
+  "dock.library": "Ask {agent} to make something",
+  "library.apps": "Apps",
+  "library.extensions": "Extensions to Bob",
+  "library.projects": "Projects",
+  "library.workflows": "Workflows"
+ },
+ "narrow_words": {
+  "tab.tasks": "Today",
+  "tab.agents": "Chats",
+  "tab.library": "Explore",
+  "agents.title": "Chats",
+  "agents.search": "Search chats",
+  "thread.new": "New chat"
+ },
+ "honours": {
+  "colors.*.mark": false,
+  "colors.*.markInk": false,
+  "colors.*.markEdge": false,
+  "colors.*.highlight": false,
+  "colors.*.highlightInk": false,
+  "colors.*.live": false,
+  "colors.*.liveInk": false,
+  "colors.*.fail": false,
+  "colors.*.failInk": false,
+  "window.*": false,
+  "markup.*": false,
+  "clip.*": false,
+  "wide.window.*": false,
+  "narrow.window.*": false,
+  "narrow.quick": false,
+  "narrow.haptics": false
+ }
+}

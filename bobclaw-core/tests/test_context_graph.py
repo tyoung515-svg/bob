@@ -68,14 +68,14 @@ def test_reads_are_scoped_to_conversation_and_owner():
     store.record_history("c2", "dad", _hist(3, prefix="q"))
     got, missing = store.get_by_ids("c1", "dad", ["m1", "q1", "nope"])
     assert [r["message_id"] for r in got] == ["m1"] and missing == ["q1", "nope"]
-    assert store.get_by_ids("c1", "luna", ["m1"])[0] == [] and store.list_messages("c1", "luna") == []
+    assert store.get_by_ids("c1", "robin", ["m1"])[0] == [] and store.list_messages("c1", "robin") == []
 
 
 def test_the_context_db_sits_beside_the_lane_memory_db_unless_set_explicitly(monkeypatch, tmp_path):
     monkeypatch.delenv("CONTEXT_DB", raising=False)
     monkeypatch.delenv("MEMORY_SQLITE_PATH", raising=False)
     assert store.db_path() == ".memory/bobclaw_context.db"
-    lane = tmp_path / "family/luna/bob-memory"
+    lane = tmp_path / "family/robin/bob-memory"
     monkeypatch.setenv("MEMORY_SQLITE_PATH", str(lane / "bobclaw_memory.db"))
     assert store.db_path() == str(lane / "bobclaw_context.db")
     monkeypatch.setenv("CONTEXT_DB", "/tmp/elsewhere.db")
@@ -93,13 +93,13 @@ def test_the_same_message_ids_in_two_conversations_are_all_indexed():
 
 def test_two_owners_of_a_same_named_conversation_cannot_see_or_block_each_other():
     store.record_history("shared", "dad", _hist(3))
-    luna = [{"id": f"m{i}", "role": "user", "content": f"luna says {i}"} for i in range(3)]
-    assert store.record_history("shared", "luna", luna) == 3                     # same conversation id and message ids
-    assert [r["content"] for r in store.list_messages("shared", "luna")] == ["luna says 0", "luna says 1", "luna says 2"]
+    robin = [{"id": f"m{i}", "role": "user", "content": f"robin says {i}"} for i in range(3)]
+    assert store.record_history("shared", "robin", robin) == 3                     # same conversation id and message ids
+    assert [r["content"] for r in store.list_messages("shared", "robin")] == ["robin says 0", "robin says 1", "robin says 2"]
     assert store.list_messages("shared", "dad")[0]["content"].startswith("m0 text")
-    assert store.get_by_ids("shared", "luna", ["m1"])[0][0]["content"] == "luna says 1"
-    assert [r["seq"] for r in store.list_messages("shared", "luna")] == [0, 1, 2]
-    assert store.search("shared", "luna", "text") == [] and len(store.search("shared", "dad", "text")) == 3
+    assert store.get_by_ids("shared", "robin", ["m1"])[0][0]["content"] == "robin says 1"
+    assert [r["seq"] for r in store.list_messages("shared", "robin")] == [0, 1, 2]
+    assert store.search("shared", "robin", "text") == [] and len(store.search("shared", "dad", "text")) == 3
 
 
 def test_resolve_range_either_direction_and_unknown_end():
@@ -107,7 +107,7 @@ def test_resolve_range_either_direction_and_unknown_end():
     assert [r["message_id"] for r in store.resolve_range("c1", "dad", "m1", "m3")] == ["m1", "m2", "m3"]
     assert [r["message_id"] for r in store.resolve_range("c1", "dad", "m3", "m1")] == ["m1", "m2", "m3"]
     assert store.resolve_range("c1", "dad", "m1", "zzz") is None
-    assert store.resolve_range("c1", "luna", "m1", "m3") is None
+    assert store.resolve_range("c1", "robin", "m1", "m3") is None
 
 
 _SEARCH = [
@@ -125,7 +125,7 @@ def test_search_needs_all_terms_ignores_case_treats_wildcards_literally_and_is_n
     assert store.search("c1", "dad", "100%")[0]["message_id"] == "a"
     assert store.search("c1", "dad", "deploy_target")[0]["message_id"] == "b"
     assert store.search("c1", "dad", "dep%y") == [] and store.search("c1", "dad", "   ") == []
-    assert store.search("c1", "luna", "alpha") == []
+    assert store.search("c1", "robin", "alpha") == []
 
 
 # ── tools ────────────────────────────────────────────────────────────────────
@@ -165,7 +165,7 @@ async def test_conv_expand_reports_missing_and_never_crosses_owner_or_conversati
     out = await conv_expand.ainvoke({"ids": "m1 q1 nope"})
     assert "id=m1" in out and "not found: q1, nope" in out
     assert (await conv_expand.ainvoke({"ids": "q1"})).startswith("[error:not_found]")
-    _as("luna", "c1")
+    _as("robin", "c1")
     assert (await conv_expand.ainvoke({"ids": "m1"})).startswith("[error:not_found]")
     assert (await conv_expand.ainvoke({"ids": "m0..m2"})).startswith("[error:not_found]")
 

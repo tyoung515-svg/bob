@@ -1,0 +1,345 @@
+{
+ "v": 1,
+ "detail": "simple",
+ "theme": "system",
+ "colors": {
+  "dark": {
+   "canvas": "#121517",
+   "panel": "#191d20",
+   "raised": "#23282b",
+   "field": "#0e1113",
+   "line": "#2d3539",
+   "ink": "#eef1f0",
+   "muted": "#a9b4b8",
+   "action": "#0c6c90",
+   "actionInk": "#ffffff",
+   "link": "#4fd3c7",
+   "attention": "#ffa269",
+   "attentionFill": "#c4540f",
+   "attentionInk": "#ffffff",
+   "attentionTint": "#2a201a",
+   "good": "#4fd3c7",
+   "warning": "#e9cf95",
+   "danger": "#ffb4a8",
+   "dangerInk": "#2a1512",
+   "mark": "#d92d20",
+   "markInk": "#ffffff",
+   "markEdge": "#ffffff",
+   "highlight": "#ffd84d",
+   "highlightInk": "#15191b",
+   "live": "#0a7067",
+   "liveInk": "#ffffff",
+   "fail": "#a32018",
+   "failInk": "#ffffff"
+  },
+  "light": {
+   "canvas": "#ffffff",
+   "panel": "#f1f5f6",
+   "raised": "#e4ecee",
+   "field": "#ffffff",
+   "line": "#d3dadd",
+   "ink": "#15191b",
+   "muted": "#4d575c",
+   "action": "#0c6c90",
+   "actionInk": "#ffffff",
+   "link": "#0a7067",
+   "attention": "#a8430d",
+   "attentionFill": "#c4540f",
+   "attentionInk": "#ffffff",
+   "attentionTint": "#fdeee4",
+   "good": "#0a7067",
+   "warning": "#7a5a00",
+   "danger": "#a32018",
+   "dangerInk": "#ffffff",
+   "mark": "#d92d20",
+   "markInk": "#ffffff",
+   "markEdge": "#ffffff",
+   "highlight": "#ffd84d",
+   "highlightInk": "#15191b",
+   "live": "#0a7067",
+   "liveInk": "#ffffff",
+   "fail": "#a32018",
+   "failInk": "#ffffff"
+  }
+ },
+ "type": {
+  "family": "bob",
+  "title": "bob",
+  "mono": "mono",
+  "size": 100,
+  "line": 150,
+  "weight": "normal"
+ },
+ "shape": {
+  "radius": 12,
+  "density": "comfortable",
+  "border": "thin",
+  "bubbles": "bubble",
+  "disc": "two",
+  "scrimOpacity": {
+   "dark": 66,
+   "light": 45
+  }
+ },
+ "motion": "system",
+ "mascot": true,
+ "agents": {
+  "assistant": {
+   "color": "#8fa0a8"
+  },
+  "planner": {
+   "color": "#9085e9"
+  },
+  "builder": {
+   "color": "#b8932f"
+  },
+  "writer": {
+   "color": "#cf6a9f"
+  },
+  "scout": {
+   "color": "#4c9a5b"
+  },
+  "fixer": {
+   "color": "#a9795b"
+  },
+  "orchestrator": {
+   "color": "#8a9a3a"
+  }
+ },
+ "agentOrder": [],
+ "words": {},
+ "home": {
+  "tiles": [
+   {
+    "id": "needs",
+    "kind": "needs",
+    "size": "l"
+   },
+   {
+    "id": "tasks",
+    "kind": "tasks",
+    "size": "l"
+   },
+   {
+    "id": "running",
+    "kind": "running",
+    "size": "l"
+   },
+   {
+    "id": "threads",
+    "kind": "threads",
+    "size": "wide"
+   },
+   {
+    "id": "agents",
+    "kind": "agents",
+    "size": "wide"
+   }
+  ]
+ },
+ "pages": [],
+ "actions": [],
+ "tabs": {
+  "order": [],
+  "hidden": [
+   "running",
+   "local"
+  ],
+  "start": "home"
+ },
+ "thread": {
+  "width": "comfortable",
+  "replies": "plain",
+  "names": "auto",
+  "activity": "inline",
+  "steps": {
+   "done": "folded",
+   "working": 3,
+   "times": true
+  },
+  "show": {
+   "times": true,
+   "model": true,
+   "sources": false
+  },
+  "clock": "auto"
+ },
+ "composer": {
+  "order": [],
+  "hidden": [],
+  "layout": {
+   "wide": "below",
+   "narrow": "inside"
+  },
+  "enter": {
+   "wide": "send",
+   "narrow": "newline"
+  },
+  "suggest": {
+   "show": true
+  },
+  "accept": {
+   "wide": "enter",
+   "narrow": "enter"
+  }
+ },
+ "today": {
+  "week": true,
+  "map": true
+ },
+ "board": {
+  "columns": {
+   "order": [],
+   "hidden": []
+  }
+ },
+ "window": {
+  "open": "auto",
+  "versions": true
+ },
+ "markup": {
+  "tools": [
+   "pen",
+   "highlight",
+   "box",
+   "arrow",
+   "pin",
+   "blur"
+  ],
+  "color": "mark",
+  "snap": true
+ },
+ "clip": {
+  "seconds": 30,
+  "stills": 12,
+  "voice": true
+ },
+ "notify": {
+  "lock": "count",
+  "kinds": {
+   "needs": {
+    "sound": "default",
+    "vibrate": true
+   },
+   "answer": {
+    "sound": "silent",
+    "vibrate": false
+   },
+   "done": {
+    "sound": "silent",
+    "vibrate": false
+   },
+   "failed": {
+    "sound": "default",
+    "vibrate": false
+   },
+   "digest": {
+    "sound": "silent",
+    "vibrate": false
+   }
+  }
+ },
+ "wide": {
+  "scale": 100,
+  "type": {
+   "steps": {
+    "tiny": 12,
+    "small": 13,
+    "body": 14,
+    "title": 16,
+    "large": 20,
+    "huge": 28
+   }
+  },
+  "rail": "left",
+  "list": {
+   "side": "left",
+   "width": 280,
+   "open": "auto"
+  },
+  "inspector": {
+   "side": "right",
+   "width": 320,
+   "open": "auto",
+   "order": [],
+   "hidden": []
+  },
+  "sideChat": {
+   "side": "right",
+   "width": 420,
+   "open": "auto"
+  },
+  "window": {
+   "side": "right",
+   "chat": 448,
+   "list": 240
+  },
+  "keys": {
+   "palette": "Ctrl+K",
+   "list": "Ctrl+B",
+   "inspector": "Ctrl+Alt+B"
+  }
+ },
+ "narrow": {
+  "tabs": {
+   "order": [
+    "tasks",
+    "board",
+    "agents",
+    "needs",
+    "library"
+   ],
+   "start": "tasks"
+  },
+  "more": {
+   "place": "menu",
+   "order": [
+    "settings",
+    "memory",
+    "running"
+   ]
+  },
+  "bar": "bottom",
+  "dock": {
+   "show": true,
+   "agents": {
+    "tasks": "planner",
+    "board": "assistant",
+    "agents": "assistant",
+    "library": "builder"
+   }
+  },
+  "shape": {
+   "radius": 9
+  },
+  "type": {
+   "steps": {
+    "tiny": 12,
+    "small": 13,
+    "body": 15,
+    "title": 19
+   }
+  },
+  "words": {},
+  "composer": {
+   "order": [],
+   "hidden": [
+    "asks",
+    "effort"
+   ]
+  },
+  "window": {
+   "side": "top",
+   "split": 55
+  },
+  "hand": "auto",
+  "swipe": {
+   "left": "archive",
+   "right": "pin"
+  },
+  "quick": [],
+  "haptics": "system",
+  "dynamic": "off"
+ },
+ "css": ""
+}

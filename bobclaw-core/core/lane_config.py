@@ -11,7 +11,7 @@ from __future__ import annotations
 from core.worker import mode as execution_mode
 from core.worker import client as worker_client
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 import hashlib
 import json
@@ -21,10 +21,13 @@ import shlex
 import shutil
 import tomllib
 
-from core.backends.openai_codex_models import enrolled_models
+from core.backends.openai_codex_models import effort_levels, enrolled_models
 
 
-class LaneConfigurationError(ValueError):
+from core.backends.provider_failure import ModelChoiceError, unavailable_code
+
+
+class LaneConfigurationError(ModelChoiceError):
     pass
 
 
@@ -72,6 +75,22 @@ def transport_defaults() -> dict[str, str]:
 
 # Implemented key transports: credentials alone enroll only the setup binding.
 # Additional tiers require an explicit BOB_LANE_BACKENDS entry AND a model.
+# Lane values naming local model servers. LOCAL_URL is the desktop app's relay
+# (packaged runtime); its default model is PREFERRED_LOCAL_MODEL.
+LOCAL_URL_KEYS = ("LOCAL_URL", "OLLAMA_URL", "LMSTUDIO_URL")
+LOCAL_NOT_RUNNING = "unavailable: no model is running on this PC; start one in BoB's Local tab"
+
+
+def local_default(models, preferred: str | None) -> str | None:
+    """The model a local row offers by default: the owner's choice when it runs."""
+    models = list(models)
+    preferred = (preferred or "").strip()
+    if preferred in models:
+        return preferred
+    lowered = preferred.lower()
+    return next((m for m in models if lowered and lowered in m.lower()), None) or next(iter(models), None)
+
+
 BACKEND_FIELDS = {
     "claude_api": ("ANTHROPIC_API_KEY", "ANTHROPIC_MODEL"),
     "deepseek_v4_flash": ("DEEPSEEK_API_KEY", "DEEPSEEK_MODEL"),
@@ -101,12 +120,17 @@ class LaneBackend:
     available: bool = True
     reason: str | None = None
     models: tuple[str, ...] = ()
+    reasoning_efforts: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # codex_code only: why its turns cannot join Bob's tool loop (None: they can).
+    turn_reason: str | None = "Codex turns need the worker boundary"
 
     def row(self) -> dict:
         value = dict(backend=self.backend, kind=self.kind, model=self.model,
                      models=list(self.models), available=self.available)
         if self.reason:
             value["unavailable_reason"] = self.reason
+        if self.reasoning_efforts:
+            value['reasoning_efforts'] = self.reasoning_efforts
         if self.backend == "openai_codex":
             value.update(label=("GPT (ChatGPT sign-in) / " + self.model if self.model else
                                 "GPT (ChatGPT sign-in): choose a model"), tool_capable=True)
@@ -119,8 +143,20 @@ class LaneBackend:
                          tool_capable=execution_mode() == 'worker', billing='subscription',
                          model_identity='anthropic/claude', family='anthropic')
         if self.backend == "codex_code":
+            # FB F4: Codex turns take Bob's tools through the worker turn bridge, like
+            # Claude, once that lane's turn service is provisioned for Codex.
+            capable = execution_mode() == 'worker' and self.turn_reason is None
             value.update(label="Codex coding agent" + (" / " + self.model if self.model else " (CLI default)"),
-                         tool_capable=False)
+                         tool_capable=capable)
+            if not capable:
+                value["tool_unavailable_reason"] = self.turn_reason or "Codex turns need the worker boundary"
+        if self.backend == "local":
+            # Same rule as _lc_openai.tool_backend("local"), without importing provider SDKs here.
+            from core.config import config
+            value.update(label="This PC" + (" / " + self.model if self.model else ""),
+                         tool_capable=bool(config.LOCAL_URL), family="local")
+            if self.model:
+                value["model_identity"] = "local/" + self.model
         from core.model_choices import with_choices
         return with_choices(value)
 
@@ -154,21 +190,24 @@ class LaneConfiguration:
             backend = "local"
         row = self.backends.get(backend)
         if row is None:
-            raise LaneConfigurationError(f"needs provider {backend}: not configured in this lane")
+            raise LaneConfigurationError(f"needs provider {backend}: not configured in this lane",
+                                         failure_code="model_missing")
         if execution_mode() == "worker":
             if backend == 'codex_code' and (row.available or (row.reason or '').startswith('unavailable:')):
                 reason = unavailable_reason_for_lane(self)
                 if reason:
-                    raise LaneConfigurationError(reason)
-                row = LaneBackend(row.backend, row.kind, row.model, True, None, row.models)
+                    raise LaneConfigurationError(reason, failure_code=unavailable_code(backend, reason))
+                row = replace(row, available=True, reason=None)
         if execution_mode() == 'worker' and backend == 'claude_code':
             reason = claude_unavailable_reason(self)
             row = LaneBackend(row.backend, row.kind, row.model, not reason, reason, row.models)
         if not row.available:
-            raise LaneConfigurationError(f"needs provider {backend}: {row.reason}")
+            raise LaneConfigurationError(f"needs provider {backend}: {row.reason}",
+                                         failure_code=unavailable_code(backend, row.reason))
         if model and model not in row.models:
             from core.model_choices import provider_label
-            raise LaneConfigurationError(f'The model "{model}" is not offered by {provider_label(row.row())}.')
+            raise LaneConfigurationError(f'The model "{model}" is not offered by {provider_label(row.row())}.',
+                                         failure_code='model_missing')
         return row
 
 
@@ -255,6 +294,14 @@ def read_lane(root: Path, *, values: dict | None = None) -> LaneConfiguration:
         reason = "entitlement_lapsed" if backend in disabled else (None if model else "model_configuration_required")
         lane.backends[backend] = LaneBackend(backend, "cloud", model, not reason, reason,
                                               (model,) if model else ())
+    if values.get("LOCAL_URL"):
+        # The relay is only probed by the async catalog(); until then the row
+        # offers the owner's chosen model so `set-default local` and pins work.
+        model = values.get("PREFERRED_LOCAL_MODEL") or None
+        reason = ("entitlement_lapsed" if "local" in disabled else
+                  None if model else "model_configuration_required")
+        lane.backends["local"] = LaneBackend("local", "local", model, not reason, reason,
+                                             (model,) if model else ())
     for backend, (home_key, home_default, auth_name, binary_key, binary) in CLI_FIELDS.items():
         # Claude enrollment is root-published sanitized status, without a core
         # read grant to the subscription credential. Turn readiness is separate.
@@ -314,15 +361,16 @@ def read_lane(root: Path, *, values: dict | None = None) -> LaneConfiguration:
             model, profile_error = None, "invalid_model_configuration"
         reason = "entitlement_lapsed" if backend in disabled else profile_error or (
             None if shutil.which(values.get(binary_key) or binary) else "executable_missing")
+        turn = {"turn_reason": codex_turn_reason(values)} if backend == "codex_code" else {}
         lane.backends[backend] = LaneBackend(backend, "cli", model, not reason, reason,
-                                              (model,) if model else ())
+                                              (model,) if model else (), **turn)
         if backend == "codex_code" and codex_signin(auth):
             http_model = values.get("OPENAI_CODEX_MODEL") or model
             # The coding agent follows the owner's selected ChatGPT model too.
             # A CLI default with no identity is not a catalog binding.
             if http_model:
                 lane.backends[backend] = LaneBackend(backend, 'cli', http_model,
-                    not reason, reason, (http_model,))
+                    not reason, reason, (http_model,), **turn)
             # HTTP does not execute the CLI profile; broken/missing executables
             # or CLI-only provider settings do not disable ChatGPT transport.
             http_reason = "entitlement_lapsed" if "openai_codex" in disabled else None
@@ -332,9 +380,19 @@ def read_lane(root: Path, *, values: dict | None = None) -> LaneConfiguration:
                     visible = []
             except ValueError:
                 visible = []
+            models = enrolled_models(visible, http_model)
+            try:
+                efforts = json.loads(values.get('OPENAI_CODEX_REASONING_EFFORTS', '{}'))
+            except ValueError:
+                efforts = {}
+            efforts = {slug: effort_levels(levels) for slug, levels in efforts.items()
+                       if slug in models and isinstance(levels, list)} if isinstance(efforts, dict) else {}
             lane.backends["openai_codex"] = LaneBackend(
                 "openai_codex", "cloud", http_model, not http_reason, http_reason,
-                enrolled_models(visible, http_model))
+                models, efforts)
+            if http_model in efforts:
+                lane.backends[backend] = replace(lane.backends[backend],
+                                                 reasoning_efforts={http_model: efforts[http_model]})
     if execution_mode() == "worker":
         from core.worker.client import EXCLUDED, EXCLUDED_REASON
         for backend in sorted(explicit & EXCLUDED):
@@ -343,7 +401,7 @@ def read_lane(root: Path, *, values: dict | None = None) -> LaneConfiguration:
             reason = unavailable_reason_for_lane(lane)
             if reason:
                 row = lane.backends['codex_code']
-                lane.backends['codex_code'] = LaneBackend(row.backend, row.kind, row.model, False, reason, row.models)
+                lane.backends['codex_code'] = replace(row, available=False, reason=reason)
     return lane
 
 
@@ -369,6 +427,28 @@ def claude_unavailable_reason(lane):
         return unavailable_reason_for_lane(lane)
     except (OSError, ValueError, RuntimeError):
         return 'unavailable: Claude turn service or status missing'
+
+
+def codex_turn_reason(values):
+    """FB F4: why a codex_code seat stays on the one-shot CLI path; None when its
+    turns can run in Bob's tool loop. Reads lane values only (no get_lane recursion)."""
+    if execution_mode() != 'worker':
+        return 'Codex turns need the worker boundary'
+    key = values.get('BOB_WORKER_ID')
+    if not key:
+        return 'lane has no worker boundary; migration required'
+    from core.worker.contract import root_json, WorkerUnavailable
+    try:
+        cfg = root_json(Path('/etc/bob/workers') / (key + '.json'))
+    except (OSError, ValueError, RuntimeError, WorkerUnavailable):
+        return 'worker configuration unreadable'
+    if cfg.get('profiles', {}).get('codex', {}).get('argv') != ['/usr/local/bin/codex']:
+        return 'Codex worker profile missing'
+    if cfg.get('codex_turns') is not True:
+        return 'Codex turn service not provisioned; run the runtime upgrade'
+    if not Path(cfg.get('claude_turn_socket', '/nonexistent')).is_socket():
+        return 'turn service missing or paused for migration'
+    return None
 
 
 def unavailable_reason_for_lane(lane):
@@ -451,21 +531,29 @@ async def catalog(router) -> list[dict]:
         row = lane.backends.get('codex_code')
         if row and (row.available or (row.reason or '').startswith('unavailable:')):
             reason = unavailable_reason_for_lane(lane)
-            lane.backends['codex_code'] = LaneBackend(row.backend, row.kind, row.model,
-                                                     not reason, reason, row.models)
-    if any(lane.values.get(k) for k in ("OLLAMA_URL", "LMSTUDIO_URL")):
+            lane.backends['codex_code'] = replace(row, available=not reason, reason=reason)
+    if any(lane.values.get(k) for k in LOCAL_URL_KEYS):
         try:
             found = await router.discover()
         except Exception:
             found = []
-        permitted = {lane.values.get(k, "").rstrip("/") for k in ("OLLAMA_URL", "LMSTUDIO_URL")}
+        permitted = {lane.values.get(k, "").rstrip("/") for k in LOCAL_URL_KEYS} - {""}
         models = sorted({m for b in found if b.url.rstrip("/") in permitted
                          for m in b.models if chat_model(m)})
+        disabled = "local" in {b.strip() for b in lane.values.get("BOB_UNAVAILABLE_BACKENDS", "").split(",")}
         if models:
-            disabled = "local" in {b.strip() for b in lane.values.get("BOB_UNAVAILABLE_BACKENDS", "").split(",")}
-            lane.backends["local"] = LaneBackend("local", "local", available=not disabled,
+            lane.backends["local"] = LaneBackend("local", "local",
+                                                local_default(models, lane.values.get("PREFERRED_LOCAL_MODEL")),
+                                                available=not disabled,
                                                 reason="entitlement_lapsed" if disabled else None,
                                                 models=tuple(models))
+        elif lane.values.get("LOCAL_URL"):
+            # The owner linked this PC; nothing runs right now. Keep the row so
+            # the picker can say why, instead of the provider vanishing.
+            preferred = lane.values.get("PREFERRED_LOCAL_MODEL") or None
+            lane.backends["local"] = LaneBackend("local", "local", preferred, False,
+                                                "entitlement_lapsed" if disabled else LOCAL_NOT_RUNNING,
+                                                (preferred,) if preferred else ())
         else:
             lane.backends.pop("local", None)
     if execution_mode() == 'worker' and 'claude_code' in lane.backends:
@@ -497,17 +585,20 @@ def agent_service_definitions(rows: list[dict]) -> dict:
     models = {}
     presets = provider_setup().values()
     for row in rows:
-        # Expanding chat aliases must not expand workflow/stage bindings this round.
-        binding_models = ([row['model']] if row['backend'] == 'claude_code' else row['models'])
+        # Agent assignments and explicit workflow choices share the BU16 choices.
+        binding_models = row['models']
         for model in sorted(set(binding_models)):
             alias = f"bob-{row['backend']}-{hashlib.sha256(model.encode()).hexdigest()[:16]}"
             label = ("GPT (ChatGPT sign-in)" if row['backend'] == 'openai_codex' else
+                     "This PC" if row['backend'] == 'local' else
                      "Codex coding agent" if row['backend'] == 'codex_code' else
                      "Claude subscription" if row['backend'] == 'claude_code' else row['backend'])
             spec = {"label": f"{label} / {model}", "backend": row["backend"],
                     "model": model, "transport": "text", "enabled": row["available"]}
             if row['backend'] == 'openai_codex':
                 spec.update(model_identity='openai/' + model, family='openai')
+            if row['backend'] == 'local':
+                spec.update(model_identity='local/' + model, family='local')
             if row['backend'] == 'claude_code' and execution_mode() == 'worker':
                 # Alias selections intentionally have no declared full-name list:
                 # BU5 records the first name and locks it for the run.

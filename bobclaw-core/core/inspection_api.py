@@ -88,6 +88,14 @@ async def chat_command(request):
         faces = value.get('inspection_faces', [value['face_id']])
         if value['face_id'] not in faces:
             raise ExecutionError('inspection_not_authorized',403)
+        if request.match_info['operation'] == 'handoff_status':
+            # Needs the signed caller conversation, so it is not an Inspection operation.
+            from core.handoff_status import HandoffStatus
+            try:
+                result = await HandoffStatus(service.store.pool).command(auth,value['conversation_id'],faces,body.get('args'))
+            except ExecutionError as exc:
+                return web.json_response({'error':{'code':exc.code,**({'message':exc.detail} if exc.detail else {})}},status=exc.status)
+            return web.json_response(result)
         result = await perform(request,auth,body.get('args'),faces)
         return web.json_response(result)
     except (ExecutionError,ResourceError) as exc:

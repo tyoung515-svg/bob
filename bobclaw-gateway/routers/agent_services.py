@@ -160,14 +160,16 @@ async def turn(request, seat, text, conversation_id=None, project_id=None):
   sink=Collector()
   await _stream_chat_to_client(sink,conversation_id,{'content':text,'face_id':'researcher','model':spec['model']},{'backend':spec['backend'],'model':spec['model'],'face_id':'researcher','agent_service_single_turn':True,'effort':spec.get('effort')},pool,user_id,history,request['user'])
   if asyncio.current_task().cancelling(): raise asyncio.CancelledError()
-  errors=[e for e in sink.events if e.get('type')=='error']
-  if errors:
-   if 'LocalStrataOffline' in str(errors[0].get('message','')):
-    raise ServiceError('local_backend_unavailable',503)
-   raise ServiceError(str(errors[0].get('code') or 'provider_error'),502)
+  from core.backends.provider_failure import usable_limited_reply
   answer=''.join(e.get('content','') for e in sink.events if e.get('type')=='chunk')
-  if not answer.strip(): raise ServiceError('empty_provider_answer',502)
   completion=next((e for e in reversed(sink.events) if e.get('type')=='message_complete'),{})
+  error=next((e for e in sink.events if e.get('type')=='error'),None)
+  problem=(error or completion).get('failure')
+  if problem and not usable_limited_reply(problem, answer):
+   if problem['code']=='model_offline': raise ServiceError('local_backend_unavailable',503,problem['text'])
+   raise ServiceError(problem['code'],502,problem['text'])
+  if error: raise ServiceError(str(error.get('code') or 'provider_error'),502)
+  if not answer.strip(): raise ServiceError('empty_provider_answer',502)
   if not completion: raise ServiceError('incomplete_provider_turn',502)
   usage={'prompt_tokens':completion.get('tokens_in',0),'completion_tokens':completion.get('tokens_out',0)}
   return {'conversation_id':conversation_id,'text':answer,'usage':usage,'events':[completion]}
@@ -349,6 +351,9 @@ async def get_run(request):
 
 @router.post('/agent-services/runs/{run_id}/cancel')
 async def cancel_run(request):
+ from channel_auth import check, audit
+ denied=check(request,write=True)
+ if denied is not None:return denied
  try:
   if request.can_read_body:
    b=await body(request)
@@ -358,6 +363,7 @@ async def cancel_run(request):
     from routers.execution import proxy
     return await proxy(request,'runs.cancel',{'run_id':request.match_info['run_id'],'request_key':b.get('request_key')})
    if b:raise ServiceError('unsupported_run_fields')
+  await audit(request,'runs.cancel',{'run_id':request.match_info['run_id']})
   row=_read(request);task=tasks(request.app).get(row['id'])
   if task and not task.done():
    setattr(task,'_superseded',True);task.cancel();await asyncio.gather(task,return_exceptions=True)
@@ -440,12 +446,16 @@ async def remove_budget(request):
 
 @router.post('/agent-services/runs/{run_id}/messages')
 async def manager_message(request):
+ from channel_auth import check, audit
+ denied=check(request,write=True)
+ if denied is not None:return denied
  try:
   _authorize(request);row=_read(request)
   if row['status'] in ('accepted','running'):raise ServiceError('run_busy',409)
   if not row.get('conversation_id'):raise ServiceError('manager_conversation_unavailable',409)
   b=await body(request)
   if set(b)!={'content'} or not isinstance(b['content'],str) or not 1<=len(b['content'])<=20000:raise ServiceError('invalid_message')
+  await audit(request,'runs.message',{'run_id':row['id']})
   _,team_specs,_=await effective_services(request)
   if row['team'] not in team_specs:raise ServiceError('unknown_team',404)
   result=await turn(request,team_specs[row['team']]['manager'],'Follow-up to team manager. Do not launch another team or claim new execution.\n'+b['content'],row['conversation_id'])

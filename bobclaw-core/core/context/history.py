@@ -17,6 +17,7 @@ def build_prior_conversation(
     backend_override: Optional[str] = None,
     conversation_id: Optional[str] = None,
     user_id: Optional[str] = None,
+    cli_history: Optional[dict] = None,
 ) -> tuple[str, Optional[dict]]:
     """Return ``(system_message_text, fit_metadata)`` for *history*.
 
@@ -26,6 +27,13 @@ def build_prior_conversation(
     When messages must be omitted and the conversation has a trusted chain of compacted claims, those claims stand
     in for the oldest omitted messages (core.context.assembler). Any failure there falls back to the plain note.
     """
+    # Preserve real message boundaries for late CLI routing. Never reconstruct
+    # roles by parsing "user:" or "system:" lines in the flattened transcript.
+    if cli_history is not None:
+        cli_history.update(conversation_id=conversation_id, user_id=user_id,
+                           gap=history[0].get("history_gap") if history and isinstance(history[0], dict) else None)
+        cli_history["rows"] = [{key: m[key] for key in ("role", "content", "id") if key in m}
+                               for m in history if isinstance(m, dict) and m.get("content") not in (None, "")]
     if not fit_enabled():
         flat = "\n".join(f"{m['role']}: {m['content']}" for m in history)
         return f"Prior conversation:\n{flat}", None

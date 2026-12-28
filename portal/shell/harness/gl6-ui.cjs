@@ -1,6 +1,6 @@
 // Offline GL6 regressions: real PortalApp, native/event fixtures, explicit scroll geometry.
 const assert = require('node:assert/strict');
-process.env.TZ = 'Asia/Bangkok';
+process.env.TZ = 'Asia/Jakarta';
 const {JSDOM} = require('jsdom');
 const dom = new JSDOM('<div id="root"></div>', {url:'http://localhost'});
 for (const name of ['window','document','HTMLElement','Event','MouseEvent','KeyboardEvent','localStorage']) global[name] = dom.window[name];
@@ -51,6 +51,7 @@ async function mount(experience) {
   localStorage.setItem('bob:panels:v1:'+JSON.stringify(['fixture','gl6']),JSON.stringify({left:false,right:true}));
   root=createRoot(document.getElementById('root'));
   await flush(()=>root.render(React.createElement(PortalApp,{invoke,profiles:null,onProfiles:()=>{}})));
+  await click(document.querySelector('.portal-rail [data-id="agents"]'));
   await click(document.querySelector('.conversation-list button'));
 }
 async function unmount() {await flush(()=>root.unmount());root=null;}
@@ -84,10 +85,10 @@ function geometry(height=1200) {
     queue={requests:[card('a'),card('other','other')],outcomes:{}};await poll(2000);
     assert.ok(panel().hidden,'new PC request cannot reopen');
     assert.equal(document.activeElement,composer,'attention never steals focus');
-    assert.match(edge().textContent,/\(2\)/,'all conversations count');
+    assert.doesNotMatch(edge().textContent,/\(2\)/,'no duplicate count on the edge');
     assert.match(edge().getAttribute('aria-label'),/2 items.*attention/);
     assert.ok(edge().classList.contains('attention'));
-    assert.match(strip().textContent,/2 items need your attention/,'background approvals surface in the aggregate strip');
+    assert.equal(strip(),null,'the rail already shows the count');
     assert.ok(document.querySelector('.transcript .inline-pc-approval [aria-label="Native PC approval"]'));
     await click(edge());assert.ok(!panel().hidden);assert.equal(strip(),null);
     await click(document.querySelector('[aria-label="Collapse Activity"]'));
@@ -102,13 +103,15 @@ function geometry(height=1200) {
     approvals=[{id:'approval',conversation_id:'c'}];
     await emit('approval_request',{approval_id:'approval',action:'fixture'});
     assert.ok(panel().hidden,'server approval stays collapsed');
-    assert.match(document.querySelector('.notice').textContent,/The server asked for approval.*fixture.*Needs you/);
+    assert.match(document.querySelector('.notice').textContent,/Bob asks to.*fixture.*Needs you/);
     assert.ok([...document.querySelectorAll('button')].some(n=>n.title==='Needs you · 1 waiting'));
     await click(edge());
     await emit('approval_request',{approval_id:'approval',action:'fixture'});
     assert.equal(panel().getAttribute('aria-label'),'Activity','arriving approval does not change the open Activity panel');
     assert.equal(document.querySelector('.msg time').getAttribute('datetime'),'2026-11-16T08:51:00Z');
-    assert.equal(document.querySelector('.msg time').textContent,' · '+localMessageTime('2026-11-16T08:51:00Z'));
+    assert.equal(document.querySelector('.msg time').textContent,new Date('2026-11-16T08:51:00Z').toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'}));
+    assert.equal(document.querySelector('.session-divider')?.textContent,
+      sent.toLocaleDateString(undefined,{weekday:'short',day:'numeric',month:'short',year:'numeric'}));
     const before=localSessionTime();
     await click([...document.querySelectorAll('button')].find(n=>n.textContent==='New session'));
     const title=calls.find(c=>c.cmd==='portal_conversation_new').args.title;
@@ -139,7 +142,7 @@ function geometry(height=1200) {
   const box=document.getElementById('composer');
   const setter=Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype,'value').set;
   await flush(()=>{setter.call(box,'fixture turn');box.dispatchEvent(new Event('input',{bubbles:true}));});
-  await click([...document.querySelectorAll('button')].find(n=>n.textContent==='Send to Bob'));
+  await click([...document.querySelectorAll('button')].find(n=>n.textContent==='Send'));
   await emit('tool_activity',{request_id:'r',phase:'start',tool:'live'});
   await g.scroll(0);assert.equal(jump().textContent,'Jump to latest ↓');
   await click(jump());assert.equal(jump(),null);

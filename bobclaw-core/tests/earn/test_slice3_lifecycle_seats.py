@@ -68,12 +68,12 @@ def test_is_decayed(bounty):
 def test_operator_ratify_and_reject(bounty):
     c = bounty()
     op = OperatorSurface(c)
-    digest = op.ratify("travis")
+    digest = op.ratify("sam")
     assert digest and c.ratified_envelope_sha256 == digest
     assert c.status is ContractStatus.RATIFIED
 
     c2 = bounty()
-    OperatorSurface(c2).reject("travis", reason="out of appetite")
+    OperatorSurface(c2).reject("sam", reason="out of appetite")
     assert c2.status is ContractStatus.REJECTED
 
 
@@ -84,6 +84,6 @@ def test_operator_modify_is_binding(bounty):
         out_of_scope=["mainnet interaction", "fork-test poc"],  # operator removes an action
         authorization_basis="tightened by operator", ai_policy=c.scope.ai_policy,
     )
-    OperatorSurface(c).modify("travis", scope=tightened)
+    OperatorSurface(c).modify("sam", scope=tightened)
     assert c.status is ContractStatus.MODIFIED_RATIFIED
     assert c.ratified_scope.out_of_scope == ["mainnet interaction", "fork-test poc"]

@@ -27,7 +27,7 @@ const invoke=async(cmd)=>{
   switch(cmd){case 'portal_connection_get':return {connection_configured:true};case 'portal_hello':return hello;case 'portal_catalog':return catalog;
   case 'portal_conversations':return {items:[conversation],limit:50,offset:0};case 'portal_conversation_open':return {conversation,messages:[user,row],has_more:false};
   case 'portal_pins':return {face_id:null,backend:null,model:null,profile:null,locale:null};
-  case 'portal_builder_mode_get_v2':return {conversation_id:'c',project_id:'p',mode:'auto',revision:1,expires_at:null,network:{allowlist:[],project_extra:[]},approval_records:[record]};
+  case 'portal_builder_mode_get_v2':return {conversation_id:'c',project_id:'p',result_path:'index.html',mode:'auto',revision:1,expires_at:null,network:{allowlist:[],project_extra:[]},approval_records:[record]};
   case 'portal_workspace_browse_v2':browses++;return {project_id:'p',path:'',root_label:'Project',truncated:false,entries:[{name:'index.html',kind:'file',size:1,mtime:1}]};
   case 'portal_builder_approval_get_v2':return record;case 'store_load':return '[]';default:throw JSON.stringify({code:'bad_request',detail:'fixture '+cmd,hint:''});}
 };

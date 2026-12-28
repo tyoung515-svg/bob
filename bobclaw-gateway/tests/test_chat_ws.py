@@ -297,9 +297,9 @@ class TestChatWebSocket(unittest.TestCase):
         first = self._run(ws.receive_json())
         complete = self._run(ws.receive_json())
 
-        self.assertEqual(first["type"], "error")
-        self.assertEqual(first["code"], "state_error")
-        self.assertIn("Unknown backend", first["message"])
+        self.assertEqual(first["type"], "chunk")
+        self.assertEqual(first["content"], "Something went wrong inside Bob.")
+        self.assertEqual(complete["failure"]["code"], "internal_error")
         self.assertEqual(complete["type"], "message_complete")
         self._run(ws.close())
 

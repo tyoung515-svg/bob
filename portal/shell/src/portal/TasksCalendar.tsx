@@ -1,3 +1,6 @@
+import { DateField, TimeField } from './CalendarFields';
+import { Protected } from './look/Protected';
+import { ListState } from './ListState';
 // Tasks: one calendar for the person and the agent systems (owner request
 // 2026-11-02). Month view → click a day for the hour view, where entries are
 // seen, set and changed. Team runs already recorded by the portal show on the
@@ -8,7 +11,7 @@ import { WorkflowRunForm } from './WorkflowLibrary';
 import { CalendarWorkflowPicker } from './WorkflowCalendar';
 import type { WorkflowPropose, WorkflowRecord } from './workflow-types';
 import { authoringErrors } from './workflow-library';
-import { isDefiniteRefusal, toPortalError } from './portal-protocol';
+import { isDefiniteRefusal, portalMessage, toPortalError } from './portal-protocol';
 import type { Catalog, LedgerRun, SavedTeam } from './portal-protocol';
 import type { PortalClient } from './portal-client';
 import { allTeams, supportsV2, UPGRADE_REASON, executionRefused, mutationDone, mutationKey, pendingMutation } from './durable-runs';
@@ -17,7 +20,7 @@ import {
   REPEAT_LABEL,
   isDue,
   monthGrid,
-  newEntry,
+  newEntry, nextHour,
   occurrencesOn,
   parseYmd,
   ymd,
@@ -65,6 +68,8 @@ export function TasksCalendar({
 }) {
   const today = ymd(new Date());
   const [entries, setEntries] = useState<CalEntry[]>([]);
+  const [attempt,retry] = useState(0);
+  const [failed,setFailed] = useState<ReturnType<typeof toPortalError>|null>(null);
   const [loaded, setLoaded] = useState(false);
   const [month, setMonth] = useState(() => {
     const now = new Date();
@@ -81,21 +86,20 @@ export function TasksCalendar({
   const [workflowConfiguration,setWorkflowConfiguration]=useState<{record:WorkflowRecord;plan:AgentPlan}|null>(null);
   const [workflowProposal,setWorkflowProposal]=useState<string|null>(null);
   useEffect(() => {
-    if (client && supportsV2(catalog)) void allTeams(client).then(setTeams).catch(e => setMessage(`Teams could not be read: ${String(e)}`));
+    if (client && supportsV2(catalog)) void allTeams(client).then(setTeams).catch(e => setMessage(`Teams could not be read: ${portalMessage(e)}`));
   }, [client, catalog]);
 
   useEffect(() => {
+    setFailed(null);
+    setLoaded(false);
     store
       .load()
       .then((rows) => {
         setEntries(rows);
         setLoaded(true);
       })
-      .catch((error: unknown) => {
-        setMessage(`The calendar could not be read: ${String(error)}`);
-        setLoaded(true);
-      });
-  }, [store]);
+      .catch(e => setFailed(toPortalError(e)));
+  }, [store,attempt]);
 
   const persist = useCallback(
     async (next: CalEntry[], note: string) => {
@@ -104,7 +108,7 @@ export function TasksCalendar({
         await store.save(next);
         setMessage(note);
       } catch (error) {
-        setMessage(`Not saved: ${String(error)}`);
+        setMessage(`Not saved: ${portalMessage(error)}`);
       }
     },
     [store],
@@ -216,10 +220,11 @@ export function TasksCalendar({
     const update = (change: Partial<CalEntry>) => setDraft({ ...draft, ...change });
     return (
       <form
+        key={draft.id}
         className="cal-editor"
         onSubmit={(event) => {
           event.preventDefault();
-          void saveDraft();
+          if (event.currentTarget.checkValidity()) void saveDraft();
         }}
       >
         <h3>{entries.some((entry) => entry.id === draft.id) ? 'Edit' : 'New'} {draft.who === 'agent' ? 'agent task' : 'item for me'}</h3>
@@ -227,11 +232,11 @@ export function TasksCalendar({
         <input id="cal-title" value={draft.title} onChange={(e) => update({ title: e.target.value })} autoFocus />
         <div className="cal-row">
           <label className="check">
-            <input type="checkbox" checked={draft.start === null} onChange={(e) => update({ start: e.target.checked ? null : '09:00' })} /> All day
+            <input type="checkbox" checked={draft.start === null} onChange={(e) => update({ start: e.target.checked ? null : nextHour(draft.date).start })} /> All day
           </label>
           {draft.start !== null && (
             <>
-              <input aria-label="Start time" type="time" value={draft.start} onChange={(e) => update({ start: e.target.value || '09:00' })} />
+              <TimeField label="Start time" required value={draft.start} onChange={start => update({ start })} />
               <select aria-label="Duration" value={draft.minutes} onChange={(e) => update({ minutes: Number(e.target.value) })}>
                 {[15, 30, 45, 60, 90, 120, 180, 240].map((n) => (
                   <option key={n} value={n}>
@@ -242,8 +247,7 @@ export function TasksCalendar({
             </>
           )}
         </div>
-        <label htmlFor="cal-date">Date</label>
-        <input id="cal-date" type="date" value={draft.date} onChange={(e) => e.target.value && update({ date: e.target.value })} />
+        <DateField label="Date" required value={draft.date} onChange={date => update({ date })} />
         <label htmlFor="cal-repeat">Repeats</label>
         <select id="cal-repeat" value={draft.repeat} onChange={(e) => update({ repeat: e.target.value as Repeat })}>
           {(Object.keys(REPEAT_LABEL) as Repeat[]).map((key) => (
@@ -269,7 +273,7 @@ export function TasksCalendar({
               <option value="">Choose a saved team</option>
               {teams.map((team) => (
                 <option key={team.id} value={team.id}>
-                  {team.id} · {team.runnable ? 'runnable' : `saved/blocked: ${team.blocked_reasons.join(', ')}`}
+                  {team.id} · {team.runnable ? 'runnable' : `saved/blocked: ${team.blocked_reasons.map(reason => portalMessage(reason)).join(' ')}`}
                 </option>
               ))}
             </select> : <><input id="cal-team" value={agent.team} onChange={e => update({ agent: { ...agent, team: e.target.value } })} /><p>{UPGRADE_REASON}</p></>}
@@ -291,9 +295,10 @@ export function TasksCalendar({
             Cancel
           </button>
           {entries.some((entry) => entry.id === draft.id) && (
+            <Protected label="Delete calendar item" context={<p>{draft.title}</p>}>
             <button type="button" className="danger" onClick={() => void remove(draft)}>
               Delete{draft.repeat !== 'none' ? ' series' : ''}
-            </button>
+            </button></Protected>
           )}
         </div>
       </form>
@@ -365,7 +370,7 @@ export function TasksCalendar({
               const here = timed.filter((occurrence) => Number(occurrence.entry.start?.slice(0, 2)) === hour);
               const runs = ran.filter((run) => runHour(run) === hour);
               return (
-                <div key={hour} className="cal-hour" onDoubleClick={() => setDraft({ ...newEntry(date, 'person'), start: `${String(hour).padStart(2, '0')}:00` })}>
+                <div key={hour} className="cal-hour" onDoubleClick={() => setDraft({ ...newEntry(date, 'person'), date, start: `${String(hour).padStart(2, '0')}:00` })}>
                   <span className="hour">{String(hour).padStart(2, '0')}:00</span>
                   <div>
                     {here.map(item)}
@@ -424,6 +429,7 @@ export function TasksCalendar({
           ▸
         </button>
         <h2 className="cal-title">{monthName}</h2>
+        {loaded && !entries.length && !ledger.length && <small>Choose a date to add a task.</small>}
         <span className="spacer" />
         <label className={`cal-filter person${show.person ? ' on' : ''}`}>
           <input type="checkbox" checked={show.person} onChange={(e) => setShow({ ...show, person: e.target.checked })} /> Me
@@ -446,7 +452,7 @@ export function TasksCalendar({
           </button>
         </p>
       )}
-      <div className="cal-month">
+      {!loaded ? <ListState loading failed={failed} retry={()=>retry(attempt+1)}>Choose a date to add a task.</ListState> : <div className="cal-month">
         {WEEKDAYS.map((name) => (
           <div key={name} className="cal-weekday">
             {name}
@@ -470,10 +476,10 @@ export function TasksCalendar({
             </button>
           );
         })}
-      </div>
+      </div>}
       <p className="cal-message">
         {message || 'Click a day to see it hour by hour and set things for you or your agents. Saved on this PC until the server has a calendar.'}
-        {!supportsV2(catalog) && ` ${UPGRADE_REASON}`}
+
       </p>
     </section>
   );

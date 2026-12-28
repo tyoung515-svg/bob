@@ -10,6 +10,19 @@ PROVIDER_LABELS = {
 TOOL_CAPABLE_BACKENDS = frozenset({'deepseek_v4_flash', 'glm_5_3', 'glm_5_3_flash_or',
                                   'qwen_research', 'qwen_cloud', 'openai_codex'})
 SUBSCRIPTIONS = frozenset({'openai_codex', 'claude_code', 'codex_code', 'agy_code', 'kimi_code'})
+CLAUDE_EFFORTS = ('low', 'medium', 'high', 'xhigh')
+# Codex CLI 0.171.0, `codex debug models --bundled`.
+CODEX_EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max', 'ultra')
+
+
+def effort_choices(backend, model=None, *, row=None):
+    # The alternate PC seat is an internal Agent Services transport. Ordinary
+    # Claude Code chat uses the validated CLI invocation instead.
+    if backend == 'claude_code':
+        return CLAUDE_EFFORTS
+    if backend in {'openai_codex', 'codex_code'}:
+        return tuple((row or {}).get('reasoning_efforts', {}).get(model, CODEX_EFFORTS))
+    return ()
 
 
 def provider_label(row):
@@ -39,13 +52,16 @@ def with_choices(row, *, observations=None):
 
 def validate_pin(rows, backend, model):
     """A supplied model must be in the advertised choices, before any dispatch."""
+    from core.backends.provider_failure import ModelChoiceError, unavailable_code
     row = next((r for r in rows if isinstance(r, dict) and r.get('backend') == backend), None)
     if row is None:
-        raise ValueError(f'{backend} is not configured in this lane.')
+        raise ModelChoiceError(f'{backend} is not configured in this lane.', failure_code='model_missing')
     choices = row.get('choices') if isinstance(row.get('choices'), list) else with_choices(row)['choices']
     if model and model not in {c['model'] for c in choices}:
-        raise ValueError(f'The model "{model}" is not offered by {provider_label(row)}.')
+        raise ModelChoiceError(f'The model "{model}" is not offered by {provider_label(row)}.',
+                               failure_code='model_offline' if backend == 'local' and not choices else 'model_missing')
     if not row.get('available'):
-        raise ValueError(f"{provider_label(row)} is unavailable: " + str(
-            row.get('reason') or row.get('unavailable_reason') or 'provider unavailable'))
+        reason = row.get('reason') or row.get('unavailable_reason') or 'provider unavailable'
+        raise ModelChoiceError(f"{provider_label(row)} is unavailable: {reason}",
+                               failure_code=unavailable_code(backend, reason))
     return row

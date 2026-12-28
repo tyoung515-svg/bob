@@ -9,6 +9,7 @@ import base64
 import errno
 import hashlib
 import json
+from datetime import datetime, timezone
 import os
 from pathlib import Path, PureWindowsPath
 import re
@@ -264,6 +265,8 @@ class Snapshots:
             if next_cursor is None:
                 next_cursor = secrets.token_urlsafe(32)
                 entry['cursors'][next_cursor] = end
+        elif offset == 0:
+            self.entries.pop(entry['id'])
         return {'items': entry['rows'][offset:end], 'next_cursor': next_cursor,
                 'snapshot': entry['id'], 'coverage': entry['coverage']}
 
@@ -358,7 +361,8 @@ def browse_file(lane_root, attachment, scope, path='', *, offset=0, max_bytes=MA
                         if not scope_allows(scope, target / item.name):
                             continue
                         entries.append({'name': item.name, 'path': '/'.join((*parts, item.name)),
-                                        'dir': stat.S_ISDIR(meta.st_mode), 'size': meta.st_size})
+                                        'dir': stat.S_ISDIR(meta.st_mode), 'size': meta.st_size,
+                                        'modified_at': datetime.fromtimestamp(meta.st_mtime, timezone.utc).isoformat()})
                     except (ResourceError, OSError):
                         continue
             return sorted(entries, key=lambda r: (not r['dir'], r['name']))

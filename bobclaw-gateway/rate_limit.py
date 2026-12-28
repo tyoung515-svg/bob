@@ -88,7 +88,11 @@ def make_rate_limit_middleware(
 
     @web.middleware
     async def rate_limit_middleware(request: web.Request, handler):
-        if _is_bypassed(request.path):
+        from channel_auth import DOOR_ROUTES, is_app
+        # Auth has already checked the door credential and excluded device requests.
+        if _is_bypassed(request.path) or (
+            is_app(request.get("user", {})) and (request.method, request.path) in DOOR_ROUTES
+        ):
             return await handler(request)
 
         if logger.isEnabledFor(logging.DEBUG):

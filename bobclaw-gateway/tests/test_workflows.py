@@ -222,12 +222,15 @@ def test_broker_hello_advertises_expired_history_and_again(broker):
     assert result['operations']['workflows.propose_again']==operations['workflows.propose_again']
 
 
-def test_watch_replay_tags_and_disconnect_does_not_stop(broker):
+@pytest.mark.parametrize('kind',['chat','token'])
+def test_watch_replay_tags_and_disconnect_does_not_stop(broker,kind):
     module,b,sink=broker
     seq=9007199254740993
-    event={'run_id':'run-1','seq':str(seq),'revision':str(seq),'at':'2026-11-16T00:00:00Z','kind':'chat',
+    event={'run_id':'run-1','seq':str(seq),'revision':str(seq),'at':'2026-11-16T00:00:00Z','kind':kind,
            'stage_key':'work','conversation_id':'conversation-1','request_id':'request-1',
-           'payload':{'name':'chunk','data':{'content':'Built','model':'fixture','backend':'fixture'}}}
+           'payload':{'content':'Built','model':'fixture','backend':'fixture'}}
+    if kind=='chat':
+        event['payload']={'name':'chunk','data':event['payload']}
     b.op_workflows=Mock(side_effect=[{'events':[event,event],'next_seq':str(seq),'has_more':True},module.BrokerError('offline')])
     stop=threading.Event(); b._workflow_watches['run-1']=stop
     b._watch_workflow('run-1',seq-1,stop)
@@ -235,7 +238,20 @@ def test_watch_replay_tags_and_disconnect_does_not_stop(broker):
     data=sink.event.call_args_list[1].args[1]
     assert data['event_seq']==str(seq) and data['request_id']=='request-1' and data['conversation_id']=='conversation-1'
     assert data['source']=='workflow' and data['stage_key']=='work'
+    assert data['content']=='Built'
     assert all(x.args[0]=='events' for x in b.op_workflows.call_args_list)
+
+
+def test_watch_success_reconciles_stage_conversation(broker):
+    module,b,sink=broker
+    event={'run_id':'run-1','seq':1,'revision':1,'at':'2026-11-22T00:00:00Z','kind':'stage_state',
+           'stage_key':'work','conversation_id':'conversation-1','request_id':'request-1',
+           'payload':{'stage':{'state':'succeeded'}}}
+    b.op_workflows=Mock(side_effect=[{'events':[event]},module.BrokerError('offline')])
+    stop=threading.Event(); b._workflow_watches['run-1']=stop
+    b._watch_workflow('run-1',0,stop)
+    assert [x.args[0] for x in sink.event.call_args_list]==['workflow_event','complete','workflow_connection']
+    assert sink.event.call_args_list[1].args[1]['request_id']=='request-1'
 
 
 def test_unwatch_has_no_run_mutation(broker):

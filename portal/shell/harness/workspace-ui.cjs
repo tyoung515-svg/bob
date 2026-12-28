@@ -210,6 +210,8 @@ async function mount(state) {
   const chatTab = byText('[role="tab"]', "Agents");
   const workspaceTab = byText('[role="tab"]', "Workspace");
   assert.ok(!!(chatTab && workspaceTab), "Chat and Workspace are sibling tabs in the real app");
+  assert.equal(byText('[role="tab"]', "Home").getAttribute("aria-selected"), "true");
+  await click(chatTab);
   assert.equal(chatTab.getAttribute("aria-selected"), "true");
   assert.ok(workspace() === null, "Workspace is not mounted before it is opened");
   const draft = document.querySelector(".portal-body #composer");
@@ -245,7 +247,7 @@ async function mount(state) {
     "start sends only contract keys and the default four-call budget; no owner, path or principal");
   pass("a fresh form starts with the written four-call budget (C8)");
   assert.ok(/^ws-[A-Za-z0-9]{8,}$/.test(key));
-  assert.ok(workspace().textContent.includes("timeout_no_reply"), "unknown start outcome is shown verbatim");
+  assert.ok(workspace().textContent.includes("Bob did not reply in time"), "the missing reply is explained");
   const resend = byText("button", "Resend same request");
   assert.ok(!!(resend), "resend is offered after an unknown outcome");
   await click(resend);
@@ -510,27 +512,27 @@ async function mount(state) {
     state6.auditFailAt = (state6.auditCalls || 0) + 1;
     await click(byText("button", "Approve"));
     await settle(60);
-    assert.ok(workspace().textContent.includes("proposal_preimage_changed"), "the approve refusal is still visible after its read-back");
-    assert.ok(action().includes("refused") && action().includes("proposal_preimage_changed"), "the approve refusal is shown as the action's outcome");
+    assert.ok(workspace().textContent.includes("changed since the job read it"), "the approve refusal is still visible after its read-back");
+    assert.ok(action().includes("refused") && action().includes("changed since the job read it"), "the approve refusal is shown as the action's outcome");
     assert.ok(workspace().textContent.includes("audit read timed out"), "the failed read-back is reported separately");
     // 2. A successful read-back clears the READ fault, never the action fault.
     await click(byText("button", "Retry"));
     await settle(60);
     assert.ok(!workspace().textContent.includes("audit read timed out"), "the read fault clears on a successful read");
-    assert.ok(action().includes("proposal_preimage_changed"), "a successful read-back does not erase the rejected approval");
+    assert.ok(action().includes("changed since the job read it"), "a successful read-back does not erase the rejected approval");
     // 3. Bound to the job: not shown under B, still there back on A.
     await openJob("Job B");
-    assert.ok(!workspace().textContent.includes("proposal_preimage_changed"), "A's decision outcome is not shown under B");
+    assert.ok(!workspace().textContent.includes("changed since the job read it"), "A's decision outcome is not shown under B");
     await openJob("Job A");
     await until(() => byText("button", "Approve"), "proposal shown again");
-    assert.ok(action().includes("proposal_preimage_changed"), "A's write receipt is retained across navigation");
+    assert.ok(action().includes("changed since the job read it"), "A's write receipt is retained across navigation");
 
     // 4. Unknown outcome, read-back still undecided: the uncertainty stays.
     await click(byText("button", "Approve"));
     await settle(60);
-    assert.ok(action().includes("outcome unknown") && action().includes("timeout_no_reply"), "an unknown write outcome is shown");
+    assert.ok(action().includes("outcome unknown") && action().includes("Bob did not reply in time"), "an unknown write outcome is shown");
     assert.ok(action().includes("no decision"), "an undecided read-back does not resolve the unknown outcome");
-    assert.ok(!action().includes("proposal_preimage_changed"), "the receipt is the latest attempt's");
+    assert.ok(!action().includes("changed since the job read it"), "the receipt is the latest attempt's");
     assert.equal(decides()[1].request_key, decides()[0].request_key, "the retry of the same decision reuses its key");
 
     // 5. Unknown outcome that DID land: resolved only by the matching decision.
@@ -582,7 +584,7 @@ async function mount(state) {
     // (a) a gateway 502 after dispatch is ambiguous, not a refusal.
     const r1 = await driveStart(startState({ code: "gateway_http_502", detail: "gateway answered 502", hint: "" }));
     assert.ok(r1.text.includes("Outcome unknown"), "a gateway_http_502 start is shown as outcome unknown");
-    assert.ok(r1.text.includes("gateway_http_502"), "the ambiguous start names its code");
+    assert.ok(r1.text.includes("The server could not get a reply"), "the ambiguous start explains the failure");
     assert.ok(!r1.text.includes("Refused"), "a gateway_http_502 start is not labelled a refusal");
     await flush(() => r1.app.root.unmount());
 
@@ -711,14 +713,14 @@ async function mount(state) {
   {
     const app = await openWorkspaceJob(freshState({ decideFaults: [{ code: 'owner_portal_required', detail: 'owner_portal_required' }] }));
     await click(byText('button', 'Approve')); await settle();
-    assert.ok(workspace().textContent.includes('owner_portal_required') && document.querySelector('[aria-label="Decision request"]').textContent.includes('refused'), 'server owner denial survives read-back');
+    assert.ok(workspace().textContent.includes('Only the owner can do this') && document.querySelector('[aria-label="Decision request"]').textContent.includes('refused'), 'server owner denial survives read-back');
     await flush(() => app.root.unmount());
   }
   pass('S43f: owner proof, recorded decision, no apply, non-owner/agent controls and server denial');
 
   {
     const app = await openWorkspaceJob(freshState({ foreignJob: JOB }));
-    assert.ok(workspace().textContent.includes('not_found'), 'foreign-resource denial is shown without a fabricated row');
+    assert.ok(workspace().textContent.includes('Bob could not find that item'), 'foreign-resource denial is shown without a fabricated row');
     assert.equal(document.querySelector('article[aria-label="Job"]') === null, true);
     await flush(() => app.root.unmount());
   }

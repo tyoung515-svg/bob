@@ -1,3 +1,4 @@
+import { portalMessage } from './portal-protocol';
 import type { NativeInvoke } from '../workbench/workbench-client';
 import type { ServerRoot, ServerEntry, ServerFileChunk } from './portal-protocol';
 
@@ -64,5 +65,5 @@ export async function readServerText(client: IdeClient, attachment: string, path
 }
 
 export function errorText(error: unknown): string {
-  return typeof error === 'string' ? error : error instanceof Error ? error.message : String(error);
+  return portalMessage(error);
 }

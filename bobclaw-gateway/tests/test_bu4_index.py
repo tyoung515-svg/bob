@@ -133,7 +133,7 @@ async def test_every_stored_row_is_indexed_after_reply(indexed, monkeypatch, mod
     assert [r['seq'] for r in rows] == list(range(len(rows)))
     assert [json.loads(r['parents_json']) for r in rows] == [
         [] if i == 0 else [rows[i-1]['message_id']] for i in range(len(rows))]
-    assert len(rows) == (1 if mode in {'http_failure', 'transport_failure'} else 2 + questions * 2)
+    assert len(rows) == 2 + questions * 2
 
     if mode == 'normal':
         tokens = (memory_tool_user_id.set('owner'), memory_tool_conversation_id.set(str(uuid4())),

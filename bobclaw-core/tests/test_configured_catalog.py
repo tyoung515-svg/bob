@@ -72,8 +72,15 @@ async def test_surface_membership_a_b_c(lane, monkeypatch, case, backends, defau
     registry = get_registry()
     request = SimpleNamespace(app={server.FACES_KEY: registry, server.ROUTER_KEY: router}, query={})
     faces = decoded(await server.list_faces(request))
-    assert [f["id"] for f in faces] == ([] if case == "a" else ["assistant", "builder", "fixer", "orchestrator", "planner", "researcher", "reviewer"])
-    assert {f["preferred_backend"] for f in faces} == ({default} if default else set())
+    # BU22 keeps every configured agent visible so unavailable defaults can be
+    # inspected and assignments can be selected without changing the lane default.
+    assert [f["id"] for f in faces] == ["assistant", "builder", "fixer", "orchestrator", "planner", "researcher", "reviewer"]
+    assert {f["preferred_backend"] for f in faces} == {default or ''}
+    from core.agent_models import view as agent_models_view
+    model_rows = agent_models_view([b.row() for b in configured.backends.values()], registry)
+    assert len(model_rows['agents']) == 7
+    if case == 'a':
+        assert all(not row['runnable'] for row in model_rows['agents'])
     palette = decoded(await server.list_backends_endpoint(request))
     assert palette["roles"] == ["apex", "worker", "critic"]
     assert [b["backend"] for b in palette["items"]] == backends
@@ -91,7 +98,7 @@ async def test_surface_membership_a_b_c(lane, monkeypatch, case, backends, defau
                                                 [["lane-anthropic-model"], ["lane-deepseek-model"]])
     view = decoded(await server.routing_view(request))
     assert view["teams"] == []
-    assert {f["resolved_backend"] for f in view["faces"]} == ({default} if default else set())
+    assert {f["resolved_backend"] for f in view["faces"]} == {default}
     assert all(f["escalation_chain"] == [] for f in view["faces"])
     assert teams.list_teams() == teams.list_profiles() == []
     assert teams.load_profile("cloud-heavy") is None
@@ -102,8 +109,7 @@ async def test_surface_membership_a_b_c(lane, monkeypatch, case, backends, defau
     assert "minimax" not in team_proposer._palette_line()
     bridge_request = SimpleNamespace(app={bob_bridge.FACES_KEY: registry})
     bridge = decoded(await bob_bridge.models(bridge_request))
-    assert [m["id"] for m in bridge["data"]] == ([] if case == "a" else
-        ["bob", "bob-assistant", "bob-builder", "bob-fixer", "bob-orchestrator", "bob-planner", "bob-researcher", "bob-reviewer"])
+    assert [m["id"] for m in bridge["data"]] == ["bob", "bob-assistant", "bob-builder", "bob-fixer", "bob-orchestrator", "bob-planner", "bob-researcher", "bob-reviewer"]
     out = await route_node({"task": "hello", "face_id": "assistant"})
     assert out.get("backend") == default
     assert ("Setup required" in out["error"]) if case == "a" else out.get("error") is None
@@ -177,7 +183,9 @@ async def test_local_catalog_requires_chat_models(lane):
     from core.faces.registry import get_registry
     cfg = configure(lane, "a", OLLAMA_URL="http://127.0.0.1:12001", BOB_LANE_DEFAULT_BACKEND="local")
     registry = get_registry()
-    assert registry.list_faces() == []
+    assert len(registry.list_faces()) == 7
+    from core.agent_models import view
+    assert all(not row['runnable'] for row in view([], registry)['agents'])
     discover = AsyncMock(return_value=[])
     router = SimpleNamespace(discover=discover)
     assert await lc.catalog(router) == []
@@ -190,7 +198,7 @@ async def test_local_catalog_requires_chat_models(lane):
                              LocalBackendInfo("household", "http://127.0.0.1:9999", ["unpermitted-model"])]
     rows = await lc.catalog(router)
     assert len(rows) == 1 and rows[0]["models"] == ["chat-model"]
-    assert len(registry.list_faces()) == 3
+    assert len(registry.list_faces()) == 7
     assert cfg.default_error() is None
 
 
@@ -335,3 +343,66 @@ def test_lapsed_and_missing_models_stay_visible(lane):
     assert cfg.backends["claude_api"].reason == "entitlement_lapsed"
     assert cfg.backends["deepseek_v4_flash"].reason == "model_configuration_required"
     assert cfg.default_error()
+
+
+@pytest.mark.asyncio
+async def test_linked_pc_relay_offers_a_default_model_and_stays_listed_when_idle(lane):
+    """LT3: LOCAL_URL is the desktop app's relay; the row carries a model the picker can pin."""
+    from core.backends.local_router import LocalBackendInfo
+    relay = "http://127.0.0.1:11500"
+    cfg = configure(lane, "a", LOCAL_URL=relay, PREFERRED_LOCAL_MODEL="qwen3:4b",
+                    BOB_LANE_DEFAULT_BACKEND="local")
+    # Before any probe the row already offers the owner's model (set-default, pins).
+    assert cfg.backends["local"].model == "qwen3:4b" and cfg.backends["local"].available
+    assert cfg.require("local", "qwen3:4b").backend == "local"
+    discover = AsyncMock(return_value=[LocalBackendInfo("local", relay, ["Qwen3.5-9B", "qwen3:4b", "bge-m3"])])
+    rows = await lc.catalog(SimpleNamespace(discover=discover))
+    assert [(r["backend"], r["model"], r["models"], r["available"]) for r in rows] == [
+        ("local", "qwen3:4b", ["Qwen3.5-9B", "qwen3:4b"], True)]
+    # Nothing running on the PC: still listed, unavailable, saying where to fix it.
+    discover.return_value = []
+    rows = await lc.catalog(SimpleNamespace(discover=discover))
+    assert len(rows) == 1 and rows[0]["available"] is False
+    assert "Local tab" in rows[0]["unavailable_reason"]
+    with pytest.raises(lc.LaneConfigurationError, match="Local tab"):
+        lc.get_lane().require("local")
+    # The chosen model stopped but another runs: offer what runs.
+    discover.return_value = [LocalBackendInfo("local", relay, ["Qwen3.5-9B"])]
+    rows = await lc.catalog(SimpleNamespace(discover=discover))
+    assert rows[0]["model"] == "Qwen3.5-9B" and rows[0]["available"]
+
+
+def test_local_default_prefers_the_owner_choice():
+    assert lc.local_default(["a", "b"], "b") == "b"
+    assert lc.local_default(["org/Qwen3-4B", "b"], "qwen3") == "org/Qwen3-4B"
+    assert lc.local_default(["a", "b"], "") == "a"
+    assert lc.local_default([], "x") is None
+
+
+@pytest.mark.asyncio
+async def test_a_linked_pc_model_is_tool_capable_in_a_seat(lane, monkeypatch):
+    """2026-12-02: a local model in an agent's seat gets that agent's tools through the relay."""
+    from core.backends.local_router import LocalBackendInfo
+    from core.backends import _lc_openai
+    from core.backends.provider_failure import ReplyError
+    from core.config import config
+    relay = "http://127.0.0.1:11500"
+    configure(lane, "a", LOCAL_URL=relay, PREFERRED_LOCAL_MODEL="qwen3:4b", BOB_LANE_DEFAULT_BACKEND="local")
+    monkeypatch.setattr(config, "LOCAL_URL", relay)
+    monkeypatch.setattr(config, "PREFERRED_LOCAL_MODEL", "qwen3:4b")
+    discover = AsyncMock(return_value=[LocalBackendInfo("local", relay, ["Qwen3.5-9B", "qwen3:4b"])])
+    rows = await lc.catalog(SimpleNamespace(discover=discover))
+    assert rows[0]["tool_capable"] is True
+    assert rows[0]["label"] == "This PC / qwen3:4b" and rows[0]["model_identity"] == "local/qwen3:4b"
+    assert _lc_openai.tool_backend("local")
+    chat = _lc_openai.build_chat_openai("local", model_override="Qwen3.5-9B")
+    assert chat.model_name == "Qwen3.5-9B" and str(chat.openai_api_base).rstrip("/") == relay + "/v1"
+    assert _lc_openai.build_chat_openai("local").model_name == "qwen3:4b"
+    monkeypatch.setattr(config, "PREFERRED_LOCAL_MODEL", "")
+    with pytest.raises(ReplyError, match="isn’t running on the PC"):
+        _lc_openai.build_chat_openai("local")
+    # An older local URL (Ollama, LM Studio) without the app's relay stays text-only.
+    monkeypatch.setattr(config, "LOCAL_URL", "")
+    assert not _lc_openai.tool_backend("local")
+    defs = lc.agent_service_definitions(rows)
+    assert any(v.get("model_identity") == "local/qwen3:4b" for v in defs["models"].values())

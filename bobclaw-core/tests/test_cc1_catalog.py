@@ -46,9 +46,9 @@ async def test_claude_enrollment_requires_signin_and_selection(lane, signed, sel
         assert row['available'] is True and row['tool_capable'] is True
         lc.require_backend('claude_code', 'opus')  # admitted: does not raise
         specs = lc.agent_service_definitions(rows)['models']
-        spec, = specs.values()
-        assert spec['enabled'] is True and spec['model'] == 'opus'
-        assert 'reported_model_names' not in spec  # CC2 must observe names, never invent them.
+        # BU22 assignments can select every advertised Claude alias in a stage.
+        assert {spec['model'] for spec in specs.values()} == set(MODELS)
+        assert all(spec['enabled'] is True and 'reported_model_names' not in spec for spec in specs.values())
 
 
 @pytest.mark.asyncio

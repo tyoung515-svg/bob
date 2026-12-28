@@ -40,6 +40,9 @@ def notify_text(item: dict) -> str:
     "⏳ Approval pending: <kind> — <summary> — decide in the TUI"; the summary
     segment is omitted when the approval carries no details.
     """
+    if item.get("about"):
+        from .phone_cards import render_about
+        return render_about(item["about"]) + "\nDecide in the app."
     kind = str(item.get("action_type") or "?")
     text = f"⏳ Approval pending: {kind}"
     summary = _summary(item.get("details"))

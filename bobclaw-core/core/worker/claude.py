@@ -16,6 +16,7 @@ MAX_URL = 8192
 def environment(config, home):
     return {'PATH': '/usr/local/bin:/usr/bin:/bin', 'HOME': str(home),
             'CLAUDE_CONFIG_DIR': str(config), 'TMPDIR': str(home),
+            'CLAUDE_CODE_PROMPT_CACHE_TTL': '1h',
             'DISABLE_AUTOUPDATER': '1',
             'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1',
             'ENABLE_CLAUDEAI_MCP_SERVERS': 'false'}

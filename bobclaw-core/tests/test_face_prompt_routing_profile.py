@@ -22,11 +22,15 @@ from test_configured_catalog import lane, configure
 from core.tools.pc_tools import PC_TOOL_NAMES
 
 from core.tools.workflows import WORKFLOW_TOOLS
+from core.tools.inspection import INSPECTION_TOOLS
+from core.agent_models import TOOL_NAMES as MODEL_TOOL_NAMES
+UNIVERSAL = {"result_read", "calc", "units", "datetime_calc", "count"}
 EXPECTED_TOOLS = {t.name for t in WORKFLOW_TOOLS} | set(PC_TOOL_NAMES) | {
-    "bob_guide", "memory_save", "memory_recall", "web_search", "web_fetch", "pipe_call", "ask_operator",
+    "bob_guide", "memory_save", "memory_recall", "web_search", "web_fetch", "pipe_call", "ask_operator", "result_read", "skill_manage", "delegate", "calc", "units", "datetime_calc", "count",
     "list_backends", "create_project", "create_team", "skill_list", "skill_view", "get_server_time",
     "conv_search", "conv_expand", "conversations_find", "conversations_read", "memory_retire", "memory_correct",
-}
+    "handoff_status",
+} | {t.name for t in INSPECTION_TOOLS} | set(MODEL_TOOL_NAMES)
 
 
 @pytest.fixture
@@ -67,7 +71,8 @@ async def test_workflow_context_binds_only_verified_invocation_and_resets(config
         def bind_tools(self, tools): return self
         async def ainvoke(self, messages):
             self.rounds += 1
-            return (AIMessage(content='', tool_calls=[{'name': 'workflows_catalog', 'args': {}, 'id': 'workflow-call'}])
+            return (AIMessage(content='', tool_calls=[{'name': 'bob_tool_call',
+                'args': {'name': 'workflows_catalog'}, 'id': 'workflow-call'}])
                 if self.rounds == 1 else AIMessage(content='Catalog checked.'))
     model = Model()
     monkeypatch.setattr(execute, '_build_tool_model', lambda *args, **kwargs: model)
@@ -95,7 +100,10 @@ def card_from(contents):
 @pytest.mark.parametrize('face', ['assistant', 'planner'])
 async def test_native_prompt_once_each_call_and_never_persisted(configured, monkeypatch, face):
     captures, bound = [], []
-    expected_tools = EXPECTED_TOOLS - ({"memory_retire", "memory_correct"} if face == "planner" else set())
+    expected_tools = EXPECTED_TOOLS - ({"memory_retire", "memory_correct"} | set(MODEL_TOOL_NAMES)
+                                       if face == "planner" else set())
+    core = set(get_default_registry().get_face(face).core_tools)
+    helpers = {"bob_tool_call", "bob_tool_definitions"}
 
     class Transport:
         def bind_tools(self, tools):
@@ -118,7 +126,7 @@ async def test_native_prompt_once_each_call_and_never_persisted(configured, monk
     result = await execute.execute_node(state)
     prompt = get_default_registry().get_system_prompt(face)
     assert result.get("error") is None
-    assert len(captures) == 2 and set(bound) == expected_tools
+    assert len(captures) == 2 and set(bound) == core | helpers | UNIVERSAL
     for contents in captures:
         assert sum(s.count(prompt) for s in contents) == 1
         assert contents[0] == prompt
@@ -126,7 +134,7 @@ async def test_native_prompt_once_each_call_and_never_persisted(configured, monk
         assert "PROJECT_MARKER" in str(contents) and "RECALL_MARKER" in str(contents)
         assert "HISTORY_MARKER" in str(contents)
         card = card_from(contents)
-        assert set(card["native_tools"]) == expected_tools
+        assert {row.split("(", 1)[0] for row in card["tools"]["catalog"].splitlines() if not row.startswith("## ")} | core | UNIVERSAL == expected_tools
         assert card["chat_pipe_operations"] == sorted(PIPE_OPERATIONS)
         assert card["selected_backend"] == "deepseek_v4_flash"
         assert card["worker_dispatch_exposed"] is False
@@ -151,7 +159,7 @@ async def test_plain_stream_prompt_once(configured, monkeypatch, backend):
     prompt = get_default_registry().get_system_prompt("reviewer")
     assert result.get("error") is None and captured[0] == prompt
     assert sum(s.count(prompt) for s in captured) == 1
-    assert card_from(captured)["native_tools"] == []
+    assert card_from(captured)["tools"]["bound_count"] == 0
 
 
 @pytest.mark.asyncio
@@ -481,7 +489,9 @@ async def test_card_uses_bound_tools_after_permission_check(configured, monkeypa
     monkeypatch.setattr(execute, "_build_tool_model", lambda backend: Transport())
     result = await execute.execute_node(turn())
     assert result.get("error") is None
-    assert bound == card_from(captured)["native_tools"] == ["skill_view"]
+    assert bound == ["skill_view"]
+    assert card_from(captured)["tools"]["bound_count"] == 1
+    assert card_from(captured)["tools"]["catalog_count"] == 0
     assert card_from(captured)["chat_pipe_operations"] == []
 
 
@@ -516,7 +526,7 @@ async def test_interactive_fanout_worker_prompt_and_internal_worker_exclusion(co
         assert result["worker_results"][0]["status"] == "ok"
         contents = [m["content"] for m in send.call_args.args[0]]
         assert contents[0] == prompt and sum(s.count(prompt) for s in contents) == 1
-        assert card_from(contents)["native_tools"] == []
+        assert card_from(contents)["tools"]["bound_count"] == 0
         assert prompt not in str(result)
     await worker.worker_node(dict(task="internal work", face_id="assistant", backend="deepseek_v4_flash"))
     assert send.call_args.args[0] == [{"role": "user", "content": "internal work"}]

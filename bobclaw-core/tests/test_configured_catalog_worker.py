@@ -72,8 +72,15 @@ async def test_surface_membership_a_b_c(lane, monkeypatch, case, backends, defau
     registry = get_registry()
     request = SimpleNamespace(app={server.FACES_KEY: registry, server.ROUTER_KEY: router}, query={})
     faces = decoded(await server.list_faces(request))
-    assert [f["id"] for f in faces] == ([] if case == "a" else ["assistant", "builder", "fixer", "orchestrator", "planner", "researcher", "reviewer"])
-    assert {f["preferred_backend"] for f in faces} == ({default} if default else set())
+    # BU22 keeps every configured agent visible so unavailable defaults can be
+    # inspected and assignments can be selected without changing the lane default.
+    assert [f["id"] for f in faces] == ["assistant", "builder", "fixer", "orchestrator", "planner", "researcher", "reviewer"]
+    assert {f["preferred_backend"] for f in faces} == {default or ''}
+    from core.agent_models import view as agent_models_view
+    model_rows = agent_models_view([b.row() for b in configured.backends.values()], registry)
+    assert len(model_rows['agents']) == 7
+    if case == 'a':
+        assert all(not row['runnable'] for row in model_rows['agents'])
     palette = decoded(await server.list_backends_endpoint(request))
     assert palette["roles"] == ["apex", "worker", "critic"]
     assert [b["backend"] for b in palette["items"]] == backends
@@ -95,7 +102,7 @@ async def test_surface_membership_a_b_c(lane, monkeypatch, case, backends, defau
                                                 [["lane-anthropic-model"], ["lane-deepseek-model"]])
     view = decoded(await server.routing_view(request))
     assert view["teams"] == []
-    assert {f["resolved_backend"] for f in view["faces"]} == ({default} if default else set())
+    assert {f["resolved_backend"] for f in view["faces"]} == {default}
     assert all(f["escalation_chain"] == [] for f in view["faces"])
     assert teams.list_teams() == teams.list_profiles() == []
     assert teams.load_profile("cloud-heavy") is None
@@ -106,11 +113,11 @@ async def test_surface_membership_a_b_c(lane, monkeypatch, case, backends, defau
     assert "minimax" not in team_proposer._palette_line()
     bridge_request = SimpleNamespace(app={bob_bridge.FACES_KEY: registry})
     bridge = decoded(await bob_bridge.models(bridge_request))
-    assert [m["id"] for m in bridge["data"]] == ([] if case == "a" else
-        ["bob", "bob-assistant", "bob-builder", "bob-fixer", "bob-orchestrator", "bob-planner", "bob-researcher", "bob-reviewer"])
+    assert [m["id"] for m in bridge["data"]] == ["bob", "bob-assistant", "bob-builder", "bob-fixer", "bob-orchestrator", "bob-planner", "bob-researcher", "bob-reviewer"]
     out = await route_node({"task": "hello", "face_id": "assistant"})
     assert out.get("backend") == default
     assert ("Setup required" in out["error"]) if case == "a" else out.get("error") is None
+    assert out.get("error_type") == ("model_not_set_up" if case == "a" else None)
     assert configured.default_backend == default
     router.discover.assert_not_awaited()
     serialized = json.dumps([faces, palette, view, bridge])
@@ -181,7 +188,9 @@ async def test_local_catalog_requires_chat_models(lane):
     from core.faces.registry import get_registry
     cfg = configure(lane, "a", OLLAMA_URL="http://127.0.0.1:12001", BOB_LANE_DEFAULT_BACKEND="local")
     registry = get_registry()
-    assert registry.list_faces() == []
+    assert len(registry.list_faces()) == 7
+    from core.agent_models import view
+    assert all(not row['runnable'] for row in view([], registry)['agents'])
     discover = AsyncMock(return_value=[])
     router = SimpleNamespace(discover=discover)
     assert await lc.catalog(router) == []
@@ -194,7 +203,7 @@ async def test_local_catalog_requires_chat_models(lane):
                              LocalBackendInfo("household", "http://127.0.0.1:9999", ["unpermitted-model"])]
     rows = await lc.catalog(router)
     assert len(rows) == 1 and rows[0]["models"] == ["chat-model"]
-    assert len(registry.list_faces()) == 3
+    assert len(registry.list_faces()) == 7
     assert cfg.default_error() is None
 
 

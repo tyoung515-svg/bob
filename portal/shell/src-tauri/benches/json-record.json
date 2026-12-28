@@ -1,0 +1,18 @@
+{
+  "id": "json-record",
+  "title": "JSON output",
+  "kind": "json",
+  "description": "The answer must be valid JSON with the named keys. A ```json fence around it is allowed.",
+  "prompts": [
+    {
+      "messages": [{ "role": "user", "content": "Return a JSON object describing a fictional book with the keys title (string), author (string), year (number) and tags (array of strings). Reply with the JSON only." }],
+      "max_tokens": 4096,
+      "expect": { "keys": ["title", "author", "year", "tags"] }
+    },
+    {
+      "messages": [{ "role": "user", "content": "Extract the people from this sentence as a JSON object with the key people, an array of objects with name and age: \"Ana is 34, her brother Luis is 29 and their aunt Marta turned 61 last week.\" Reply with the JSON only." }],
+      "max_tokens": 4096,
+      "expect": { "keys": ["people"] }
+    }
+  ]
+}

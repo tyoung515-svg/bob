@@ -45,7 +45,7 @@ class SourceRead(SourceArgs):
     max_bytes: StrictInt = 65536
 
 
-class SourceSearch(SourceArgs):
+class SourceSearch(SourcePath):
     pattern: StrictStr
     glob: StrictStr = '*'
 
@@ -106,8 +106,13 @@ async def project_git(project_id: str) -> dict:
 
 @tool(args_schema=Args)
 async def bob_installation() -> dict:
-    """Read this install's safe agents/models, permission rules, skills, workflows, PC evidence and build version."""
-    return await call('bob_installation', {})
+    """Read the install profile, agents/models, skills, tool binding, workflows, PC status and phone links."""
+    from core.tools.surface import current_surface
+    result = await call('bob_installation', {})
+    surface = current_surface.get()
+    if surface is not None and 'error' not in result:
+        result = {**result, 'tool_surface': {**surface.describe(), 'guide_topic': 'tools'}}
+    return result
 
 
 @tool(args_schema=SourcePath)
@@ -123,9 +128,13 @@ async def bob_source_read(component: str, path: str, offset: int = 0, max_bytes:
 
 
 @tool(args_schema=SourceSearch)
-async def bob_source_search(component: str, pattern: str, glob: str = '*') -> dict:
-    """Search installed program text for a literal string, bounded to 2048 entries, four MiB and 100 matches."""
-    return await call('bob_source_search', dict(component=component,pattern=pattern,glob=glob))
+async def bob_source_search(component: str, pattern: str, glob: str = '*', path: str = '') -> dict:
+    """Search whole installed text files for a literal. Use a relative folder path or component-relative glob.
+
+    Limits: 4096 directory entries, 24 MiB total, 4 MiB per file and 100 matching lines per call.
+    If search_incomplete is set, remaining files or matches were not fully searched.
+    """
+    return await call('bob_source_search', dict(component=component,pattern=pattern,glob=glob,path=path))
 
 
 INSPECTION_TOOLS = [projects_list, project_read, project_files_list, project_files_read,

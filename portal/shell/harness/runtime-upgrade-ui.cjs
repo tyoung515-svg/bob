@@ -25,7 +25,7 @@ const card = () => document.querySelector('section');
 async function unmount() { await flush(() => root.unmount()); }
 (async () => {
   status = initial(); await mount();
-  assert.match(document.body.textContent, /BoB update available/);
+  assert.match(document.body.textContent, /Bob update available/);
   assert.equal(calls.filter(c => c.command === 'runtime_upgrade_start').length, 0, 'launch is read-only');
   await click('Upgrade'); assert.ok(button('Upgrade').disabled);
   assert.match(document.body.textContent, /Copying update/);
@@ -66,7 +66,7 @@ async function unmount() { await flush(() => root.unmount()); }
   await unmount();
   // A newer bundle next to that stale journal: the offer only, never the old phase or success text.
   status = { ...initial(), installed: { build_id: 'c5' }, bundled: { build_id: 'c6' }, upgrade: done };
-  await mount(); assert.match(text(), /BoB update available/); assert.ok(button('Upgrade'));
+  await mount(); assert.match(text(), /Bob update available/); assert.ok(button('Upgrade'));
   assert.doesNotMatch(text(), /Update complete|updated successfully|Reconnect to continue/);
   assert.equal(button('Reconnect'), undefined);
   // Pressing Upgrade before the new job has written its own journal still shows no stale success.
@@ -82,7 +82,7 @@ async function unmount() { await flush(() => root.unmount()); }
   // note while reconnecting fails, and retires it after the next successful reconnect.
   let reconnects = 0; const props = { onReconnect: () => { reconnects += 1; }, connected: 1 };
   status = { ...initial(), running: true, upgrade: { id: 'c4-c5', phase: 'health', outcome: 'running' } };
-  await mount(props); assert.match(text(), /Checking BoB health/); assert.equal(button('Reconnect'), undefined, 'no Reconnect while the update runs');
+  await mount(props); assert.match(text(), /Checking Bob health/); assert.equal(button('Reconnect'), undefined, 'no Reconnect while the update runs');
   status = { ...status, available: false, running: false, installed: { build_id: 'c5' }, upgrade: done };
   await click('Refresh update status');
   assert.match(text(), /Update complete/); assert.match(text(), /updated successfully\. Reconnect to continue\./);

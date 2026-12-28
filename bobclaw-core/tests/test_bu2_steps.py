@@ -119,7 +119,7 @@ async def test_stop_timeout_cancellation_and_unstored_answer_cannot_extend(step_
     result, calls = await run(step_turn, monkeypatch)
     assert len(calls) == 1 and result['step_extensions'] == 0
     assert result['stopped_reason'] == 'tool_round_limit'
-    assert 'before finishing' in result['messages'][-1]['content']
+    assert 'before finishing' in result['failure']['text']
     assert len(step_turn.pool.questions) == 1 and ask.pending_questions() == []
 
 
@@ -152,6 +152,9 @@ async def test_workflow_round_limit_never_asks(step_turn, monkeypatch):
     model = _FakeModel([_tool_call_response('get_server_time', 'one')])
     monkeypatch.setattr(execute, '_build_tool_model', lambda backend: model)
     workflow = SimpleNamespace(summary=False, round_limit=1, messages=lambda messages, tools: messages,
+        filter_tools=lambda tools: tools, skill_summaries=lambda registry: [], begin_tool_reply=lambda: None,
+        finish_tool_reply=lambda *a, **k: None, tool_succeeded=lambda *a, **k: None, repairing=False,
+        last_refusal=None, refusals=0, refusal_reason=None, final_text=None,
         model_call=lambda model, messages: model.ainvoke(messages),
         before_tool=AsyncMock(), tool_result=AsyncMock())
     token = current.set(workflow)

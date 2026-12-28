@@ -123,4 +123,7 @@ export function createLibraryStore(invoke: NativeInvoke) {
   };
 }
 
-export type LibraryStore = ReturnType<typeof createLibraryStore>;
+export type LibraryStore = ReturnType<typeof createLibraryStore> & {
+  saveResult?:(project:string)=>Promise<void>;
+  canSaveResult?:()=>boolean;
+};

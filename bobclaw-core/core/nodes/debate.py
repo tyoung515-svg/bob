@@ -66,6 +66,7 @@ async def _commit(state: dict, *, cost_usd: float, error: "str | None" = None) -
     out: dict = {"council_cost_usd": cost_usd}
     if error is not None:
         out["error"] = error
+        out["error_type"] = "budget_used"  # only the cost ceiling comes this way
     pending = state.get("council_pending_answer") or {}
     if pending.get("content"):
         from core.nodes.synthesize import emit_synthesis
@@ -117,7 +118,7 @@ async def debate_converge_node(state: dict) -> dict:
     # ── Cost ceiling — fail loud BEFORE spending another round ───────────────
     if not converged:
         projected = cost_after + DEBATE_ROUND_USD
-        if cost_after >= max_usd or projected > max_usd:
+        if max_usd is not None and (cost_after >= max_usd or projected > max_usd):
             msg = (f"Council debate cost ceiling reached (${cost_after:.2f} spent, "
                    f"ceiling ${max_usd:.2f}); returning the best answer so far.")
             logger.warning("debate ceiling breach: %s", msg)

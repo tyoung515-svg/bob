@@ -50,7 +50,8 @@ async def test_claude_aliases_labels_and_stage_default(lane, monkeypatch):
     assert labels['sonnet'] == 'sonnet · claude-sonnet-full'
     for alias in MODELS:
         assert lc.get_lane().require('claude_code', alias).model == 'opus'
-    assert [s['model'] for s in lc.agent_service_definitions([row])['models'].values()] == ['opus']
+    # BU22 uses the same offered aliases for per-agent workflow assignments.
+    assert {s['model'] for s in lc.agent_service_definitions([row])['models'].values()} == set(MODELS)
 
 
 @pytest.mark.asyncio
@@ -146,7 +147,8 @@ async def test_invalid_pin_is_refused_before_auth_or_provider(auth_lane, monkeyp
         json=AsyncMock(return_value={'conversation_id': 'fixture',
         'content': 'test', 'backend': 'openai_codex', 'model': 'invented'}))
     response = await server.chat(request)
-    assert response.status == 400 and json.loads(response.text)['message'] == sentence
+    assert response.status == 400 and json.loads(response.text)['failure']['code'] == 'model_missing'
+    assert 'invented' not in response.text
 
 
 @pytest.mark.asyncio

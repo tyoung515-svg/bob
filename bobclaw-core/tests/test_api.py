@@ -1032,14 +1032,16 @@ async def test_history_injection_still_produces_message_complete(
     async def fake_discover():
         return [LocalBackendInfo("ollama", "http://x", ["gemma-4-27b"])]
 
-    async def fake_chat(messages, model=None, backend=None):
-        yield "acknowledged"
+    async def fake_stream(messages, backend, model, writer, **kw):
+        writer({"type": "token", "content": "acknowledged"})
+        return "acknowledged"
 
     from core.nodes import execute as execute_mod
     from core.nodes import route as route_mod
 
     monkeypatch.setattr(execute_mod._router, "discover", fake_discover)
-    monkeypatch.setattr(execute_mod._router, "chat", fake_chat)
+    monkeypatch.setattr(execute_mod, "_is_tool_enabled", lambda *a: False)
+    monkeypatch.setattr(execute_mod, "_stream_and_collect", fake_stream)
     monkeypatch.setattr(route_mod._router, "discover", fake_discover)
 
     history = [

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { NativeInvoke } from '../workbench/workbench-client';
-import { toPortalError } from './portal-protocol';
+import { portalMessage } from './portal-protocol';
 
 export type EmbedderModel = '4b' | '0.6b';
 export type EmbedderStatus = {
@@ -56,7 +56,7 @@ export function EmbedderSetup({ invoke, onContinue }: {
         if (!touched.current) setModel(pending(next) && next.setup ? next.setup.model
           : configuredModel(next) ?? next.recommended_model);
         if (pending(next)) timer = setTimeout(() => void poll(), 1500);
-      } catch (reason) { if (alive.current) { setStatus(null); setError(toPortalError(reason).detail); } }
+      } catch (reason) { if (alive.current) { setStatus(null); setError(portalMessage(reason)); } }
     };
     void poll();
     return () => { alive.current = false; if (timer) clearTimeout(timer); };
@@ -74,7 +74,7 @@ export function EmbedderSetup({ invoke, onContinue }: {
         next = await invoke<EmbedderStatus>('runtime_embedder_status');
         if (alive.current) setStatus(next);
       }
-    } catch (reason) { if (alive.current) setError(toPortalError(reason).detail); }
+    } catch (reason) { if (alive.current) setError(portalMessage(reason)); }
     finally {
       running.current = false;
       if (alive.current) { setBusy(false); window.dispatchEvent(new Event('bob:embedder-status')); }
@@ -102,7 +102,7 @@ export function EmbedderSetup({ invoke, onContinue }: {
       {option('0.6b', 'Uses fewer resources; a good starting point on most PCs.')}
       {option('4b', 'Uses more resources; a higher retrieval-quality option.')}
     </fieldset>
-    <p>Bob downloads the selected weights from Hugging Face and checks their SHA256. Model size and vector size are different: BoB&apos;s own recall quality for each choice has not been measured yet.</p>
+    <p>Bob downloads the selected weights from Hugging Face and checks their SHA256. Model size and vector size are different: Bob&apos;s own recall quality for each choice has not been measured yet.</p>
     <p>Changing models after memories are indexed requires re-embedding; automatic re-embedding is not available.</p>
     {selected && !status?.file_present && <p className="caveat" role="note">{EMBEDDER_MODELS[selected].short} is selected, but its weights are missing. Install this model to repair it, or explicitly choose another model.</p>}
     {switching && model && selected && <p className="caveat" role="note">Switching from {EMBEDDER_MODELS[selected].short} to {EMBEDDER_MODELS[model].short} needs re-embedding of your existing memories. Bob refuses the switch while memory vectors exist.</p>}

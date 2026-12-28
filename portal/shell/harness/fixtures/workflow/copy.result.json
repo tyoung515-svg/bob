@@ -1,0 +1,143 @@
+{
+  "definition": {
+    "id": "00000000-0000-0000-0000-000000000001",
+    "revision": 1,
+    "digest": "cc317722cb53d3e0443797b76d97499475a49a570bafe74303dde50760492ad6",
+    "schema": "workflow/v1",
+    "definition": {
+      "schema": "workflow/v1",
+      "name": "Fixture copy",
+      "summary": "Plan one bounded task, implement, independently review, fix and check; finish at your gate.",
+      "agents": {
+        "planner": {
+          "face_id": "orchestrator",
+          "binding_id": null
+        },
+        "builder": {
+          "face_id": "builder",
+          "binding_id": null
+        },
+        "reviewer": {
+          "face_id": "reviewer",
+          "binding_id": null
+        }
+      },
+      "inputs": {
+        "task": {
+          "type": "string",
+          "required": true
+        },
+        "evidence_ids": {
+          "type": "evidence_ids",
+          "required": false
+        },
+        "acceptance": {
+          "type": "string",
+          "required": false
+        }
+      },
+      "workspace": {
+        "required": true
+      },
+      "authority": {
+        "workspace_ops": [
+          "read",
+          "write",
+          "edit",
+          "check"
+        ],
+        "checks": []
+      },
+      "budget": {
+        "calls": 100,
+        "active_seconds": 7200,
+        "job_seconds": 3600,
+        "max_job_attempts": 100
+      },
+      "review_policy": "different_model",
+      "stages": [
+        {
+          "id": "plan",
+          "kind": "agent",
+          "depends_on": [],
+          "inputs": {
+            "task": {
+              "input": "task"
+            },
+            "evidence": {
+              "input": "evidence_ids"
+            },
+            "acceptance": {
+              "input": "acceptance"
+            }
+          },
+          "agent": "planner",
+          "access": "read",
+          "brief": "Plan one implementation with acceptance criteria and risks. Preserve original source IDs.",
+          "output": "text",
+          "skills": []
+        },
+        {
+          "id": "work",
+          "kind": "repair",
+          "depends_on": [
+            "plan"
+          ],
+          "inputs": {
+            "plan": {
+              "stage": "plan",
+              "output": "text"
+            },
+            "task": {
+              "input": "task"
+            },
+            "acceptance": {
+              "input": "acceptance"
+            }
+          },
+          "build": {
+            "agent": "builder",
+            "brief": "Implement the approved plan in the granted workspace and report concrete edits.",
+            "skills": []
+          },
+          "review": {
+            "agent": "reviewer",
+            "brief": "Review the frozen implementation against the plan and original acceptance; return verdict JSON with evidence.",
+            "skills": []
+          },
+          "fix": {
+            "agent": "builder",
+            "brief": "Resolve the review findings or failed checks; preserve protected tests and report the changes.",
+            "skills": []
+          },
+          "check_ids": [],
+          "max_fixes": 3
+        },
+        {
+          "id": "owner",
+          "kind": "gate",
+          "depends_on": [
+            "work"
+          ],
+          "prompt": "Review the implementation and receipts. Approve completion?"
+        },
+        {
+          "id": "report",
+          "kind": "report",
+          "depends_on": [
+            "owner"
+          ]
+        }
+      ]
+    },
+    "origin": "user",
+    "read_only": false,
+    "deleted": false,
+    "created_at": "2026-11-16T12:00:00+00:00",
+    "updated_at": "2026-11-16T12:00:00+00:00",
+    "runnable": false,
+    "reasons": [
+      "Select enrolled bindings and review a proposal before starting."
+    ]
+  }
+}

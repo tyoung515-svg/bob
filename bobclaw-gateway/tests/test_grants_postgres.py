@@ -208,7 +208,7 @@ async def test_owner_http_issue_start_resume_budget_and_foreign_resource_denials
     portal = {"Authorization": "Bearer "+create_portal_token("owner-a", {"may_touch": ["one/**"]}), "X-Bob-Broker-Link": "full-protocol-link"}
     owner, _ = await stepup(h.client, portal, "budgets.list", {})
     project, foreign, absent = (str(uuid.uuid4()) for _ in range(3))
-    await h.pg.execute("INSERT INTO projects(id,user_id) VALUES ($1::uuid,'owner-a'),($2::uuid,'foreign')", uuid.UUID(project), uuid.UUID(foreign))
+    await h.pg.execute("INSERT INTO projects(id,user_id,name) VALUES ($1::uuid,'owner-a','Fixture'),($2::uuid,'foreign','Other')", uuid.UUID(project), uuid.UUID(foreign))
     body = request(project_id=project)
     response = await h.client.post("/agent-services/grant-proposals", headers=portal,
                                    json={"contract_version": 2, "request": body, "request_key": "prepare"})
@@ -267,7 +267,7 @@ async def test_agent_future_project_tasks_require_exact_owner_approved_boundary(
     monkeypatch.setenv("BOB_EXECUTION_BOUNDARY", "worker")
     await init_db()
     project = str(uuid.uuid4())
-    await h.pg.execute("INSERT INTO projects(id,user_id) VALUES ($1,'owner-a')", uuid.UUID(project))
+    await h.pg.execute("INSERT INTO projects(id,user_id,name) VALUES ($1,'owner-a','Fixture')", uuid.UUID(project))
     token = create_agent_token("owner-a", scope={"may_touch": ["one/**"]}, faces=["researcher"])
     agent = {"Authorization": "Bearer "+token}
     definition = {**TEAM, "id": "agent-project-team"}

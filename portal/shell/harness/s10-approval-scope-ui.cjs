@@ -37,7 +37,7 @@ async function render(Component,props={}) {await act(async()=>{root.render(React
 async function choose(value) {await act(async()=>{const e=document.querySelector('select');Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype,'value').set.call(e,value);e.dispatchEvent(new Event('change',{bubbles:true}));await flush();});}
 function reset(changes={}) {decision=null;record={schema_version:1,approval_id:'a'+(++seq),conversation_id:'c',kind:'write',summary:'fs_write',display,detail:{path:'app/hello.html',diff:'FULL-DIFF-END'},mode:'approve',state:'pending',expires_at:Date.now()/1000+600,...changes};}
 (async()=>{
-  for (const [label,expected,changes] of [['Allow once','allow_once',{}],['Allow for session','allow_session',{}],['Deny','deny',{}],['Apply','allow_once',{mode:'suggest'}]]) {
+  for (const [label,expected,changes] of [['Approve','allow_once',{}],['Allow for session','allow_session',{}],['Deny','deny',{}],['Approve','allow_once',{mode:'suggest'}]]) {
     reset(changes);await render(BuilderApprovalCard);
     const before=count('portal_owner_begin_v2');
     assert.ok(document.body.textContent.includes(display.title));
@@ -49,12 +49,20 @@ function reset(changes={}) {decision=null;record={schema_version:1,approval_id:'
   }
   for (const state of ['inactive','expired','wrong-operation']) {
     active=state!=='inactive';expired=state==='expired';permitted=state==='wrong-operation'?[]:ops;
-    reset();await render(BuilderApprovalCard);await click('Allow once');
-    assert.equal(decision,null);assert.ok(document.body.textContent.includes('Confirm owner session'));
+    reset();await render(BuilderApprovalCard);await click('Approve');
+    assert.equal(decision,null);assert.ok(document.body.textContent.includes('Allow changes from this PC?'));
     assert.ok(document.body.textContent.includes(display.title));
     assert.ok(document.querySelector('.owner-modal details').textContent.includes('FULL-END'),'complete summary is never truncated');
     await click('Cancel');assert.equal(decision,null);
-    await click('Allow once');await click('Confirm and continue');assert.equal(decision,'allow_once');
+    await click('Approve');await click('Confirm and continue');assert.equal(decision,'allow_once');
+    // Saying no may need the same proof, but it never asks to allow anything.
+    reset();await render(BuilderApprovalCard);await click('Deny');
+    const ask=document.querySelector('.owner-modal');
+    assert.ok(ask && ask.textContent.includes('Bob will not do this.'));
+    assert.doesNotMatch(ask.textContent,/Allow changes|What this allows/);
+    assert.equal(decision,null);
+    await act(async()=>{[...ask.querySelectorAll('button')].find(b=>b.textContent==='Deny').click();await flush();});
+    assert.equal(decision,'deny');
   }
   active=true;expired=false;permitted=ops;
   await render(BuilderModeBar);

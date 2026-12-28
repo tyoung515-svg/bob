@@ -437,6 +437,10 @@ def publish(name, root, state, persist):
     systemctl('restart', *lane.units(name))
     # Report completion only once the restarted services accept connections.
     wait_ready(values)
+    from channel import provision_phone
+    phone = provision_phone(name, root, ids)
+    systemctl('daemon-reload')
+    systemctl('enable', '--now', phone)
     state['phase'] = 'completed'
     state['activation_complete'] = False
     state.pop('failure', None)
@@ -577,7 +581,10 @@ def main():
             return 0
         if args.command == 'refresh-env':
             writer_guard(args.lane)
-            worker.service_environments(lane.FAMILY / args.lane / 'bob-memory')
+            root = lane.FAMILY / args.lane / 'bob-memory'
+            worker.service_environments(root)
+            from channel import provision_phone
+            provision_phone(args.lane, root, worker.load_identity(args.lane))
             return 0
         names = [args.lane] if args.lane else [n for n, p in lane.lanes() if not (p.parent / '.disabled').exists()]
         if not args.dry_run:

@@ -150,7 +150,7 @@ dependencies = [
 
 [[package]]
 name = "bob-engine"
-version = "0.99.1"
+version = "0.99.2"
 dependencies = [
  "libc",
  "rusqlite",
@@ -167,13 +167,15 @@ dependencies = [
 
 [[package]]
 name = "bob-slice-shell"
-version = "0.99.1"
+version = "0.99.2"
 dependencies = [
+ "base64 0.22.1",
  "bob-engine",
  "chrono",
  "getrandom 0.3.4",
  "libc",
  "portable-pty",
+ "regex",
  "serde",
  "serde_json",
  "sha2",

@@ -45,7 +45,7 @@ def update(root, generation, change):
                 fcntl.flock(fd, fcntl.LOCK_EX)
             value = load(root, generation) or {'generation': generation, 'models': {}, 'turns': []}
             change(value)
-            data = json.dumps(value, ensure_ascii=False).encode()
+            data = json.dumps(value, ensure_ascii=False).encode("utf-8", "backslashreplace")
             if len(data) > 2 * 1024 * 1024:
                 raise ValueError('Claude observation store too large')
             temporary = root / ('.claude-state-' + secrets.token_hex(16))
@@ -87,12 +87,13 @@ def record(turn, kind, payload):
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise ValueError('invalid Claude transcript directory')
     raw = json.dumps(payload, ensure_ascii=False)
-    content = payload if len(raw.encode()) <= 32768 else {
-        'truncated': True, 'sha256': hashlib.sha256(raw.encode()).hexdigest(), 'preview': raw[:4096]}
+    encoded = raw.encode("utf-8", "backslashreplace")
+    content = payload if len(encoded) <= 32768 else {
+        'truncated': True, 'sha256': hashlib.sha256(encoded).hexdigest(), 'preview': raw[:4096]}
     event = {'kind': kind, 'at': time.time(), 'owner': _current_user_id.get(),
         'conversation': _current_conversation_id.get(), 'face': memory_tool_face_id.get(), 'payload': content}
     fd = os.open(folder / (turn + '.jsonl'), os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, 'a', encoding='utf-8') as stream:
+    with os.fdopen(fd, 'a', encoding='utf-8', errors='backslashreplace') as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise ValueError('invalid Claude transcript')

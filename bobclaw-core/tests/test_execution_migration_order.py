@@ -17,5 +17,5 @@ def test_execution_migrations_exist_and_sort_in_dependency_order():
 
 
 def test_every_execution_migration_is_applied_by_core():
-    names = {p.name for p in ROOT.glob("2026-11-*.sql")}
+    names = {p.name for p in ROOT.glob("2026-1[12]-*.sql")}
     assert names == set(EXECUTION_MIGRATIONS)
