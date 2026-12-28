@@ -55,7 +55,8 @@ def test_arbitrary_owner_complete_stable_snapshot(tmp_path, memory):
         store.page('foreign binding', cursor=first['next_cursor'])
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason='root reads any file')
+@pytest.mark.skipif(not hasattr(os, 'geteuid') or os.geteuid() == 0,
+                    reason='needs POSIX permissions and an ordinary user')
 def test_lane_database_unreadable_by_this_account_is_coverage_not_a_fault(tmp_path, memory):
     owner, db, scope = memory
     db.chmod(0o000)  # the runtime gateway account cannot read the core-owned lane database

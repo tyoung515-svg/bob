@@ -93,6 +93,9 @@ jobs:
       # needs the Android SDK even to configure :shared / :desktopApp.
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          # The action's default also asks for 'tools', which Google no longer offers.
+          packages: platform-tools
 
       - name: Shared JVM tests + desktop compile
         working-directory: bobclaw-app
