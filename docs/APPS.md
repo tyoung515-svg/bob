@@ -5,9 +5,9 @@ same BoB. A task that you add on the phone is on the computer too, and a chat th
 computer goes on in your pocket.
 
 This page explains each screen: what it is for, and what you can do there. The pictures show
-the real apps with a made-up household: the people, chats and answers in them are samples. The
-phone and tablet pictures come from Android's emulator. You can move, rename or hide most things,
-so your BoB may look different.
+the real apps, in the dark look, with a made-up household: the people, chats and answers in them are
+samples. The phone and tablet pictures come from Android's emulator. There is a light look too, and
+you can move, rename or hide most things, so your BoB may look different.
 
 - [On the computer](#on-the-computer)
 - [On the phone](#on-the-phone)
@@ -119,7 +119,7 @@ Workflows are a preview. A run may stop before it finishes.
 
 ### How it looks
 
-![Bob on a computer: the appearance settings in a warm cream and plum look instead of the usual white and blue.](screenshots/desktop-look.png)
+![Bob on a computer: the appearance settings in a warm dark plum look instead of the usual dark grey and blue.](screenshots/desktop-look.png)
 
 **What it is for:** making BoB yours. This is **Settings → Appearance**.
 
@@ -130,7 +130,7 @@ Workflows are a preview. A run may stop before it finishes.
 - Every change is kept in a history. **Restore** an earlier look, or go **Back to recommended**.
 
 The phone follows the look that you set here, unless you choose **Only on this device**. The picture
-shows a warm cream and plum look, and so does the phone picture further down.
+shows a warm dark plum look, and so does the phone picture further down.
 Decision cards always keep a plain look of their own, so that no style can hide what you
 are agreeing to.
 
@@ -222,7 +222,7 @@ A phone that you connected as **Chat only** cannot approve anything.
 
 ### How it looks
 
-<img src="screenshots/phone-look.png" alt="Bob on a phone: the appearance settings in a warm cream and plum look." width="300">
+<img src="screenshots/phone-look.png" alt="Bob on a phone: the appearance settings in a warm dark plum look." width="300">
 
 **What it is for:** setting up the phone the way you like it. This is in **Settings**.
 
@@ -238,10 +238,9 @@ A phone that you connected as **Chat only** cannot approve anything.
 A tablet held sideways has its buttons at the left edge and shows the list of chats next to the open
 chat. You can slide the chat over the list to give it more room.
 
-![Bob on a tablet in dark colours: the plan for Tuesday 29 December.](screenshots/tablet-today.png)
+![Bob on a tablet: the plan for Tuesday 29 December.](screenshots/tablet-today.png)
 
-The other screens use the wider space too. This picture shows Today in the dark theme. It is the
-same app as on the phone.
+The other screens use the wider space too. It is the same app as on the phone.
 
 ## Words you will meet
 

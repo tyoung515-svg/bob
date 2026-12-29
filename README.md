@@ -4,7 +4,7 @@
 
 <h1 align="center">BoB</h1>
 <p align="center"><strong>Build · Orchestrate · Bind</strong> — a <a href="https://canopyseeds.com">Canopy Seed</a> project.</p>
-<p align="center"><em>Own your AI. BoB does the rest.</em></p>
+<p align="center"><em>Your own team of AI agents, on your own machine.</em></p>
 
 ---
 
@@ -26,9 +26,9 @@ lets you set how much it may do to your files, your PC and the network without a
 
 ## See it
 
-The pictures show the real apps with a made-up household and sample answers. The phone
-pictures come from Android's emulator. [`docs/APPS.md`](docs/APPS.md) is the full tour, screen by
-screen.
+The pictures show the real apps, in the dark look, with a made-up household and sample answers.
+The phone pictures come from Android's emulator. [`docs/APPS.md`](docs/APPS.md) is the full tour,
+screen by screen; the short one is on [canopyseeds.com](https://canopyseeds.com/apps/).
 
 **On the computer**
 
@@ -76,7 +76,7 @@ What BoB adds comes after "just call an LLM":
 - **Your rules.** You choose how much freedom the Builder has: it proposes changes for
   you to apply (Suggest), asks before each change (Approve), or makes ordinary edits and
   runs ordinary commands on its own (Auto). A fourth mode with no questions exists; it
-  has to be confirmed and switches itself off after a while. Reaching into your Windows
+  has to be confirmed and switches itself off after two hours at most. Reaching into your Windows
   PC needs a grant from you first.
 
 ## Work at the level that fits the job
