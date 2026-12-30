@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import os
 from pathlib import Path
@@ -65,6 +66,16 @@ def remove(path):
         path.unlink()
     elif path.exists():
         shutil.rmtree(path)
+
+
+def put(fresh, target, aside):
+    """A cut must never leave a half-deleted target: the present one goes aside whole and is deleted last."""
+    remove(aside)
+    if target.exists() or target.is_symlink():
+        os.rename(target, aside)
+    os.rename(fresh, target)
+    sync_dir(target.parent)
+    remove(aside)
 
 
 def copy(source, target):
@@ -233,6 +244,13 @@ class Upgrade:
                 result['upgrade']['failure_code'] = state['failure_code']
         return result
 
+    def finish_import_first(self):
+        # The lanes could not start, and going back would put another database under half of an import.
+        path = self.root / 'var/lib/bob-migrate/UNFINISHED'
+        if path.exists() and not json.loads(path.read_bytes())['done']:
+            sys.exit('bob-runtime upgrade: nothing was done, because bob-migrate is not finished. '
+                     'How to finish it or go back: bob-migrate status')
+
     def save(self, folder, state):
         write(folder / 'state.json', canonical(state) + b'\n')
         print(json.dumps({k: state[k] for k in ('id', 'phase', 'outcome')}), flush=True)
@@ -246,6 +264,7 @@ class Upgrade:
             if state['phase'] not in TERMINAL:
                 if state['archive_sha256'] != digest:
                     raise ValueError('another upgrade is unfinished; resume it or roll it back')
+                self.finish_import_first()
                 return folder, state
         # Stage privately BEFORE trusting any byte of an app-provided rootfs.
         pending = self.store / ('staging-' + uuid.uuid4().hex)
@@ -378,6 +397,12 @@ class Upgrade:
                 sync_dir(target.parent)
             state['swapped'].append(name)
             self.save(folder, state)
+        importlib.invalidate_caches()  # Bob's own modules may have been missing until now.
+
+    def drop_spares(self, state):
+        for name in state['paths']:
+            target = self.target(name)
+            remove(target.with_name('.' + target.name + '-' + state['id'] + '.old'))
 
     def rollback(self, folder, state):
         write(self.store / 'latest-attempt', (state['id'] + '\n').encode())
@@ -387,6 +412,8 @@ class Upgrade:
             state.update(phase='rolled_back', outcome='rolled_back')
             self.save(folder, state)
             return self.status()  # No live runtime mutation occurred before quiescence.
+        if state['phase'] == 'done':
+            self.drop_spares(state)  # A cut may have left half of one. The copy in the journal is whole.
         state.update(phase='rollback', outcome='rolling_back')
         self.save(folder, state)
         try:
@@ -401,23 +428,23 @@ class Upgrade:
                 target = self.target(name)
                 old = target.with_name('.' + target.name + '-' + state['id'] + '.old')
                 new = target.with_name('.' + target.name + '-' + state['id'] + '.new')
+                gone = target.with_name('.' + target.name + '-' + state['id'] + '.gone')
                 source = folder / 'files' / name.lstrip('/')
                 # The original .old inode survives a crash between either rename.
                 if not state['existed'][name]:
                     remove(target)
                     remove(old)
                 elif old.exists() or old.is_symlink():
-                    remove(target)
-                    os.rename(old, target)
+                    put(old, target, gone)
                 elif state['existed'][name] and (source.exists() or source.is_symlink()):
                     remove(new)
                     copy(source, new)
                     durable(new)
-                    remove(target)
-                    os.rename(new, target)
+                    put(new, target, gone)
                 remove(new)
                 if target.parent.is_dir():
                     sync_dir(target.parent)
+            importlib.invalidate_caches()  # Bob's own modules may have been missing until now.
             self.ops.reload()
             self.ops.restore_controls(folder, state)
             if state['migrations_started']:
@@ -471,9 +498,12 @@ class Upgrade:
                     self.ops.reload()
                     self.ops.enable(folder, state, lambda: self.save(folder, state))
                 elif phase == 'migrations':
-                    # Conservatively restore DB even if only ONE SQL transaction committed.
-                    state['migrations_started'] = True
-                    self.save(folder, state)
+                    # Recorded once and before any SQL: after a crash halfway the file is no longer
+                    # pending, yet the database has changed. Undo restores it even if only ONE committed.
+                    if not state['migrations_started'] and 'migrations_pending' not in state:
+                        state['migrations_pending'] = self.ops.pending_migrations()
+                        state['migrations_started'] = bool(state['migrations_pending'])
+                        self.save(folder, state)
                     self.ops.migrate()
                 elif phase == 'refresh-env':
                     self.ops.refresh()
@@ -492,9 +522,7 @@ class Upgrade:
                     state['outcome'] = 'completed'
                 self.save(folder, state)
             # Keep original files and DB dump for manual rollback; drop rename spares.
-            for name in state['paths']:
-                target = self.target(name)
-                remove(target.with_name('.' + target.name + '-' + state['id'] + '.old'))
+            self.drop_spares(state)
             return self.status()
         except BaseException as exc:
             # No exception text: subprocess/HTTP errors can contain secret-bearing context.
@@ -660,7 +688,7 @@ class LinuxOperations:
                           '--single-transaction', '--exit-on-error', '-d', 'bobclaw'], stdin=stream)
 
     def block(self, folder, state, persist):
-        from common import root_directory
+        # No module of Bob's own here: after a cut his folder can be missing, and this is the first step of every retry.
         manifest = json.loads((folder / 'payload' / MANIFEST).read_bytes())
         units = set(state['units']) | {Path(p).name for p in manifest['roots']
                                      if p.startswith('/etc/systemd/system/') and self.managed_unit(Path(p).name)}
@@ -669,7 +697,11 @@ class LinuxOperations:
                 state['gates'].append(unit)
                 persist()
             directory = Path('/etc/systemd/system') / (unit + '.d')
-            root_directory(directory)
+            if directory.is_symlink():
+                raise ValueError('symlink in upgrade control path')
+            directory.mkdir(exist_ok=True)
+            directory.chmod(0o755)
+            sync_dir(directory.parent)
             write(directory / 'bob-runtime-upgrade.conf',
                   b'[Unit]\nConditionPathExists=!/var/lib/bob-upgrades/pending\n', 0o644)
         write(folder.parent / 'pending', (state['id'] + '\n').encode())
@@ -736,6 +768,14 @@ class LinuxOperations:
                 if unit.endswith('.timer') or (unit.endswith('.service') and 'Type=oneshot' not in text):
                     state['start_new'].append(unit)
                     persist()
+
+    def pending_migrations(self, source=Path('/opt/bob')):
+        """The SQL files of the new release that this database has not had yet."""
+        from firstboot import psql
+        files = {p.relative_to(source).as_posix() for p in (source / 'init.sql', *(source / 'migrations').glob('*.sql'))}
+        if psql("SELECT to_regclass('bob_runtime_migrations') IS NOT NULL;", 'bobclaw') == 't':
+            files -= set(psql('SELECT filename FROM bob_runtime_migrations;', 'bobclaw').splitlines())
+        return sorted(files)
 
     def migrate(self):
         self.runtime('from firstboot import apply_migrations; apply_migrations()')
@@ -832,6 +872,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if os.geteuid() != 0:
         raise ValueError('root required')
+    # Named here, because bob-runtime finds the second one only through Bob's own folder, which a cut can take away.
+    sys.path[:0] = ['/usr/local/lib/bob_runtime', '/opt/bob/bobclaw-core']
     os.umask(0o077)
     upgrade = Upgrade()
     if args.status:
@@ -853,6 +895,7 @@ def main(argv=None):
                     raise ValueError('upgrade is already terminal')
                 result = upgrade.run(Path('/unused-resume-source'), state['archive_sha256'])
             else:
+                upgrade.finish_import_first()
                 result = upgrade.rollback(folder, state)
         else:
             if not args.expected_sha256:
@@ -864,7 +907,6 @@ def main(argv=None):
 
 
 if __name__ == '__main__':
-    sys.path[:0] = ['/usr/local/lib/bob_runtime', '/opt/bob/bobclaw-core']
     try:
         raise SystemExit(main())
     except Exception as exc:

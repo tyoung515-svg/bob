@@ -7,6 +7,8 @@ from core.execution.workspaces import CREDENTIAL_NAMES, leave_out_kind
 from core.portal_resources import ResourceError
 
 
+# Names with a dot that are part of the work, not of a tool or a secret.
+OPEN_NAMES = frozenset({'.gitignore', '.github'})
 _CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f]')
 
 
@@ -23,9 +25,28 @@ def parts(path):
         raise ResourceError('invalid_path')
     for name in names:
         lower = name.casefold()
-        if (name.startswith('.') or lower in CREDENTIAL_NAMES or lower in {'node_modules', '__pycache__', 'venv'}
+        if (name.startswith('.') and name not in OPEN_NAMES or lower in CREDENTIAL_NAMES or lower in {'node_modules', '__pycache__', 'venv'}
                 or lower.endswith(('.pem', '.key', '.env', '.p12', '.pfx'))):
             raise ExecutionError('scope_denied', 403)
+    return names
+
+
+def private_parts(path):
+    """What a version leaves out: a history, a hidden file or folder, a file with secrets, a very large file.
+    Only for the protected copies and only for going back. Never a folder that tools fill."""
+    if not isinstance(path, str) or _CONTROL.search(path) or len(path.encode('utf-8', 'surrogatepass')) > 2048:
+        raise ResourceError('invalid_path')
+    names = tuple(path.split('/'))
+    if any(n in ('', '.', '..') for n in names):
+        raise ResourceError('invalid_path')
+    def kept_apart(name):
+        lower = name.casefold()
+        return name.startswith('.') and name not in OPEN_NAMES or lower in CREDENTIAL_NAMES or lower.endswith(('.pem', '.key', '.env', '.p12', '.pfx'))
+    at = next((i for i, name in enumerate(names) if kept_apart(name)), len(names) - 1)
+    if {n.casefold() for n in names[:at + 1]} & {'node_modules', '__pycache__', 'venv'}:
+        raise ExecutionError('scope_denied', 403)
+    if at:
+        parts('/'.join(names[:at]))
     return names
 
 

@@ -259,15 +259,18 @@ class OpenAICodexClient:
     async def visible_models(self):
         return [row['slug'] for row in await self.model_catalog()]
 
-    async def model_catalog(self):
-        """Read-only account catalog: no generation, refresh, auth or lane writes."""
+    async def model_catalog(self, *, renew=False):
+        """Account catalog without a generation. Only `renew` may renew an expired
+        sign-in, through the same lock and code as a chat turn."""
         self.lane.require("openai_codex")
         try:
-            async with asyncio.timeout(20), httpx.AsyncClient(
-                    transport=self.transport, timeout=httpx.Timeout(20, connect=5), trust_env=False) as client:
-                credentials = self.auth.load()
-                catalog, _ = await self._request(client, "GET", "/models?client_version=1.0.0",
-                                                  credentials, [False])
+            async with httpx.AsyncClient(transport=self.transport, trust_env=False,
+                                         timeout=httpx.Timeout(20, connect=5)) as client:
+                # A renewal has its own time limits; cutting it off could lose the new tokens.
+                credentials = await self.auth.credentials(client) if renew else self.auth.load()
+                async with asyncio.timeout(60 if renew else 20):
+                    catalog, _ = await self._request(client, "GET", "/models?client_version=1.0.0",
+                                                      credentials, [renew])
                 return account_model_catalog(catalog)
         except (httpx.HTTPError, TimeoutError) as exc:
             from core.backends.provider_failure import describe_failure

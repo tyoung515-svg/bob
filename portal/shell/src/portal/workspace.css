@@ -90,6 +90,8 @@
 .portal .ide-tab button.close.armed { color: var(--danger); font-weight: 700; }
 .ide-tab .dirty { color: var(--link); }
 .ide-note { font-size: var(--text-12); color: var(--warning); padding: var(--gap-4) var(--gap-12); background: var(--raisedLow); border-bottom: var(--stroke) solid var(--line); }
+.ide-choice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap-6) var(--gap-8); }
+.ide-choice p { margin: 0; flex: 1 1 100%; }
 .ide-editors { position: relative; min-height: 0; }
 .ide-editor { position: absolute; inset: 0; }
 .ide-editor[hidden] { display: none; }

@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sys
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
@@ -18,10 +19,12 @@ import auth
 from config import config
 from conversation_turns import TurnRuntime
 from core import owner_clock
-from core.execution import chat_records, timer_context, wake_context
+from core.execution import chat_records, timer_context, wake_context, wake_surface
 from core.execution.models import ExecutionError
+from core.execution.pc_context import TURN_SECONDS
 from core.execution.workflow_context import current as workflow_stage
 from core.faces.registry import FaceRegistry
+from core.tools import wakes
 from core.tools.wakes import WAKE_TOOL_NAMES, wake_timer_cancel, wake_timer_list, wake_timer_set
 from test_wake_postgres import allow_claim, seed_run
 from test_wake_turns_postgres import core, db, gateway, outcome, receive, rows, seed_event, send, socket, token_for
@@ -39,6 +42,10 @@ def context(scope):
 async def tools(db, monkeypatch):
     pool, scope = db
     monkeypatch.setattr(chat_records, "POOL", pool)
+    verify = wake_surface.verify_scope
+    async def running(*args):  # These tests call the tools without a chat turn around them.
+        return {**await verify(*args), "active_request_id": timer_context.current.get()["admission_id"]}
+    monkeypatch.setattr(wake_surface, "verify_scope", running)
     token = timer_context.current.set(context(scope))
     call = timer_context.call_id.set("test-call")
     try:
@@ -121,6 +128,125 @@ async def test_timer_tools_examples_idempotency_and_verified_scope(db, tools):
     assert [item["timer_id"] for item in first["items"] + second["items"]] == [saved["timer_id"], implicit["timer_id"]]
     assert second["next_cursor"] is None
     assert code(await wake_timer_list.ainvoke({"cursor": "bogus"})) == "invalid_timer_cursor"
+
+
+async def in_turn(call, tool, args):
+    """Use a timer tool with the right that the gateway gave this turn."""
+    envelope = timer_context.verified(call, config.BOBCLAW_SECRET)
+    tokens = timer_context.current.set(envelope), timer_context.call_id.set("call")
+    try:
+        return await tool.ainvoke(args)
+    finally:
+        timer_context.current.reset(tokens[0])
+        timer_context.call_id.reset(tokens[1])
+
+
+async def test_timer_right_lasts_as_long_as_the_pc_right_and_no_longer(db, core, monkeypatch):
+    pool, scope = db
+    monkeypatch.setattr(chat_records, "POOL", pool)
+    monkeypatch.setattr(config, "ACCESS_TOKEN_MINUTES", 24 * 60)
+    core.holds["Long work"] = asyncio.Event()
+    async with gateway(pool) as (client, _), await socket(client) as ws:
+        await send(ws, scope, "Long work")
+        call = await core.next()
+        ends = call["timer_context"]["exp"]
+        assert ends == call["pc_context"]["exp"] and TURN_SECONDS - 60 < ends - time.time() <= TURN_SECONDS
+        clock = SimpleNamespace(time=lambda: ends - 1)
+        monkeypatch.setattr(wakes, "time", clock)
+        timer = await in_turn(call, wake_timer_set, {"note": "Look at the job.", "after_seconds": 60})
+        assert timer["state"] == "scheduled", timer
+        assert (await in_turn(call, wake_timer_cancel, {"timer_id": timer["timer_id"]}))["state"] == "cancelled"
+        clock.time = lambda: ends
+        for tool, args in ((wake_timer_set, {"note": "Too late.", "after_seconds": 60}),
+                           (wake_timer_cancel, {"timer_id": timer["timer_id"]})):
+            assert code(await in_turn(call, tool, args)) == "timer_turn_ended"
+        core.holds["Long work"].set()
+        await receive(ws, "message_complete")
+    assert await pool.fetchval("SELECT count(*) FROM conversation_wake_timers") == 1
+    monkeypatch.setattr(timer_context, "time", SimpleNamespace(time=lambda: ends))
+    assert timer_context.verified(call, config.BOBCLAW_SECRET) is None
+
+
+@pytest.mark.parametrize("end", ["stop", "finish"])
+async def test_a_turn_that_ended_cannot_change_timers(db, core, monkeypatch, end):
+    pool, scope = db
+    monkeypatch.setattr(chat_records, "POOL", pool)
+    first, second = (core.holds.setdefault(text, asyncio.Event()) for text in ("First", "Second"))
+    async with gateway(pool) as (client, _), await socket(client) as ws:
+        await send(ws, scope, "First")
+        old = await core.next()
+        timer = await in_turn(old, wake_timer_set, {"note": "Look at the job.", "after_seconds": 600})
+        if end == "stop":
+            await ws.send_json({"type": "stop_generation", "conversation_id": str(scope.conversation_id)})
+            await receive(ws, "generation_stopped")
+            async with asyncio.timeout(5):
+                while await pool.fetchval("SELECT active_request_id FROM conversation_wake_state"):
+                    await asyncio.sleep(0.02)
+        else:
+            first.set()
+            await receive(ws, "message_complete")
+        async def refused():
+            for tool, args in ((wake_timer_set, {"note": "After the end.", "after_seconds": 60, "request_key": "late"}),
+                               (wake_timer_cancel, {"timer_id": timer["timer_id"]})):
+                assert code(await in_turn(old, tool, args)) == "timer_turn_ended"
+        await refused()
+        await send(ws, scope, "Second")
+        new = await core.next()
+        await refused()  # Not on the back of the next turn either.
+        assert (await in_turn(new, wake_timer_cancel, {"timer_id": timer["timer_id"]}))["state"] == "cancelled"
+        second.set()
+        await receive(ws, "message_complete")
+
+
+async def test_the_reply_that_a_timer_woke_can_cancel_it(db, core, monkeypatch):
+    pool, scope = db
+    monkeypatch.setattr(chat_records, "POOL", pool)
+    core.holds[wake_context.WAKE_TASK] = asyncio.Event()
+    async with gateway(pool) as (client, worker), await socket(client) as ws:
+        core.holds["Start the job"] = asyncio.Event()
+        await send(ws, scope, "Start the job")
+        call = await core.next()
+        timer = await in_turn(call, wake_timer_set, {"note": "Look at the job.", "after_seconds": 1500,
+                                                     "repeat": {"every_seconds": 1800, "max_fires": 8}})
+        core.holds["Start the job"].set()
+        await receive(ws, "message_complete")
+        await due(pool, timer)
+        worker.changed.set()
+        woken = await core.next()
+        assert woken["source"] == "wake" and woken["timer_context"]["exp"] == woken["pc_context"]["exp"]
+        result = await in_turn(woken, wake_timer_cancel, {"timer_id": timer["timer_id"]})
+        assert result["state"] == "cancelled", result
+        core.holds[wake_context.WAKE_TASK].set()
+        await outcome(pool)
+        assert code(await in_turn(woken, wake_timer_set, {"note": "Again.", "after_seconds": 60})) == "timer_turn_ended"
+
+
+async def test_timer_right_is_for_one_chat_and_one_lane(db, core, monkeypatch):
+    pool, scope = db
+    monkeypatch.setattr(chat_records, "POOL", pool)
+    other = await pool.fetchval("INSERT INTO conversations(user_id) VALUES ('owner') RETURNING id")
+    core.holds["Here"] = asyncio.Event()
+    async with gateway(pool) as (client, _), await socket(client) as ws:
+        await send(ws, scope, "Here")
+        call = await core.next()
+        envelope = call["timer_context"]
+        assert timer_context.verified(call, config.BOBCLAW_SECRET) == envelope
+        elsewhere = {**envelope, "conversation_id": str(other)}
+        assert timer_context.verified({**call, "conversation_id": str(other)}, config.BOBCLAW_SECRET) is None
+        assert timer_context.verified({**call, "conversation_id": str(other), "timer_context": elsewhere},
+                                      config.BOBCLAW_SECRET) is None
+        longer = {**envelope, "exp": envelope["exp"] + 60}
+        assert timer_context.verified({**call, "timer_context": longer}, config.BOBCLAW_SECRET) is None
+        # Even a well-signed right for the other chat is worth nothing: no turn runs there.
+        forged = {**call, "conversation_id": str(other), "timer_context": elsewhere,
+                  "timer_context_vouch": timer_context._signature(elsewhere, config.BOBCLAW_SECRET)}
+        assert code(await in_turn(forged, wake_timer_set, {"note": "Elsewhere.", "after_seconds": 60})) == "timer_turn_ended"
+        with monkeypatch.context() as patch:
+            patch.setattr(timer_context, "lane_id", lambda: "another-lane")
+            assert timer_context.verified(call, config.BOBCLAW_SECRET) is None
+        core.holds["Here"].set()
+        await receive(ws, "message_complete")
+    assert await pool.fetchval("SELECT count(*) FROM conversation_wake_timers") == 0
 
 
 @pytest.mark.parametrize(("args", "expected"), [

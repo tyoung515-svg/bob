@@ -411,6 +411,7 @@ export function createPortalClient(nativeInvoke: NativeInvoke, unavailable?: () 
     projectFull: (id: string, known?: string) =>
       work<Work.FullProject | Unchanged>('portal_project_get', { id, full: 1, ...(known ? { known } : {}) }),
     projectBoard: (id: string, move: Work.BoardMove) => work<Work.BoardResult>('portal_projects_board', { id, ...move }),
+    projectMerge: (id: string, into: string) => work<Work.Merged>('portal_projects_merge', { id, into }),
     taskList: (query: Work.TaskQuery = {}) => work<Work.Page<Work.Task> | Unchanged>('portal_tasks_list', query),
     taskCreate: (args: Work.Create<Work.TaskFields, 'title'>) => work<Work.Changed<Work.Task>>('portal_tasks_create', args),
     taskChange: (id: string, patch: Work.Patch<Work.TaskFields>) => work<Work.Changed<Work.Task>>('portal_tasks_change', { id, ...patch }),
@@ -427,6 +428,7 @@ export function createPortalClient(nativeInvoke: NativeInvoke, unavailable?: () 
     libraryList: (query: Work.LibraryQuery = {}) => work<Work.Page<Work.App> | Unchanged>('portal_library_list', query),
     libraryCreate: (args: Work.Create<Work.AppFields, 'name'>) => work<Work.Changed<Work.App>>('portal_library_create', args),
     libraryChange: (id: string, patch: Work.Patch<Work.AppFields>) => work<Work.Changed<Work.App>>('portal_library_change', { id, ...patch }),
+    librarySave: (id: string, saved: Work.SavedChange) => work<{ id: string; saved: { rev: number; size: number } }>('portal_library_change', { id, saved }),
     libraryDelete: (id: string) => work<Work.Deleted>('portal_library_delete', { id }),
     libraryPicture: (id: string) => work<Work.Picture>('portal_library_picture', { id }),
     libraryPictureSet: (id: string, picture: Work.Picture) =>
@@ -452,9 +454,14 @@ export function createPortalClient(nativeInvoke: NativeInvoke, unavailable?: () 
     },
     projects: async () => {
       if (!sharedProjects) return invoke<{ items: Project[] }>('portal_projects');
-      const page = await invoke<{ items: Project[] }>('portal_projects', { limit: 20, offset: 0 });
+      const rows: Project[] = [];
+      for (;;) {
+        const page = await invoke<{ items: Project[]; total?: number }>('portal_projects', { limit: 100, offset: rows.length });
+        rows.push(...page.items);
+        if (!page.items.length || rows.length >= (page.total ?? 0)) break;
+      }
       const items = [];
-      for (const row of page.items) {
+      for (const row of rows) {
         if (row.instructions !== undefined) { items.push(row); continue; }
         try {
           const detail = await invoke<ProjectDetail>('portal_project_get', { id: row.id });
@@ -464,7 +471,7 @@ export function createPortalClient(nativeInvoke: NativeInvoke, unavailable?: () 
           items.push(row);
         }
       }
-      return { ...page, items };
+      return { items };
     },
     projectGet: (id: string) => invoke<ProjectDetail>('portal_project_get', { id }),
     projectSave,

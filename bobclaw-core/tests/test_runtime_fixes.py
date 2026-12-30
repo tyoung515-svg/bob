@@ -92,6 +92,8 @@ class Pool:
             if self.lock.locked() and getattr(self, 'locked', False):
                 self.lock.release()
             self.events.append('end')
+    async def fetchval(self, sql):
+        assert self.locked and 'bob_runtime_migrations' in sql  # This database has no journal.
     async def execute(self, sql, *args, **kwargs):
         if 'pg_advisory_xact_lock' in sql:
             assert args == (0x424F42534348454D,)

@@ -7,6 +7,7 @@ const React=require('react'),{act}=React,{createRoot}=require('react-dom/client'
 const {BuilderApprovalCard,builderOutcome}=require('../src/portal/BuilderApprovalCard.tsx');
 const {BuilderReadStore}=require('../src/portal/builder-read-store.ts');
 const {CheckReceipts}=require('../src/portal/WorkActionCard.tsx');
+const {PageWindowContext}=require('../src/portal/page-window.ts');
 const {BuilderModeBar}=require('../src/portal/BuilderModeBar.tsx');
 const root=createRoot(document.getElementById('root'));
 const base={schema_version:1,approval_id:'a',conversation_id:'c',kind:'write',summary:'fs_write',
@@ -46,9 +47,10 @@ const flush=()=>new Promise(resolve=>setTimeout(resolve,0));
   const previewClient={...client,builderModeGet:async()=>({...mode(),result_path:'app/index.html'}),
     workspaceBrowse:async()=>({project_id:'p',root_label:'C6 app',path:'',entries:[],truncated:false}),
     builderPreview:async(c,path)=>({path,mime:'text/html',size:page.length,truncated:false,bytes_b64:Buffer.from(page).toString('base64')})};
-  await act(async()=>{root.render(React.createElement(BuilderModeBar,{client:previewClient,catalog:null,conversationId:'c',scope:'preview'}));await flush();});
+  const windowed=[];
+  await act(async()=>{root.render(React.createElement(PageWindowContext.Provider,{value:{open:target=>windowed.push(target)}},React.createElement(BuilderModeBar,{client:previewClient,catalog:null,conversationId:'c',scope:'preview'})));await flush();});
   const open=[...document.querySelectorAll('button')].find(button=>button.textContent==='Open result');assert.ok(open);
   await act(async()=>{open.click();await flush();});
-  assert.ok(document.querySelector('iframe[title="Workspace HTML preview"]').getAttribute('srcdoc').includes('C6 result'));
+  assert.deepEqual(windowed,[{kind:'project',conversation:'c',path:'app/index.html'}]);
   console.log('C6 UI passed: all outcomes, legacy failed receipts, allowed/running polling to failure, plain task expiry, complete diagnostics and readable revision-bound checks.');
 })().catch(error=>{console.error(error);process.exitCode=1;}).finally(async()=>{await act(async()=>root.unmount());});

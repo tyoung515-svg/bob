@@ -1,5 +1,6 @@
 import { Protected } from './look/Protected';
-import { CHANGED, UNCERTAIN, Decisions, DecisionRow, ApprovalCard, description } from './ApprovalCard';
+import { CHANGED, UNCERTAIN, Decisions, DecisionRow, ApprovalCard, description, usePressGuard } from './ApprovalCard';
+import { DiffBlock, isDiff, visible } from './DiffBlock';
 import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { PortalClient } from './portal-client';
 import type { BuilderApproval, BuilderDecision, Catalog } from './portal-protocol';
@@ -115,6 +116,9 @@ export function receiptWarning(record:BuilderApproval) {
   return typeof warning === 'string' ? warning.trim() : '';
 }
 
+/** What the person says yes or no to. Not how long it waits: a card gets more time when the reply ends while it waits. */
+const asked = ({ expires_at: _, parked_at: __, ...request }: BuilderApproval) => canonical(request);
+
 export function BuilderApprovalCard({ stopped, hideWarning, inbox, client, catalog, conversationId, approvalId, scope, refreshKey, workflow, onDecision, deadline = Infinity, autoAllow }: {
   client: PortalClient; catalog: Catalog | null; conversationId: string; approvalId: string; scope: string; refreshKey?: string; libraryStore?: LibraryStore; autoAllow?: AutoAllow;
   stopped?:boolean; hideWarning?:boolean; inbox?:boolean; workflow?: { context: ReactNode; summaryShown?: boolean; expired: boolean; expiry: (expiresAt: number) => ReactNode; inbox: boolean; projectName?: string; workspaceName?: string };
@@ -132,6 +136,7 @@ export function BuilderApprovalCard({ stopped, hideWarning, inbox, client, catal
   const [now, setNow] = useState(Date.now());
   const epoch = useRef(0);
   const mutating = useRef(false);
+  const wait = usePressGuard();
   const readSequence = useRef(0);
   const read = async (_generation: number) => { if (!mutating.current) await store.refresh(); };
   useEffect(() => {
@@ -152,7 +157,8 @@ export function BuilderApprovalCard({ stopped, hideWarning, inbox, client, catal
     autoAllow.claim(approvalId);
     void decide('allow_session');
   }, [autoAllow, record, busy, approvalId, stopped]);
-  async function decide(decision: BuilderDecision) {
+  /** `keep`: another yes to the same card, which leaves alone what Bob did not surely make. */
+  async function decide(decision: BuilderDecision, keep?: string) {
     if (stopped || !record || busy || mutating.current || record.state !== 'pending' || Math.min(deadline,builderTime(record.expires_at)) <= Date.now()) return;
     const generation = epoch.current;
     const stopCount = store.stopCount;
@@ -162,16 +168,16 @@ export function BuilderApprovalCard({ stopped, hideWarning, inbox, client, catal
       await owner.run('builder.approve', { approval_id: approvalId }, async () => {
         const current = await client.builderApprovalGet(approvalId);
         if (generation !== epoch.current) throw new Error('Conversation changed.');
-        if (!validBuilderApproval(current, conversationId, approvalId) || canonical(current) !== canonical(record) || Math.min(deadline,builderTime(current.expires_at)) <= Date.now()) {
+        if (!validBuilderApproval(current, conversationId, approvalId) || asked(current) !== asked(record) || Math.min(deadline,builderTime(current.expires_at)) <= Date.now()) {
           setRecord(validBuilderApproval(current,conversationId,approvalId)?current:null);
           setError(CHANGED); context.report(CHANGED,conversationId); return;
         }
-        const payload = { approval_id: approvalId, decision };
+        const payload = { approval_id: keep ?? approvalId, decision };
         const operation = `builder-approval:${approvalId}`;
         sent = true;
         const unwatch = decision === 'deny' ? undefined : store.watchDecision();
-        const result = await client.builderApprove(approvalId, decision, mutationKey(scope, operation, payload)).finally(unwatch);
-        if (result.approval_id !== approvalId || !['allowed', 'denied', 'expired', 'stopped'].includes(result.state)) throw new Error('Invalid decision receipt. Refresh server state.');
+        const result = await client.builderApprove(payload.approval_id, decision, mutationKey(scope, operation, payload)).finally(unwatch);
+        if (![approvalId, keep].includes(result.approval_id) || !['allowed', 'denied', 'expired', 'stopped'].includes(result.state)) throw new Error('Invalid decision receipt. Refresh server state.');
         mutationDone(scope, operation);
         const receipt = { ...current, state: result.state, execution_state: result.execution_state, result: result.result };
         const latest = store.records.get(approvalId);
@@ -204,11 +210,10 @@ export function BuilderApprovalCard({ stopped, hideWarning, inbox, client, catal
   const detail = record && <>
       <PermissionSummary value={record} fallback={record.summary} fullRecord={record.state !== 'pending'} /><p>Authorization: {expired ? 'expired' : record.state} · Mode: {record.mode}</p>
       <p role="status">{builderOutcome(record, !!expired)}</p>
-      {record.session_until && <p>Task scope ends by {new Date(record.session_until * 1000).toLocaleTimeString()}, or when this task ends, you stop, change workspace or mode, or log out.</p>}
+      {record.session_until && <p>Task scope ends two hours after the last step, or when this task ends, you stop, change workspace or mode, or log out.</p>}
       {record.state === 'pending' && !expired && <p>{waitingUntil(builderTime(record.expires_at))}</p>}
       {record.kind === 'network' && <><p>Domain: {record.detail.domain}</p><p>Method: {record.detail.method ?? 'not visible (HTTPS CONNECT)'}</p></>}
       {record.kind === 'workspace' && <><p>{record.detail.action === 'create' ? 'Create and mount' : 'Mount'}: {record.detail.root_label}</p>
-        <p>Permissions reset to Approve. Existing workspace files are kept.</p>
         {record.result?.receipt?.kind === 'workspace' && record.result.status === 'completed' && <p role="status">{record.result.receipt.text}</p>}
       </>}
       {record.detail.path && <p>Path: {record.detail.path}</p>}
@@ -221,6 +226,10 @@ export function BuilderApprovalCard({ stopped, hideWarning, inbox, client, catal
   if (stopped && record?.state === 'pending' && record.execution_state!=='running') return null;
   const decided = record && (record.state !== 'pending' || record.execution_state==='running');
   const actions=record && !expired && <DecisionRow about={record.about} title={builderActionLabel(record,false)} conversationId={conversationId} disabled={disabled} decide={yes=>decide(yes?'allow_once':'deny')}/>;
+  const keep = record?.detail.restore?.keep, kept = keep?.names ?? [], keeps = Math.max(keep?.count ?? 0, kept.length);
+  const keepRow = record && !expired && keep?.id === 'keep-' + approvalId && <div className="decision-row keep-row">
+    <span>{keeps ? `${keeps === 1 ? 'This stays as it is' : 'These stay as they are'}: ${kept.map(visible).join(', ')}${keeps > kept.length ? ` and ${keeps - kept.length} more` : ''}.` : 'What Bob did not make stays as it is.'}</span>
+    <button type="button" disabled={disabled || wait} onClick={() => void decide('allow_once', keep.id)}>{keep.label || 'Go back, keep my files'}</button></div>;
   const name = context.agentName?.('builder');
   const author = !decided && name && name !== 'Builder' && <strong>{name}</strong>;
   const Heading = workflow?.inbox ? 'h2' : 'h3';
@@ -232,7 +241,7 @@ export function BuilderApprovalCard({ stopped, hideWarning, inbox, client, catal
       <ApprovalCard about={record.about} raw={record.detail} /><WorkflowBuilderDetails record={record} projectName={workflow.projectName} workspaceName={workflow.workspaceName} />
       {decided && !expired && <p role="status">{workflowBuilderOutcome(record)} {receiptWarning(record)}</p>}
       {(!decided || record.state === 'expired') && workflow.expiry(builderTime(record.expires_at))}
-      {!decided && !expired && !workflow.expired && <div className="workflow-wait-actions">{actions}</div>}
+      {!decided && !expired && !workflow.expired && <div className="workflow-wait-actions">{actions}{keepRow}</div>}
     </> : <><p>Reading the Builder’s request.</p>{workflow.expiry(Infinity)}{(store.error || store.recordErrors.get(approvalId)) && readButton}</>}
     {(store.error || store.recordErrors.get(approvalId)) && <small role="status"><ReadFaultText client={client} error={store.fault} fallback={store.error || store.recordErrors.get(approvalId)} /></small>}
     {error && <p role="alert">{error}</p>}{owner.dialog}
@@ -240,26 +249,26 @@ export function BuilderApprovalCard({ stopped, hideWarning, inbox, client, catal
   return <Protected key={approvalId} label="Review Builder request" anchor={'approval-'+approvalId} when={!decided} context={inbox && author}><section className={decided ? 'builder-step' : 'set-card builder-pending'} aria-label="Builder approval" id={'approval-'+approvalId} tabIndex={-1} style={{ minWidth: 0 }}>
     {!inbox && author}
     {record ? decided ? <><div className="builder-step-line"><span>{builderActionLine(record)}</span><details><summary>Details</summary>{detail}{readButton}</details></div>{!hideWarning && receiptWarning(record) && <p className="receipt-warning">{receiptWarning(record)}</p>}</> : <>
-      <ApprovalCard about={record.about} raw={record.detail}>
+      <ApprovalCard about={{ ...record.about as object, raw: false }} raw={record.detail}>{/* "Details" below holds the full record. */}
       <h3>Builder {record.kind === 'workspace' ? 'workspace approval' : record.kind === 'network' ? 'network approval' : record.mode === 'suggest' ? 'proposal' : 'approval'}</h3>
       {simple ? <>
         <p>{builderActionLabel(record, false)}</p>
         <PermissionSummary value={record} fallback={record.summary} collapseAction={record.kind === 'write' || record.kind === 'edit' ? 'Show change' : 'Show command'} />
         <p>Authorization: {expired ? 'expired' : record.state} · Mode: {record.mode}</p>
         <p role="status">{builderOutcome(record, !!expired)}</p>
-        {record.session_until && <p>Task scope ends by {new Date(record.session_until * 1000).toLocaleTimeString()}, or when this task ends, you stop, change workspace or mode, or log out.</p>}
+        {record.session_until && <p>Task scope ends two hours after the last step, or when this task ends, you stop, change workspace or mode, or log out.</p>}
         {!expired && <p>{waitingUntil(builderTime(record.expires_at))}</p>}
         {record.kind === 'command' && <p>Network: bounded by the project allowlist; new domains need approval.</p>}
-        {record.kind === 'workspace' && <p>Permissions reset to Approve. Existing workspace files are kept.</p>}
+        {record.kind === 'workspace' && permissionDisplay(record)?.lines.map((line, i) => <p key={i}>{line}</p>)}
       </> : detail}
       </ApprovalCard>
       {description(record.about) && <PermissionSummary hideScope value={record} fallback={record.summary} collapseAction={record.kind==='write'||record.kind==='edit'?'Show change':'Show command'}/>}
       {description(record.about) && <p>{expired ? 'Expired' : waitingUntil(builderTime(record.expires_at))}</p>}
-      {actions}
+      {actions}{keepRow}
       {!inbox && !expired && <details className="more-decisions"><summary>More choices</summary>
-      {record.summary !== 'fs_delete' && record.summary !== 'checkpoint_restore' && <button type="button" disabled={disabled} onClick={() => void decide('allow_session')}>{record.kind === 'workspace' ? 'Allow for task' : 'Allow for session'}</button>}
+      {record.summary !== 'fs_delete' && record.summary !== 'checkpoint_restore' && <button type="button" disabled={disabled || wait} onClick={() => void decide('allow_session')}>{record.kind === 'workspace' ? 'Allow for task' : 'Allow for session'}</button>}
       {description(record.about) && record.summary !== 'fs_delete' && record.summary !== 'checkpoint_restore' && permissionDisplay(record) && <p>{permissionDisplay(record)?.scope}</p>}
-      {record.kind === 'network' ? <><button type="button" disabled={disabled} onClick={() => void decide('allow_project')}>Always for this project</button><p>This allows the whole site, for every task in this project.</p></> : record.kind !== 'workspace' && !permissionDisplay(record) && <p>Session scope is unavailable from this server. Review Details before allowing.</p>}
+      {record.kind === 'network' ? <><button type="button" disabled={disabled || wait} onClick={() => void decide('allow_project')}>Always for this project</button><p>This allows the whole site, for every task in this project.</p></> : record.kind !== 'workspace' && !permissionDisplay(record) && <p>Session scope is unavailable from this server. Review Details before allowing.</p>}
       </details>}
       {readButton}
     </> : <><p>Waiting for a verified server approval record.</p>{readButton}</>}
@@ -270,6 +279,7 @@ export function BuilderApprovalCard({ stopped, hideWarning, inbox, client, catal
 
 export function workflowBuilderHeadline(record: BuilderApproval) {
   if (record.kind === 'command') return 'The Builder wants to run a command';
+  if (record.summary === 'fs_move') return `The Builder wants to move ${record.detail.path || 'a file'}`;
   if (record.kind === 'write' || record.kind === 'edit') return `The Builder wants to change ${record.detail.path || 'a file'}`;
   if (record.kind === 'network') return `The Builder wants to connect to ${record.detail.domain || 'a network service'}`;
   return `The Builder wants to ${record.detail.action === 'create' ? 'create' : 'open'} a workspace`;
@@ -300,7 +310,7 @@ function WorkflowBuilderDetails({ record, projectName, workspaceName }: { record
     </>}
     {(record.kind === 'write' || record.kind === 'edit') && (diff ? <>
       <p>{added} {added === 1 ? 'line' : 'lines'} added · {removed} {removed === 1 ? 'line' : 'lines'} removed</p>
-      <details><summary>Show the change</summary><pre>{diff}</pre></details>
+      <details><summary>Show the change</summary>{isDiff(diff) ? <DiffBlock diff={visible(diff).replace(/^--- .*\n\+\+\+ .*\n/, '')} /> : <pre>{diff}</pre>}</details>
     </> : <p>The server did not supply a diff.</p>)}
     {record.kind === 'network' && <p>{detail.method || 'HTTPS CONNECT'} · {detail.domain}</p>}
     {record.kind === 'workspace' && <p>{detail.root_label || detail.name}</p>}
@@ -328,7 +338,7 @@ export function builderOutcome(record: BuilderApproval, expired = false): string
   if (record.execution_state === 'unknown' || record.result?.status === 'unknown') return 'Outcome unknown · inspect the receipt before requesting any new action. Nothing is replayed.';
   if (record.state === 'pending' && record.execution_state!=='running') return 'Waiting for you';
   if (record.execution_state === 'failed' || record.result?.error || (record.result?.exit_code !== undefined && record.result.exit_code !== 0)) {
-    return `${record.kind === 'write' || record.kind === 'edit' ? 'Write failed' : 'A check or action did not pass'}${record.detail.path ? ': ' + record.detail.path : ''}${record.result?.exit_code ? ` (exit code ${record.result.exit_code})` : ''}. The Builder can look at why — ask it to continue.`;
+    return `${record.kind === 'write' || record.kind === 'edit' ? 'Write failed' : record.kind === 'command' ? 'The command ended with an error' : 'This step did not work'}${record.detail.path ? ': ' + record.detail.path : ''}${record.result?.exit_code ? ` (exit code ${record.result.exit_code})` : ''}. The Builder can look at why — ask it to continue.`;
   }
   if (record.execution_state === 'completed' || record.result?.status === 'completed' || record.result?.exit_code === 0) return 'Done';
   return 'Running · waiting for the execution receipt.';
@@ -341,6 +351,7 @@ export function builderActionLabel(record: BuilderApproval, past = true): string
   if (record.summary === 'checkpoint_restore') return past ? 'Went back to an earlier version' : 'Go back to an earlier version';
   const path = record.detail.path || 'project files';
   if (record.summary === 'fs_delete') return `${past ? 'Deleted' : 'Delete'} ${path}`;
+  if (record.summary === 'fs_move') return `${past ? 'Moved' : 'Move'} ${path}${record.detail.to ? ' to ' + record.detail.to : ''}`;
   if (record.kind === 'write') return `${past ? 'Wrote' : 'Write'} ${path}`;
   if (record.kind === 'edit') return `${past ? 'Updated' : 'Change'} ${path}`;
   if (record.kind === 'network') return `${past ? 'Connected' : 'Connect'} to ${record.detail.domain || 'a network domain'}`;
@@ -370,14 +381,17 @@ export function builderActionLine(record: BuilderApproval): string {
     }
     if (!outcome.startsWith('Running')) return 'Could not go back';
   }
-  if (outcome === 'Done') return label + (record.kind === 'command' ? ' · passed' : '');
+  // Bob knows how a command ended, not what it was for: "passed" would speak of tests that may never have run.
+  if (outcome === 'Done') return label;
   if (outcome.startsWith('Outcome unknown')) return label + ' · outcome unknown — nothing will be replayed';
 
-  if (record.execution_state === 'failed' || record.result?.error || record.result?.exit_code !== undefined && record.result.exit_code !== 0) return label + ' · did not pass';
+  if (record.execution_state === 'failed' || record.result?.error || record.result?.exit_code !== undefined && record.result.exit_code !== 0) return label + (record.kind === 'command' ? ' · ended with an error' : ' · did not work');
   return builderActionLabel(record, false) + ' · running';
 }
 
 export function builderStepsSummary(records: BuilderApproval[]): string {
-  const failed = records.filter(row => builderOutcome(row).includes('ask it to continue')).length;
-  return `${records.length} steps · ${failed ? `${failed} did not pass` : records.every(row => builderOutcome(row) === 'Done') ? 'all passed' : 'review outcomes'}`;
+  const wrong = (row: BuilderApproval) => builderOutcome(row).includes('ask it to continue');
+  const failed = records.filter(wrong), last = records[records.length - 1];
+  if (failed.length) return `${records.length} steps · ${failed.length} ${failed.every(row => row.kind === 'command') ? 'ended with an error' : 'did not work'}${builderOutcome(last) === 'Done' ? ', the last one went through' : ''}`;
+  return `${records.length} steps · ${records.every(row => builderOutcome(row) === 'Done') ? 'all done' : 'review outcomes'}`;
 }

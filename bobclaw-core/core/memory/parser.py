@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,6 +18,8 @@ log = logging.getLogger(__name__)
 # models; close enough to most local embedding tokenizers for our token-count
 # purposes.
 _ENCODING = "cl100k_base"
+# The word list is shipped beside this file, so that a start needs no internet.
+os.environ.setdefault("TIKTOKEN_CACHE_DIR", str(Path(__file__).with_name("tiktoken")))
 _TOKENIZER = tiktoken.get_encoding(_ENCODING)
 
 _WIKILINK_RE = re.compile(r"\[\[([^\[\]\|]+)(\|[^\[\]]*)?\]\]")

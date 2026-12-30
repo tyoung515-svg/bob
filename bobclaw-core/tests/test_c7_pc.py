@@ -105,6 +105,15 @@ async def test_pc_run_refuses_empty_normalized_argv(monkeypatch, shell, argv):
     request.assert_not_awaited()
 
 
+@pytest.mark.parametrize('seconds', [0, 601])
+async def test_pc_run_names_the_time_limit(monkeypatch, seconds):
+    request = AsyncMock()
+    monkeypatch.setattr(pc_tools, 'invoke', request)
+    result = json.loads(await pc_tools.pc_run.ainvoke(dict(command='ls', timeout_s=seconds)))
+    assert 'timeout_s is 1 to 600' in result['error']['detail']
+    request.assert_not_awaited()
+
+
 async def test_pc_run_persists_normalized_args_and_hash(monkeypatch):
     """Exercise the real request path with a fake store; no native command runs."""
     async def insert(sql, *args):
@@ -385,6 +394,17 @@ async def test_fb_tools_send_only_given_fields(monkeypatch):
     request.reset_mock()
     await pc_tools.pc_edit.ainvoke({'path': P, 'old': 'a', 'new': 'b', 'request_key': 'k'})
     request.assert_awaited_once_with('pc.edit', {'path': P, 'old': 'a', 'new': 'b'}, 'k')
+    request.reset_mock()
+    await pc_tools.pc_edit.ainvoke({'path': P, 'edits': [{'old': 'a', 'new': 'b'}], 'request_key': 'k'})
+    request.assert_awaited_once_with('pc.edit', {'path': P, 'old': 'a', 'new': 'b'}, 'k')
+    request.reset_mock()
+    several = [{'old': 'a', 'new': 'b'}, {'old': 'c', 'new': 'd', 'replace_all': True}]
+    await pc_tools.pc_edit.ainvoke({'path': P, 'edits': several, 'request_key': 'k'})
+    request.assert_awaited_once_with('pc.edit', {'path': P, 'edits': several}, 'k')
+    request.reset_mock()  # A model that has not seen the definition sends the list as its text.
+    await pc_tools.pc_edit.ainvoke({'path': P, 'edits': json.dumps(several), 'request_key': 'k'})
+    request.assert_awaited_once_with('pc.edit', {'path': P, 'edits': several}, 'k')
+    assert 'Not to change files: the owner cannot undo that, use pc_edit.' in pc_tools.pc_run.description
 
 
 def test_fb_new_tool_definitions_stay_lean():

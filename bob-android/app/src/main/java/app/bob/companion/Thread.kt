@@ -89,6 +89,13 @@ fun ThreadScreen(session: Session, agents: List<Agent>, chats: List<Conversation
     val missing = real?.missing?.collectAsState()?.value.orEmpty()
     val cramped = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0 &&
         androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 500
+    // The app this chat is about, to open it from here.
+    val work = client.work
+    val offers by work.available.collectAsState()
+    val maybe = "library.list" in offers && draftChat == null && (chat.title.startsWith("App · ") || chat.projectId.isNotBlank())
+    LaunchedEffect(id,maybe,online) { if (maybe && online) work.load("/library") }
+    val app = if (maybe) work.pages["/library"]?.items("items")?.of(chat) else null
+    val openApp = rememberOpener(work)
     var sheet by rememberSaveable(id) { mutableStateOf("") }
     var selected by rememberSaveable(id) { mutableStateOf("") }
     var trail by remember { mutableStateOf(emptyList<Step>()) }
@@ -152,6 +159,11 @@ fun ThreadScreen(session: Session, agents: List<Agent>, chats: List<Conversation
     }
     fun showSteps(items: List<Step>) { trail = items; sheet = "steps" }
     val close = { sheet = "" }
+    // What each reply changed, under the message it belongs to.
+    val changes = real?.changes
+    val records = changes?.replies(id).orEmpty()
+    val changedRows = rows.changesAt(records,running?.request.orEmpty())
+    fun showChanges(reply: JsonObject) { selected = reply.str("id"); sheet = "changes" }
     val prefs = client.models.collectAsState().value[id] ?: empty
     val project = real?.projectDetails?.collectAsState()?.value?.get(id) ?: empty
     val stage = s.word("board." + project.str("board_column"))
@@ -159,6 +171,7 @@ fun ThreadScreen(session: Session, agents: List<Agent>, chats: List<Conversation
         .format(java.time.format.DateTimeFormatter.ofPattern("EEE")) }.getOrNull()
     when (sheet) {
         "steps" -> Sheet("Steps taken",close) { trail.forEach { StepRow(it,true) } }
+        "changes" -> if (changes != null) ChangeSheet(session,changes,selected,close)
         "model" -> ModelSheet(session,id,prefs,close)
         "chats" -> Sheet(name,close) {
             chats.filter { it.agent == chat.agent }.sortedWith(chatOrder).forEach { row ->
@@ -223,6 +236,14 @@ fun ThreadScreen(session: Session, agents: List<Agent>, chats: List<Conversation
                     }
                 }
             }
+            if (app != null && (online || app.isSite() || work.typed[app.str("id")] != null))
+                Row(start.fillMaxWidth().padding(start = Phone.gutter,end = Phone.gutter,bottom = 6.dp)) {
+                    OutlinedButton({ openApp(app) },Modifier.heightIn(min = Phone.tap),shape = MaterialTheme.shapes.medium,
+                        border = BorderStroke(1.dp,s.edge),colors = ButtonDefaults.outlinedButtonColors(contentColor = s.ink)) {
+                        Glyph("window",s.muted,18.dp)
+                        Text("Open ${app.str("name")}",Modifier.padding(start = 8.dp),maxLines = 1,overflow = TextOverflow.Ellipsis)
+                    }
+                }
             // The divider spans the viewport behind both sliding panels.
             HorizontalDivider(Modifier.then(if (s.wide) Modifier.graphicsLayer { scaleX = 4f } else Modifier),
                 color = s.color("line"))
@@ -248,6 +269,8 @@ fun ThreadScreen(session: Session, agents: List<Agent>, chats: List<Conversation
                 Column {
                     if (!needs && thread.str("activity") != "off") Steps(running.trail.ifEmpty { running.steps.asTrail() },true,::showSteps)
                     if (live != null) Bubble(live)
+                    records.find { running.request.isNotBlank() && it.str("reply") == running.request }
+                        ?.let { ChangeLine(session,changes!!,it) { showChanges(it) } }
                 }
             }
             if (draftChat==null && rows.isEmpty() && running == null && !needs && id !in missing) item { Small(s.word("composer.placeholder").replace("{agent}",name)) }
@@ -262,6 +285,7 @@ fun ThreadScreen(session: Session, agents: List<Agent>, chats: List<Conversation
                     if (message.steps.isNotEmpty() && thread.str("activity") != "off")
                         Steps(message.trail.ifEmpty { message.steps.asTrail() },false,::showSteps)
                     if (message.text.isNotBlank() && (message.failure.isEmpty() || message.failure.flag("partial"))) Bubble(message)
+                    changedRows[rows.lastIndex - n]?.let { ChangeLine(session,changes!!,it) { showChanges(it) } }
                     when {
                         message.delivery == Delivery.Failed -> Row(verticalAlignment = Alignment.CenterVertically) {
                             Small("Not sent",color = s.color("danger"))
@@ -796,6 +820,9 @@ private fun inline(text: String): AnnotatedString {
     }
 }
 
+// A block for the app itself, such as the data of a card. The card shows it; as text it is no use to a person.
+internal fun forTheApp(line: String) = line.trimStart().startsWith("```bob-")
+
 @Composable
 internal fun Markdown(text: String) {
     val lines = text.lines()
@@ -812,7 +839,7 @@ internal fun Markdown(text: String) {
                 if (action != null) Panel {
                     Text(action.first,style = MaterialTheme.typography.titleMedium)
                     action.second.forEach { Text(it) }
-                } else if (!line.startsWith("```bob-action") || i < lines.size) Code(body)
+                } else if (!forTheApp(line)) Code(body)
                 i++
             }
             line.startsWith('|') -> {

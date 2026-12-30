@@ -141,9 +141,10 @@ def test_fresh_lane_add_from_empty_etc_bob_under_umask_077(runtime):
     assert lane['BOB_OWNER_WORK_APPROVAL'] == 'signed_in_user'
     gateway = r.common.read_env(r.worker.SERVICE_ENVS / (ids['lane_id'] + '-gateway.env'), safe=True)
     assert gateway['BOB_OWNER_WORK_APPROVAL'] == 'signed_in_user'
-    assert gateway['RATE_LIMIT_PER_MINUTE'] == '600'
-    assert gateway['RATE_LIMIT_BURST'] == '300'
-    assert 'BOB_OWNER_WORK_APPROVAL' not in r.common.read_env(root / 'core.env', safe=True)
+    assert gateway['RATE_LIMIT_PER_MINUTE'] == '1200'
+    assert gateway['RATE_LIMIT_BURST'] == '600'
+    # The core asks for it before it takes a Yes or an Undo from a phone.
+    assert r.common.read_env(root / 'core.env', safe=True)['BOB_OWNER_WORK_APPROVAL'] == 'signed_in_user'
     assert 'BOB_OWNER_WORK_APPROVAL' not in r.common.read_env(root / 'public.env', safe=True)
     assert generation['password'] == lane['BOBCLAW_PASSWORD'] == 'fresh-password-canary'
     assert generation['totp_secret'] == lane['TOTP_SECRET'] and generation['epoch'] == 1

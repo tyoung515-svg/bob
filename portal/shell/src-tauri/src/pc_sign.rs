@@ -1,4 +1,6 @@
-//! Native process-private CNG key. Only its public verifier is enrolled in WSL.
+//! Process-private signing key. On Windows it is a CNG key and only its public verifier is
+//! enrolled in WSL; elsewhere it is made at every start and its public half goes to Bob with
+//! the app's own signed-in connection.
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 pub fn hex(bytes: &[u8]) -> String {
@@ -12,6 +14,8 @@ pub struct Signer {
     algorithm: usize,
     #[cfg(windows)]
     key: usize,
+    #[cfg(not(windows))]
+    key: rsa::RsaPrivateKey,
     pub public_blob: Vec<u8>,
 }
 impl Signer {
@@ -62,7 +66,19 @@ impl Signer {
         }
         #[cfg(not(windows))]
         {
-            Err("PC actions require Windows".into())
+            use rsa::traits::PublicKeyParts;
+            let key = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048)
+                .map_err(|_| "The key for PC receipts could not be made")?;
+            // The same public form as BCRYPT_RSAPUBLIC_BLOB, so that Bob reads one format.
+            let (e, n) = (key.e().to_bytes_be(), key.n().to_bytes_be());
+            let mut public_blob = Vec::new();
+            for word in [0x31415352u32, 2048, e.len() as u32, 256, 0, 0] {
+                public_blob.extend(word.to_le_bytes());
+            }
+            public_blob.extend(&e);
+            public_blob.resize(24 + e.len() + 256 - n.len(), 0);
+            public_blob.extend(&n);
+            Ok(Self { key, public_blob })
         }
     }
     pub fn sign(&self, payload: &Value) -> Result<String, String> {
@@ -96,8 +112,11 @@ impl Signer {
         }
         #[cfg(not(windows))]
         {
-            let _ = payload;
-            Err("PC actions require Windows".into())
+            // DigestInfo for SHA-256, as in the verifier.
+            const PREFIX: [u8; 19] = [0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20];
+            let input = Sha256::digest(serde_json::to_vec(payload).map_err(|_| "Invalid native receipt")?);
+            self.key.sign(rsa::Pkcs1v15Sign { hash_len: Some(32), prefix: Box::new(PREFIX) }, &input)
+                .map(|bytes| hex(&bytes)).map_err(|_| "Cannot sign native receipt".into())
         }
     }
 }
@@ -158,6 +177,33 @@ pub fn enroll(signer: &Signer) -> Result<(), String> {
     {
         let _ = signer;
         Err("PC actions require Windows".into())
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod linux_tests {
+    use super::*;
+    /// Also writes the fixture that core's verifier test reads (BOB_PC_SIGNATURE_FIXTURE).
+    #[test]
+    fn receipts_verify_and_a_changed_payload_fails() {
+        let signer = Signer::new().unwrap();
+        assert_eq!(signer.public_blob.len(), 24 + 3 + 256);
+        let payload = serde_json::json!({"kind":"pc.claim","host_id":digest(&signer.public_blob),"iat":1,"exp":61,"text":"ä \u{2028} /"});
+        let signature = signer.sign(&payload).unwrap();
+        let bytes: Vec<u8> = (0..signature.len()).step_by(2).map(|i| u8::from_str_radix(&signature[i..i + 2], 16).unwrap()).collect();
+        let check = |value: &Value| {
+            let mut prefix = vec![0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00];
+            prefix.extend([0x04, 0x20]);
+            rsa::RsaPublicKey::from(&signer.key).verify(rsa::Pkcs1v15Sign { hash_len: Some(32), prefix: prefix.into() },
+                &Sha256::digest(serde_json::to_vec(value).unwrap()), &bytes).is_ok()
+        };
+        assert!(check(&payload));
+        let mut changed = payload.clone();
+        changed["exp"] = serde_json::json!(62);
+        assert!(!check(&changed));
+        if let Ok(path) = std::env::var("BOB_PC_SIGNATURE_FIXTURE") {
+            std::fs::write(path, serde_json::to_vec_pretty(&serde_json::json!({"public_blob":hex(&signer.public_blob),"payload":payload,"signature":signature})).unwrap()).unwrap();
+        }
     }
 }
 

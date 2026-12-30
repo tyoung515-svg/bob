@@ -15,6 +15,8 @@ export type LibraryApp = {
   summary: string;
   /** Shell command that starts it on this PC (optional). */
   command: string;
+  /** A website that is opened inside Bob (optional). Missing on an older server. */
+  url?: string | null;
   /** Folder that holds it on this PC (optional), opened in the Workspace. */
   folder: string;
   /** Server project it belongs to, when there is one. */

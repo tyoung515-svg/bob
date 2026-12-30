@@ -1,0 +1,3 @@
+#!/bin/sh
+# pytest under the project's own Python, when it has one.
+exec python /opt/bob/.venv/workshop/etc/pytest-start "$@"

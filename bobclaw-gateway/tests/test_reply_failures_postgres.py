@@ -340,7 +340,8 @@ async def test_an_agent_without_a_model_says_where_to_set_one(db, lane, monkeypa
         async with gateway(pool) as (client, _), await socket(client) as ws:
             await send(ws, scope, 'hello')
             frame = await turns.receive(ws, 'message_complete')
-    text = 'No model is set up for this agent. Set one up in Bob on the PC, under Settings > Models.'
+    text = ('Bob needs a model before he can answer. On the PC open Settings, Models and connect one, for example with your '
+            'ChatGPT or Claude sign-in. Then send your message again.')
     assert (frame['failure']['text'], frame['failure']['action']) == (text, 'settings')
     role, content, metadata = (await rows(pool, scope))[-1]
     assert (role, content) == ('assistant', text) and metadata['failure']['code'] == 'model_not_set_up'

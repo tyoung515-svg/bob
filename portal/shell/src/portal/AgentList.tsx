@@ -12,7 +12,7 @@ export function Avatar({ agent, size = 44, status }: {
   const { look, palette } = useLook();
   const colors = agentShades(agentColor(look,agent.key),palette);
   const mark = agentMark(look,agent.key,agent.name);
-  return <span className="avatar" aria-hidden="true"
+  return <span className={size < 40 ? 'avatar small' : 'avatar'} aria-hidden="true"
     style={{width:size,height:size,backgroundColor:colors.disc,color:colors.letters}}>
     {mark.icon ? <LookIcon name={mark.icon}/> : mark.letters}
     {status && status !== 'idle' && <span className={'disc-mark '+status}>{status==='needs_you' && '!'}</span>}

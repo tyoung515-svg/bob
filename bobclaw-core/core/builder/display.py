@@ -28,6 +28,9 @@ def missing_lines(summary):
 def restore_lines(summary):
     from .versions import listed
     lines = missing_lines(summary)
+    if summary.get('foreign_count'):
+        lines.append('Not made in that reply, but they change or go away too: '
+                     + listed(summary['foreign'], 8, total=summary['foreign_count']))
     if summary.get('other_changes'):
         lines.append('This also takes back changes from ' + listed(summary['other_changes']) + '.')
     for group, count in summary.get('counts', {}).items():
@@ -40,11 +43,16 @@ def restore_lines(summary):
         lines.append(f"{count} {verb}: {', '.join(names)}{more}")
     if summary.get('not_restored'):
         lines.append('Not brought back: ' + listed(f'{p} ({why})' for p,why in summary['not_restored'].items()))
+    if summary.get('staying'):
+        lines.append('These stay as they are: ' + listed(summary['staying']['names'], 8, total=summary['staying']['count']) + '.')
     if summary.get('kept'):
         lines.append('These new items stay: ' + summary['kept'])
     if summary.get('moved'):
         lines.append('Keep ' + listed(f'{path} as {dest}' for path, dest in summary['moved'].items()))
     return lines or ['Nothing to change, the files are already like this.']
+
+
+COMMITS = 'Commits of this reply: with your yes, more git add and git commit in this reply do not ask again.'
 
 
 def approval_display(row, detail):
@@ -54,7 +62,9 @@ def approval_display(row, detail):
         name = detail.get('name', detail.get('root_label', 'workspace'))
         title = (f'Create and switch to workspace “{name}” (empty folder in your lane)'
                  if detail.get('action') == 'create' else f'Switch to workspace “{name}”')
-        lines = ['Permissions reset to Approve. Existing workspace files are kept.']
+        lines = [f"The mode of this chat stays {(row.get('mode') or 'approve').title()}. Existing files are kept."]
+        if detail.get('new_folder'):
+            lines.append('This project has no folder yet. Bob makes an empty one.')
         scope = ('Allow once covers only this workspace change. Allow for task also covers writes, edits and bounded '
                  'checks in the new workspace for up to two hours. Deletes, restores and network still ask.')
     elif kind == 'network':
@@ -66,8 +76,13 @@ def approval_display(row, detail):
         title = f"Run: {detail.get('command', '')}"
         lines = [f"Working directory: {detail.get('cwd') or '.'} in {workspace}",
                  'Network: ' + ('requested; new hosts still need approval.' if detail.get('network') else 'no network permission added by this approval.')]
-        if detail.get('no_backup'):
-            lines.append(detail.get('version_notice') or 'There is no way back for this one.')
+        if detail.get('asks'):
+            lines.insert(0, detail['asks'])
+        if detail.get('commits'):
+            lines.insert(0, COMMITS)
+        notice = detail.get('no_backup') and (detail.get('version_notice') or 'There is no way back for this one.')
+        if notice and notice not in (detail.get('copy_warning') or ''):
+            lines.append(notice)
         segments = command_segments(detail.get('command'))
         programs = [program(w) for w, _ in segments] if segments else []
         if detail.get('exact_only_reason') or not programs or not all(programs):
@@ -77,11 +92,13 @@ def approval_display(row, detail):
             scope = f'Allow {names} in {workspace} for this session, with the same working directory and network context. Every command segment must be covered.'
     else:
         operation = detail.get('operation', kind)
-        verb = 'Delete' if operation == 'fs_delete' else 'Write' if kind == 'write' else 'Edit'
+        verb = 'Delete' if operation == 'fs_delete' else 'Move' if operation == 'fs_move' else 'Write' if kind == 'write' else 'Edit'
         diff = detail.get('diff', '').splitlines()
         added = sum(line.startswith('+') and not line.startswith('+++') for line in diff)
         removed = sum(line.startswith('-') and not line.startswith('---') for line in diff)
         title = f"{verb} {detail.get('path', 'workspace files')}"
+        if operation == 'fs_move':
+            title += f" to {detail.get('to')}"
         if operation == 'fs_delete' and 'size' in detail:
             title += ' (' + file_size(detail['size']) + ')'
         if added or removed:
@@ -100,14 +117,20 @@ def approval_display(row, detail):
     if detail.get('copy_warning'):
         lines.insert(0, detail['copy_warning'])
     if kind!='workspace':
-        scope += ' Ends when the task finishes, you stop, workspace or mode changes, you log out, or after two hours.'
+        scope += ' Ends when the task finishes, you stop, workspace or mode changes, you log out, or two hours after the last step.'
     return {'title': title, 'lines': lines, 'scope': scope}
 
 
-def mode_display(current, requested=None):
-    if requested is not None and requested not in MODES:
+def mode_display(current, requested=None, *, new_chats=False):
+    if requested is not None and requested not in (('approve', 'auto') if new_chats else MODES):
         from core.execution.models import ExecutionError
         raise ExecutionError('invalid_builder_mode')
+    if new_chats:
+        names = {'approve': 'Ask first', 'auto': 'Auto'}
+        return {'title': f'New chats start in: {names[requested or current]}',
+                'lines': ['Bob changes files and runs commands inside the project without asking. Every reply has an Undo.']
+                         if requested == 'auto' else [],
+                'scope': 'New chats with the Builder. The chats you have keep their mode.'}
     title = (f'Change Builder mode: {current.title()} → {requested.title()}'
              if requested else f'Change Builder mode (current: {current.title()})')
     lines = [YOLO_NOTICE] if requested == 'yolo' else []

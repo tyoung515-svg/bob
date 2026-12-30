@@ -136,7 +136,7 @@ import kotlinx.serialization.json.JsonObject
                     val line = note.ifBlank { if (beside) "" else project }
                     val active = if (unfolded && many) false else group.any { it.id == opened }
                     Swiped(target,swipe,connected,::action) {
-                        Row(Modifier.fillMaxWidth().chatSelection(active).padding(horizontal = 5.dp).heightIn(min = Phone.row)
+                        Row(Modifier.fillMaxWidth().chatSelection(active).padding(start = 5.dp,end = if (s.wide) 10.dp else 5.dp).heightIn(min = Phone.row)
                             .clickable { open(target) }.padding(vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(s.gap)) {
                             Disc(agent,Phone.touch,best.activity)
@@ -181,7 +181,7 @@ import kotlinx.serialization.json.JsonObject
                 }
                 if (unfolded && group.size > 1) items(group,key = { it.id }) { row ->
                     Swiped(row,swipe,connected,::action) { Row(Modifier.fillMaxWidth().chatSelection(row.id == opened).heightIn(min = Phone.touch)
-                        .clickable { open(row) },verticalAlignment = Alignment.CenterVertically) {
+                        .clickable { open(row) }.padding(end = if (s.wide) 10.dp else 0.dp),verticalAlignment = Alignment.CenterVertically) {
                         Canvas(Modifier.size(48.dp,Phone.touch)) {
                             val color = s.color("line")
                             val middle = center.y

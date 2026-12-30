@@ -66,12 +66,18 @@ def pc_connection(lane, owner):
     if not owner:
         return {'connected': None, 'last_seen': None,
                 'connection_evidence': 'This turn has no owner identity for a broker poll lookup.'}
+    from core.execution.pc_link import LIVE, reachable, refusal
+    entry = LIVE.get((lane, owner))
+    if entry:
+        problem = refusal(entry)
+        return {'connected': reachable(entry), 'last_seen': datetime.fromtimestamp(entry['at'], timezone.utc).isoformat(),
+                'connection_evidence': problem[1] if problem else 'The PC app is connected and agents may work on the PC.'}
     seen = _last_poll.get((lane, owner))
     if seen is None:
         return {'connected': False, 'last_seen': None,
-                'connection_evidence': 'Core has seen no authenticated Windows broker poll for this owner since it started.'}
+                'connection_evidence': 'Core has seen no authenticated poll from the PC app of this owner since it started.'}
     observed, timestamp = seen
     connected = time.monotonic() - observed <= PC_POLL_WINDOW_SECONDS
     return {'connected': connected, 'last_seen': datetime.fromtimestamp(timestamp, timezone.utc).isoformat(),
-            'connection_evidence': (f'Core received an authenticated Windows broker poll within {PC_POLL_WINDOW_SECONDS} seconds.'
-                                    if connected else f'The last authenticated Windows broker poll is over {PC_POLL_WINDOW_SECONDS} seconds old.')}
+            'connection_evidence': (f'Core received an authenticated poll from the PC app within {PC_POLL_WINDOW_SECONDS} seconds.'
+                                    if connected else f'The last authenticated poll from the PC app is over {PC_POLL_WINDOW_SECONDS} seconds old.')}

@@ -14,6 +14,7 @@ import aiohttp
 import jwt
 import pytest
 
+from core.mcp.answers import Refused
 from core.mcp.server import (
     COUNCIL_FACE,
     DEFAULT_GATEWAY,
@@ -23,7 +24,6 @@ from core.mcp.server import (
     _create_conversation,
     _decode_faces,
     build_server,
-    chat_with_face_impl,
     load_config,
     run_council_impl,
 )
@@ -179,12 +179,15 @@ WORKFLOW_MCP_NAMES = {'workflows_catalog', 'workflows_list', 'workflows_get', 'w
     'workflow_run_status', 'workflow_run_events', 'workflow_run_report', 'workflow_run_message', 'workflow_run_stop'}
 INSPECTION_MCP_NAMES = {'projects_list','project_read','project_files_list','project_files_read',
     'project_files_search','project_git','bob_installation','bob_source_list','bob_source_read','bob_source_search'}
+RUN_MCP_NAMES = {'run_start', 'run_list', 'run_message', 'run_stop'}  # need the researcher face, like the old names
 
 
 def test_registers_both_tools_when_council_allowed():
     assert _tool_names(_cfg(faces=[])) == {
         *INSPECTION_MCP_NAMES,
         *WORKFLOW_MCP_NAMES,
+        *RUN_MCP_NAMES,
+        "bob_map", "run_read",
         "chat_with_face",
         "bob_guide",
         "run_council",
@@ -203,6 +206,7 @@ def test_registers_both_tools_when_council_allowed():
     assert _tool_names(_cfg(faces=["assistant", "council-max"])) == {
         *INSPECTION_MCP_NAMES,
         *WORKFLOW_MCP_NAMES,
+        "bob_map", "run_read",
         "chat_with_face",
         "bob_guide",
         "run_council",
@@ -219,6 +223,7 @@ def test_omits_council_when_not_allowed():
     assert _tool_names(_cfg(faces=["assistant"])) == {
         *INSPECTION_MCP_NAMES,
         *WORKFLOW_MCP_NAMES,
+        "bob_map", "run_read",
         "chat_with_face",
         "bob_guide",
         "list_faces",
@@ -377,13 +382,13 @@ def test_run_council_impl_sends_council_face():
     assert ws.sent[0]["face_id"] == COUNCIL_FACE
 
 
-def test_chat_with_face_rejects_disallowed_face_without_upstream():
-    sess = _FakeSession()
-    out = asyncio.run(
-        chat_with_face_impl(_cfg(faces=["assistant"]), "hi", "reviewer", "", session=sess)
-    )
-    assert out.startswith("[error:forbidden]")
-    assert sess.post_calls == [] and sess.ws_calls == []  # never reached the gateway
+def test_chat_with_face_rejects_disallowed_face_without_upstream(monkeypatch):
+    def never(**kwargs):
+        raise AssertionError("reached the gateway")
+    monkeypatch.setattr("core.mcp.server.aiohttp.ClientSession", never)
+    tool = build_server(_cfg(faces=["assistant"]))._tool_manager.get_tool("chat_with_face")
+    with pytest.raises(Refused, match="does not cover the agent 'reviewer'"):
+        asyncio.run(tool.fn("hi", "reviewer"))
 
 
 def test_run_council_impl_blocked_when_not_allowed():

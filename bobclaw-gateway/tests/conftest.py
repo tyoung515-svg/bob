@@ -27,6 +27,16 @@ def pytest_collection_modifyitems(items):
             item.add_marker(known)
 
 
+@pytest.fixture(autouse=True)
+def pc_app_on_this_machine(monkeypatch):
+    """The older PC tests cover Bob and the PC app on one machine. Tests of the server connection undo this."""
+    from core.execution import pc_link
+    monkeypatch.setattr(pc_link, 'server_install', lambda: False)
+    pc_link.LIVE.clear()
+    yield
+    pc_link.LIVE.clear()
+
+
 @pytest.fixture
 def channel_control(tmp_path, monkeypatch):
     """Publish test controls with a chosen POSIX owner, without requiring chown."""

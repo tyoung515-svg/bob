@@ -78,6 +78,24 @@ fn count_exact(text: &str, old: &str) -> usize {
 /// Apply old -> new. Exact first, then line endings adapted to the file, then whole-line
 /// matches ignoring trailing whitespace, then ignoring indentation. Each fallback only
 /// applies when it is unambiguous (or replace_all). Refuses with the match count otherwise.
+pub(crate) const CAN: &[&str] = &["edits"];
+/// Of one file in one step; the server has the same number.
+pub(crate) const MANY: usize = 200;
+
+/// The edit of one step: old and new, or a list of them in order. All or none.
+pub fn edit_args(text: &str, args: &serde_json::Value) -> Result<(String, Strategy), String> {
+    let one = |text: &str, e: &serde_json::Value| edit(text, e["old"].as_str().ok_or("Missing old text")?, e["new"].as_str().ok_or("Missing new text")?,
+        e["replace_all"].as_bool().unwrap_or(false));
+    let Some(list) = args["edits"].as_array() else { return one(text, args) };
+    let (mut now, mut how) = (text.to_string(), "exact");
+    for (n, e) in list.iter().enumerate() {
+        let (after, by) = one(&now, e).map_err(|why| format!("Edit {} of {}: {why}. Nothing was changed.", n + 1, list.len()))?;
+        now = after;
+        if by != "exact" { how = by; }
+    }
+    Ok((now, how))
+}
+
 pub fn edit(text: &str, old: &str, new: &str, replace_all: bool) -> Result<(String, Strategy), String> {
     if old.is_empty() {
         return Err("old must not be empty".into());
@@ -179,8 +197,8 @@ fn line_edit(text: &str, old: &str, new: &str, replace_all: bool, norm: &dyn Fn(
 
 /// Unified diff with 3 lines of context, capped at `cap` bytes.
 pub fn unified_diff(before: &str, after: &str, path: &str, cap: usize) -> String {
-    let a = lines(before);
-    let b = lines(after);
+    // An empty file has no line, not one empty line.
+    let [a, b] = [before, after].map(|text| if text.is_empty() { vec![] } else { lines(text) });
     let mut pre = 0;
     while pre < a.len() && pre < b.len() && a[pre] == b[pre] {
         pre += 1;
@@ -262,6 +280,14 @@ pub fn unified_diff(before: &str, after: &str, path: &str, cap: usize) -> String
         }
     }
     out
+}
+
+/// The same, cut at `cap`, with how many lines came and went in all of it.
+pub fn counted_diff(before: &str, after: &str, path: &str, cap: usize) -> (String, usize, usize) {
+    let whole = unified_diff(before, after, path, usize::MAX);
+    let count = |mark: char| whole.lines().skip(2).filter(|l| l.starts_with(mark)).count();
+    let (added, removed) = (count('+'), count('-'));
+    (if whole.len() > cap { unified_diff(before, after, path, cap) } else { whole }, added, removed)
 }
 
 /// Glob for file names or relative paths: `*` (no slash), `**` (any), `?`, `{a,b}`.

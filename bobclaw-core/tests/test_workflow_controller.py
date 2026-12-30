@@ -1318,7 +1318,7 @@ async def test_wf1_workflow_shell_admission(harness,monkeypatch,mode,cwd,network
                        json.loads(a['detail'])['allowed_by']=='workflow_auto' for a in approvals.values())
 
 
-async def test_wf1_interactive_auto_still_asks_for_node_checks(harness):
+async def test_wf1_interactive_auto_runs_node_checks_with_a_version_or_asks(harness):
     from time import time
     from test_builder_session import NODE_HTML_CHECKS
     h=harness
@@ -1337,9 +1337,8 @@ async def test_wf1_interactive_auto_still_asks_for_node_checks(harness):
             async with asyncio.timeout(2):
                 while len(h.store.pool.approvals)<count and not task.done():
                     await asyncio.sleep(.005)
-            assert not task.done(), 'Interactive auto bypassed its card.'
             card=list(h.store.pool.approvals.values())[-1]
-            assert card['state']=='pending' and card['mode']=='auto'
+            assert card['mode']=='auto' and json.loads(card['detail'])['allowed_by']=='auto', 'A command inside the project needs no card.'
         finally:
             task.cancel()
             await asyncio.gather(task,return_exceptions=True)

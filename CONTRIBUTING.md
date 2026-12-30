@@ -113,18 +113,19 @@ Do not run them against a working installation just to collect unit-test results
 
 Not every test passes on a clean checkout yet. Some tests still check older texts, defaults or
 lists, and part of the suite assumes the packaged runtime's users, paths and helper programs.
-These numbers are for **0.99.2**, measured on Linux with Python 3.13, without a database, using
+These numbers are for **0.99.2** as of 31 December 2026 (the terminal client, the pipeline and the
+app engine did not change and were measured on 29 December), on Linux with Python 3.13, without a database, using
 the commands above:
 
 | Suite | Passed | Known failures | Skipped |
 | --- | ---: | ---: | ---: |
-| Core | 8150 | 74 | 115 |
-| Gateway | 1698 | 10 | 617 |
+| Core | 8834 | 93 | 353 |
+| Gateway | 1891 | 10 | 813 |
 | Terminal client | 144 | 0 | 0 |
 | Optional pipeline | 132 | 0 | 0 |
-| Runtime, as an ordinary user | 297 | 93 | 79 |
+| Runtime, as an ordinary user | 360 | 93 | 79 |
 | App engine (`portal/Cargo.toml`), with `--no-fail-fast` | 224 | 1 | 0 |
-| App host (`portal/shell/src-tauri`), on Linux | 271 | 9 | 13 |
+| App host (`portal/shell/src-tauri`), on Linux | 366 | 9 | 15 |
 
 Not measured again for 0.99.2: the runtime tests as root (0.99.1: 361 passed, 1 failed) and
 every suite on Windows (0.99.1: the app host passed all of its 169 tests). Most of the skipped

@@ -1,0 +1,77 @@
+/* The working window. A website is a view of its own that lies over .page-slot, so nothing may be drawn there. */
+.page-window { min-width:0; min-height:0; display:grid; grid-template-rows:auto minmax(0,1fr); grid-auto-rows:auto; background:var(--canvas);
+  grid-area:main; container:page / inline-size; outline:none; position:relative; }
+.portal .portal-body > .page-window[hidden] { display:none; }
+.page-beside > .page-window { grid-area:window; border-inline-start:var(--stroke) solid var(--line); }
+/* The handle stays on the chat's side: a website would lie over the other half of it. */
+.page-beside > .resize-edge[data-page] { transform:none; }
+/* The chat is narrow there: what Builder may do gets one line of its own above the model. */
+.portal .page-beside .composer-actions .builder-mode-bar { flex:1 1 100%; order:-1; justify-content:flex-start; }
+.portal .page-beside .builder-options > summary { white-space:nowrap; }
+.portal .page-beside .builder-network-indicator { flex:1 1 6rem; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.portal-body.page-over:is(.panels-resizable,.mode-split,.mode-workspace) > .page-window:not(.full) { z-index:31; }
+/* Behind the page, still there, but not for the keyboard or a screen reader. */
+.portal-body.page-over.panels-resizable > :not(.page-window), .portal-body.page-over > .tasks-slot { visibility:hidden; }
+.portal-body.panels-resizable.page-over > .page-window { grid-column:1 / -1; }
+.portal-body > .page-window.full { position:fixed; inset:0; z-index:60; border:0; }
+
+.page-window { display:flex; flex-direction:column; }
+.page-window > * { flex:none; }
+.page-window > header { position:relative; display:flex; flex-wrap:wrap; align-items:center; gap:var(--gap-6) var(--gap-10); min-height:44px;
+  padding:var(--gap-6) var(--gap-10) var(--gap-6) var(--gap-14); background:var(--panel); border-bottom:var(--stroke) solid var(--line); }
+.portal .page-window > header > button { font-size:var(--text-13); padding:var(--gap-4) var(--gap-10); }
+.page-name { flex:1 1 8rem; min-width:0; display:flex; align-items:baseline; gap:var(--gap-10); }
+.page-name > strong { font-size:var(--text-14); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.page-name > span { flex:0 1 auto; min-width:0; color:var(--muted); font-size:var(--text-12); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.page-name svg { width:12px; height:12px; vertical-align:-1px; }
+.page-name em { font-style:normal; color:var(--warning); }
+.page-tools { flex:none; display:flex; align-items:center; gap:var(--gap-2); }
+.page-tools .seg { margin:0 var(--gap-6) 0 0; }
+.portal .page-tools .seg button { display:inline-flex; align-items:center; gap:var(--gap-6); padding:var(--gap-4) var(--gap-10); min-height:30px; }
+.portal .page-tool { display:inline-grid; place-items:center; width:32px; height:30px; flex:none; padding:0; border-color:transparent; background:transparent; color:var(--ink); }
+.portal .page-tool:hover:not(:disabled), .portal .page-tool[aria-expanded="true"] { background:var(--raisedHigh); }
+.portal .page-tool:disabled { opacity:.45; cursor:default; }
+.page-menu { position:relative; }
+.page-menu > [role="menu"] { position:absolute; inset:calc(100% + var(--gap-4)) 0 auto auto; z-index:3; width:max-content; max-width:80cqw; display:grid; padding:var(--gap-4);
+  background:var(--panel); border:var(--stroke) solid var(--outline); border-radius:var(--radius-medium); box-shadow:0 8px 24px var(--shadow); }
+.portal .page-menu [role="menuitem"] { border-color:transparent; background:transparent; text-align:start; padding:var(--gap-6) var(--gap-10); }
+.portal .page-menu [role="menuitem"]:is(:hover,:focus-visible):not(:disabled) { background:var(--raisedHigh); }
+.page-loading { position:absolute; inset:auto 0 0; height:2px; overflow:hidden; }
+.page-loading::after { content:''; display:block; width:30%; height:100%; background:var(--link); animation:page-loading 1.4s ease-in-out infinite; }
+:root:not([data-motion="full"]) .page-loading::after { animation:none; width:100%; opacity:.6; }
+@keyframes page-loading { from { transform:translateX(-100%); } to { transform:translateX(340%); } }
+
+.page-note { display:flex; flex-wrap:wrap; align-items:center; gap:var(--gap-6) var(--gap-8); padding:var(--gap-6) var(--gap-10) var(--gap-6) var(--gap-14);
+  background:var(--panel); border-bottom:var(--stroke) solid var(--line); font-size:var(--text-13); }
+.page-note.warn { background:var(--attentionTint); }
+.page-note > span { flex:1 1 16rem; min-width:0; overflow-wrap:anywhere; }
+.portal .page-note code { display:block; padding:0; background:none; max-height:4.5em; overflow:auto; font-size:var(--text-12); color:var(--muted); overflow-wrap:anywhere; }
+.portal .page-note.warn button[aria-disabled="true"]:not(:disabled) { color:var(--muted); background:none; border-color:transparent; cursor:default; }
+.portal .page-note button:not(.page-tool) { padding:var(--gap-4) var(--gap-10); font-size:var(--text-13); }
+.page-slot { flex:1; min-height:0; position:relative; overflow:hidden; display:grid; }
+.page-slot iframe { display:block; width:100%; height:100%; border:0; background:var(--paper); }
+.page-slot.sized { background:var(--raisedLow); }
+.page-slot.sized iframe { transform-origin:0 0; }
+.page-empty { place-self:center; display:grid; justify-items:center; gap:var(--gap-12); max-width:46ch; padding:var(--gap-16); text-align:center; color:var(--muted); font-size:var(--text-13); }
+.page-empty > div { display:flex; flex-wrap:wrap; justify-content:center; gap:var(--gap-8); }
+.page-window > footer { padding:var(--gap-3) var(--gap-14); border-top:var(--stroke) solid var(--line); background:var(--panel); color:var(--muted); font-size:var(--text-12); }
+.page-window > footer [role="alert"] { color:var(--warning); }
+@container page (max-width:38rem) { .page-tools .seg button span { display:none; } }
+/* The text and its cross in the first row, two buttons below them. */
+@container page (max-width:38rem) {
+  .page-note:has(button + button + .page-tool) > span { flex-basis:calc(100% - 48px); }
+  .page-note:has(button + button + .page-tool) > .page-tool { order:1; }
+  .page-note:has(button + button + .page-tool) > button:not(.page-tool) { order:2; }
+}
+@container page (max-width:28rem) { .page-name { flex-basis:100%; } .page-tools { margin-inline-start:auto; } }
+
+.portal.page-alone { display:flex; }
+
+/* In the Library */
+.portal .lib.work-lib button:disabled { border-color:transparent; background:none; }
+.work-lib .lib-hero-text { flex:1 1 16rem; }
+.lib-tile-slot { position:relative; display:grid; min-width:0; }
+.portal button.lib-tile-open { position:absolute; inset:auto var(--gap-12) var(--gap-12) auto; padding:var(--gap-3) var(--gap-10); font-size:var(--text-12);
+  background:var(--panel); border-color:var(--outline); }
+.lib-tile-slot:has(.lib-tile-open) .lib-tile small { padding-inline-end:4rem; }
+.lib-found { display:flex; flex-wrap:wrap; align-items:center; gap:var(--gap-6) var(--gap-10); font-size:var(--text-13); }

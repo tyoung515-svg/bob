@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.serialization.json.*
 import java.time.LocalTime
 import java.time.Duration
+import java.time.ZoneId
 
 class BobApplication : Application() {
     val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
@@ -35,7 +36,7 @@ class BobApplication : Application() {
         }
         scope.launch(Dispatchers.Default) { engine }
         scope.launch(Dispatchers.Main) {
-            link.paired.collect { if (!it) { first = null; real.value?.close(); real.value = null } }
+            link.paired.collect { if (!it) { first = null; real.value?.close(); real.value = null; Sites(this@BobApplication,"").forgetAll() } }
         }
     }
     private fun saved() = restoreSnapshot(link.vault) to runCatching {
@@ -172,7 +173,8 @@ class Alerts(internal val app: BobApplication) {
         val text = if (card == null) words.ifBlank { names[kind].orEmpty() }
             else if (card.kind == "question") card.title else card.raw.ifBlank { card.says.ifBlank { card.risk_reason } }
         val whole = if (card == null || card.kind == "question") text
-            else (listOf(card.raw) + card.facts.filterNot { card.raw.isNotBlank() && it.startsWith("Command ·") } +
+            else (listOf(card.raw) + card.details(ZoneId.systemDefault(),clockPattern(look?.doc?.obj("thread")?.str("clock").orEmpty(),app))
+                .filterNot { card.raw.isNotBlank() && it.label == "Command" }.map { it.text } +
                 card.risk_reason + card.says).filter { it.isNotBlank() }.joinToString("\n")
         val lock = notify.str("lock")
         val public = Notification.Builder(app,kind).setSmallIcon(R.drawable.silhouette)

@@ -41,7 +41,8 @@ async def test_claude_enrollment_requires_signin_and_selection(lane, signed, sel
     if present:
         row, = rows
         assert row['backend'] == 'claude_code' and row['model'] == 'opus'
-        from core.worker.claude import MODELS
+        from core.worker.programs import claude_names
+        MODELS = claude_names()
         assert row['models'] == list(MODELS) and row['billing'] == 'subscription'
         assert row['available'] is True and row['tool_capable'] is True
         lc.require_backend('claude_code', 'opus')  # admitted: does not raise

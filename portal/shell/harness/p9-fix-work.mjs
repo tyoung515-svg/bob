@@ -345,34 +345,20 @@ export async function fixes({ server, launch, tab, click, button, sleep, picture
           assert(calls('portal_calendar_list').filter((x) => x.args.kind).length >= 2);
         }
       });
-    for (const mode of ['blank', 'large', 'unlinked'])
+    for (const mode of ['blank', 'large'])
       await test('real-7 code-5 ' + mode, async ({ api, calls, open }) => {
-        if (mode === 'unlinked') api.library[0].project_id = null;
         let html = '<title>Garden</title><style>body{color:black}</style><script>document.write("Hi")</script>';
         if (mode === 'large') html = ('<button>Water</button>' + html).padEnd(5 * 1024 * 1024);
         Object.assign(api.preview, { bytes_b64: Buffer.from(html).toString('base64'), size: html.length });
         const p = await open();
         await tab(p, 'Library');
         await p.locator('.lib-item').first().click();
-        await click(p, 'Open page');
-        await p.locator('.library-page iframe').waitFor();
-        const info = await p.locator('.library-page').innerText();
-        if (mode === 'unlinked') {
-          assert.match(info, /project in Edit/);
-          return;
-        }
+        await click(p, 'Open');
+        await p.locator('.page-window iframe').waitFor();
         if (mode === 'blank') {
           await sleep(350);
           assert.equal(calls('portal_library_picture_set').length, 0);
         }
-        assert.match(info, /preview.*buttons/);
-        await click(p, 'Open on this PC');
-        await wait(() => calls('portal_builder_open_temp_copy_v2').length);
-        assert.deepEqual(calls('portal_builder_open_temp_copy_v2')[0].args, {
-          contract_version: 2,
-          conversation_id: 'builder',
-          path: 'index.html',
-        });
       });
     await test('real-11', async ({ api, open }) => {
       const run = api.today.items.find((i) => i.id === 'run-1303');

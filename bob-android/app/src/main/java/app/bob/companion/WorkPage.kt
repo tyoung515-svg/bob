@@ -128,6 +128,8 @@ fun WorkStore.requestFor(session: Session, item: RowData, go: (String) -> Unit) 
     work.editor?.let { key(it.str("form")) { EditWork(work,it,go) } }
     work.move?.let { MoveSheet(work,it) }
     work.run?.let { RunSheet(work,it) }
+    work.about?.let { AppSheet(work,it,go) }
+    InBrowserNote(work)
     work.detail?.let { data ->
         Sheet(data.str("title"),{ work.detail = null }) {
             if (data.str("text").isNotBlank()) Text(data.str("text"))
@@ -312,7 +314,7 @@ internal fun RowData.workLinks(draft: RowData?, offers: List<String>): Map<Strin
     val labels = mapOf("title" to "Title","name" to "Name","start" to "Time","due" to "Due","minutes" to "Length",
         "notes" to "Notes","remind" to "Reminder","project_id" to "Project","conversation_id" to "Chat",
         "repeat" to "Repeat","every" to "Repeat","until" to "Ends","done" to "Done","who" to "For",
-        "team" to "Team","task" to "What to do","max_calls" to "Maximum calls","board_column" to "Stage")
+        "url" to "Web address","summary" to "About","team" to "Team","task" to "What to do","max_calls" to "Maximum steps","board_column" to "Stage")
     fun words(v: RowData,k: String): String {
         val raw = v.id(k)
         return when {

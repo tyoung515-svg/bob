@@ -70,7 +70,7 @@ class NetworkStore:
         return {'project_id':str(project),'allowlist':list(DEFAULTS['allowlist']),
                 'project_extra':values,'revision':row['revision']+1}
 
-    async def policy(self, auth, conversation, command, job_id, host, method):
+    async def policy(self, auth, conversation, command, job_id, host, method, *, offline=False):
         from core.execution.workflow_context import current
         workflow=current.get()
         if workflow and workflow.stage.get('child_id'):
@@ -100,7 +100,7 @@ class NetworkStore:
                 if existing['state'] == 'denied':
                     return {'decision':'deny','approval_id':existing['id']}
                 # A later owner project/session grant can satisfy an old card.
-            decision = network_decide(row['mode'],host,method,config['project_extra'],key in allowances)
+            decision = network_decide(row['mode'],host,method,config['project_extra'],key in allowances,offline)
             if decision != 'ask':
                 return {'decision':decision}
             if existing:

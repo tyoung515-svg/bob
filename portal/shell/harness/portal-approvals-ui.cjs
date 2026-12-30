@@ -115,6 +115,7 @@ function makeInvoke(state) {
             hint: "this portal will not touch it",
           });
         }
+        if (state.busy) throw JSON.stringify({ code: "busy", detail: state.busy });
         // The server records the verdict and the row stops being pending.
         state.pending = state.pending.filter((r) => r.id !== args.approval_id);
         return {
@@ -251,6 +252,20 @@ let PortalApp;
   assert.ok(pendingTimers.size > 0);
   await flush(() => second.root.unmount());
   assert.equal(pendingTimers.size, 0, 'leaving early cancels the decision timers');
+
+  // ---- work still runs: the request stays, says why, and can be approved later
+  const waits = await mount({ pending: [ROW_A], rows: [ROW_A], getFails: false, busy: "Work in Glue is not finished." });
+  await click(byText("button", "Needs you"));
+  await click(byText("button", "Open conversation"));
+  await click(byText("button", "Approve"));
+  assert.match(pendingRowText(), /write file.*Work in Glue is not finished\./);
+  assert.match(document.querySelector('.composer').textContent, /Work in Glue is not finished\./);
+  assert.doesNotMatch(document.body.textContent, /couldn’t confirm your decision/);
+  waits.state.busy = "";
+  await click(byText("button", "Approve"));
+  assert.deepEqual(waits.state.pending, []);
+  assert.match(document.querySelector('.composer').textContent, /Approved\./);
+  await flush(() => waits.root.unmount());
 
   // ---- a refusal for a row the queue no longer lists --------------------
   const third = await mount({ pending: [ROW_C], rows: [ROW_C], getFails: false });

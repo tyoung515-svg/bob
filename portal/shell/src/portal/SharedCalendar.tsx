@@ -13,7 +13,7 @@ import type { WorkflowRecord } from './workflow-types';
 import { useLook } from './look/store';
 import { agentShades, agentColor, type Patch } from './look/resolve';
 import { nextHour, parseYmd, REPEAT_LABEL, ymd, type Repeat, type Who } from './calendar';
-import { fromWall, plusDays, wallInput } from './work-time';
+import { agentOf, fromWall, plusDays, wallInput } from './work-time';
 import type { Agent, CalendarItem, Entry, EntryFields, Today, Task, Dots } from './work-protocol';
 import { chatTime } from './local-time';
 import { TaskList, TaskEditor, CheckTask, Links, dueLabel } from './WorkControls';
@@ -337,9 +337,9 @@ function Dots({ day }: { day?: Dots }) {
   );
 }
 type Bar = Today['map'][number];
-const lane = (b: Bar) => (b.who === 'person' ? 'You' : (b.face_id ?? 'Teams'));
-function DayMap({ day, now, jump }: { day: Today; now: number; jump: (b: Bar) => void }) {
+function DayMap({ day, now, jump, agentName }: { day: Today; now: number; jump: (b: Bar) => void; agentName: (id: string) => string }) {
   const { look, palette } = useLook();
+  const lane = (b: Bar) => (b.who === 'person' ? 'You' : (agentOf(b, day.entries, look.agents as Patch) ?? 'Teams'));
   const names = [...new Set(['You', ...day.map.map(lane)])];
   const lo = Date.parse(day.from),
     hi = Date.parse(day.to);
@@ -347,7 +347,7 @@ function DayMap({ day, now, jump }: { day: Today; now: number; jump: (b: Bar) =>
   return (
     <div className="work-map" data-look="day-map" data-id={day.from}>
       {names.slice(0, 6).map((id) => {
-        const name = ['You', 'Teams'].includes(id) ? id : (look.agents as Patch)[id]?.name || faceLabel(id);
+        const name = ['You', 'Teams'].includes(id) ? id : agentName(id);
         return (
           <div key={id}>
             <small title={name}>{look.type.size >= 130 ? name.slice(0, 2).toUpperCase() : name}</small>
@@ -489,10 +489,14 @@ export function SharedCalendar(props: Props) {
         />
       </section>
     );
+  function agentName(id: string) {
+    return (look.agents as Patch)[id]?.name || props.catalog?.faces.find((f) => f.id === id)?.name || faceLabel(id);
+  }
   function row(i: CalendarItem, index: number) {
     const entry = i.kind === 'entry' ? (day ?? data.calendar)?.entries[i.id] : undefined;
     const task = i.kind === 'task' ? data.tasks.find((t) => t.id === i.id) : undefined;
     const activity = i.activity?.is ?? i.state;
+    const agent = i.who === 'agent' ? agentOf(i, (day ?? data.calendar)?.entries, look.agents as Patch) : i.face_id;
     const label =
       i.start.length === 10
         ? 'All day'
@@ -510,8 +514,8 @@ export function SharedCalendar(props: Props) {
             ? 'Task'
             : i.kind === 'timer'
               ? 'Timer'
-              : i.face_id
-                ? (look.agents as Patch)[i.face_id]?.name || faceLabel(i.face_id)
+              : agent
+                ? agentName(agent)
                 : i.who === 'agent'
                   ? 'Teams'
                   : 'You'),
@@ -615,7 +619,7 @@ export function SharedCalendar(props: Props) {
             </button>
           </div>
         )}
-        {look.today.map && !!day.map.length && <DayMap day={day} now={desk.now} jump={jump} />}
+        {look.today.map && !!day.map.length && <DayMap day={day} now={desk.now} jump={jump} agentName={agentName} />}
         <div className="work-agenda">
           {after.map(({ i, index }, n) => (
             <div key={index}>

@@ -44,7 +44,7 @@ from core.nodes.panel import (
     panel_worker_node,
 )
 from core.nodes.postcondition import postcondition_node
-from core.nodes.recall import recall_node
+from core.nodes.recall import place_notes, recall_node
 from core.nodes.research_plan import (
     TIER_FANOUT,
     TIER_HIER,
@@ -219,6 +219,8 @@ class AgentState(TypedDict):
     # Declared blast radius/intent for the job. Threaded to the cc_edit Gate
     # path and to fan-out workers for scope-drift review. None/{} when absent.
     scope: Optional[dict]
+    # A scope was sent but its signature does not verify, so ``scope`` is None here without being the owner's own turn.
+    scope_refused: Optional[bool]
     # ── CC approved-edit path (C4) ──
     # The proposed unified diff a planner-cc-edit turn captured (parked across
     # the approval interrupt; applied by execute_node on approve).
@@ -566,7 +568,12 @@ async def _recall_node_wrapper(state: AgentState) -> dict:
         return {"recalled_facts": []}
 
     mem.last_recall_error = None
-    return result
+    try:
+        return await place_notes(result, patched, mem.event_log)
+    except Exception:
+        # Without the names the notes could pass for words of this chat. They stay findable with memory_recall.
+        logger.warning("the notes of earlier chats were left out of this turn", exc_info=True)
+        return {k: v for k, v in result.items() if k != "recalled_chunks"}
 
 
 # ─── Graph factory ────────────────────────────────────────────────────────────

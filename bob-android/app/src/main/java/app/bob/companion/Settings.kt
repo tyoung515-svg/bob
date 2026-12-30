@@ -35,6 +35,8 @@ private fun Choices(label: String, selected: String, options: List<Pair<String,S
     }
 }
 
+private val accents = listOf("" to "Recommended","#176aa0" to "Ocean","#08796a" to "Pine","#915174" to "Berry","#526c38" to "Moss")
+
 @Composable
 fun Settings(session: Session, history: LookHistory, tabs: Tabs) {
     val s = style
@@ -117,11 +119,14 @@ fun Settings(session: Session, history: LookHistory, tabs: Tabs) {
                 Panel {
                     choose("Theme","theme")
                     Text("Accent",style = MaterialTheme.typography.titleMedium)
+                    val accent = s.look.accent(if (isSystemInDarkTheme()) "dark" else "light")
+                    // A colour of the person's own stays here while they try the others.
+                    var own by rememberSaveable { mutableStateOf("") }
+                    if (accent.isNotEmpty() && accents.none { it.first == accent }) SideEffect { own = accent }
                     FlowRow {
-                        listOf("" to "Recommended", "#176aa0" to "Ocean", "#08796a" to "Pine",
-                            "#915174" to "Berry", "#526c38" to "Moss").forEach { (hex,name) ->
-                            val active = doc.str("accent") == hex
-                            IconButton({ set("accent",if (hex.isEmpty()) JsonNull else JsonPrimitive(hex),"Changed accent") },
+                        (accents + if (own.isEmpty()) emptyList() else listOf(own to "Your colour")).forEach { (hex,name) ->
+                            val active = accent == hex
+                            IconButton({ if (!active) scope.launch { client.saveLook(s.look.withAccent(hex),"Changed accent") } },
                                 Modifier.semantics { contentDescription = name; selected = active }) {
                                 Box(Modifier.size(32.dp).background(if (hex.isEmpty()) s.color("raised") else Color(android.graphics.Color.parseColor(hex)),CircleShape),
                                     contentAlignment = Alignment.Center) {

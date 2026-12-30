@@ -5,9 +5,6 @@ from urllib.parse import urlsplit
 
 EXECUTABLE = '/usr/local/bin/claude'
 CREDENTIAL = '.credentials.json'
-# Account default is an explicit choice, not a claim about its resolved model.
-# 2.1.327 --model help explicitly names these three aliases as examples.
-MODELS = ('default', 'fable', 'opus', 'sonnet')
 LINK_HOSTS = frozenset({'claude.com', 'claude.ai'})
 MAX_CODE = 4096
 MAX_URL = 8192

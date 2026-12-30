@@ -84,6 +84,7 @@ export type ComposerProps = {
   sendSuggested: (text:string) => void;
   offline: boolean;
   effort: React.ReactNode;
+  pcMode?: React.ReactNode;
   modelEntryLabel: string;
   view: View;
   collapsed: PanelCollapse;
@@ -150,6 +151,9 @@ export type ActivityPanelProps = {
   pcScope: string;
   pcQueue: PcQueue;
   refreshPc: () => Promise<void>;
+  /** Bob is on a server, so this PC is used over the connection. */
+  pcServer: boolean;
+  openPcSettings: () => void;
   conversation: Conversation | null;
   activityState: "failed" | "done" | "needs_you" | "working" | "idle";
   inlinePcWaiting: boolean;

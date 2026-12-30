@@ -385,6 +385,9 @@ def main() -> int:
     remove = sub.add_parser('remove')
     remove.add_argument('name', type=validate_name)
     remove.add_argument('--keep-data', action='store_true', required=True)
+    memory = sub.add_parser('workshop-memory', help="how much memory a command of this person's Builder may use")
+    memory.add_argument('name', type=validate_name)
+    memory.add_argument('size', nargs='?', help='for example 4G or 1500M; without it the value now is shown')
     args = parser.parse_args()
     require_root()
     # A password prompt/pipe may wait indefinitely for the owner. Read it
@@ -405,6 +408,18 @@ def main() -> int:
                 print(f'{name}\t{env["BOBCLAW_CORE_PORT"]}\t{env["BOBCLAW_GATEWAY_PORT"]}\t{state}')
         elif args.command == 'add':
             add(args.name, password)
+        elif args.command == 'workshop-memory':
+            import worker
+            from common import writer_guard
+            writer_guard(args.name)
+            path = FAMILY / args.name / 'bob-memory/lane.env'
+            values = read_env(path)
+            if args.size:
+                from model import save_env
+                values['BOB_WORKSHOP_MEMORY'] = worker.memory_size(args.size)
+                save_env(path, values)
+            print(f'{args.name}: ' + worker.memory_limit(json.loads(
+                (worker.CONFIG / (worker.load_identity(args.name)['lane_id'] + '.json')).read_text())))
         elif args.command == 'rotate-token':
             from common import writer_guard
             writer_guard(args.name)

@@ -119,7 +119,7 @@ RUN_LEDGER_CAVEATS = [
     % RUN_LEDGER_MAX_ROWS,
 ]
 
-PROJECT_FIELDS = ("id", "name", "description", "instructions", "default_face_id",
+PROJECT_FIELDS = ("id", "name", "description", "instructions", "priority", "default_face_id",
                   "default_backend", "conversation_count", "updated_at")
 MESSAGE_FIELDS = ("id", "role", "content", "created_at", "metadata")
 APPROVAL_STATUSES = {"pending", "approved", "rejected", "expired", "all"}
@@ -594,7 +594,7 @@ def _http_error(exc, *, agent_models=False):
     shared, cap = False, 4096
     try:
         path = urllib.parse.urlsplit(getattr(exc, "geturl", lambda: "")() or "").path
-        shared = bool(re.fullmatch(r"/(?:(?:tasks|calendar|library)(?:/[^/]+(?:/picture|/run)?)?|today|decided|work/(?:undo|import)|projects/[^/]+/board|api/builder/preview|approvals/[^/]+/decide)", path))
+        shared = bool(re.fullmatch(r"/(?:(?:tasks|calendar|library)(?:/[^/]+(?:/picture|/run)?)?|today|decided|work/(?:undo|import)|projects(?:/[^/]+(?:/(?:board|merge|restore))?)?|api/builder/preview|approvals/[^/]+/decide)", path))
         cap = MAX_REPLY_BYTES if shared else 4096
         raw = exc.read(cap + 1)
     except Exception:  # noqa: BLE001 - preserve the HTTP status even without a body
@@ -614,7 +614,8 @@ def _http_error(exc, *, agent_models=False):
     if shared and isinstance(body, dict) and isinstance(body.get("error"), dict):
         error = body["error"]
         if error.get("code") in {"changed", "nothing_to_undo", "id_taken", "not_found", "invalid_args",
-                                 "cannot_run", "needs_pc", "too_large", "channel_not_allowed", "unavailable"}:
+                                 "cannot_run", "needs_pc", "too_large", "channel_not_allowed", "unavailable", "busy",
+                                 "url_not_valid", "saved_too_large"}:
             problem = BrokerError(error["code"], error.get("detail") or "Check this item.", retry)
             problem.work_fields = {k: body[k] for k in ("fields", "item", "field") if k in body}
             return problem
@@ -1843,6 +1844,7 @@ PHONE_OPERATIONS = {
 
 SHARED_OPERATIONS = {
     "projects.board": ("PATCH", "/projects/{id}/board", "column before_id"),
+    "projects.merge": ("POST", "/projects/{id}/merge", "into name description instructions priority"),
     "tasks.list": ("GET", "/tasks", "q project_id done limit offset known"),
     "calendar.list": ("GET", "/calendar", "from to zone kind limit offset known"),
     "calendar.run": ("POST", "/calendar/{id}/run", "date run_id"),
@@ -1858,7 +1860,7 @@ SHARED_OPERATIONS = {
 for _collection, _fields in (
     ("tasks", "project_id conversation_id title notes due done before_id"),
     ("calendar", "project_id conversation_id title notes start zone who agent minutes repeat every until remind"),
-    ("library", "name kind status summary icon project_id has_command used_at"),
+    ("library", "name kind status summary icon project_id has_command used_at url saved"),
 ):
     SHARED_OPERATIONS[_collection+".create"] = ("POST", "/"+_collection, _fields)
     SHARED_OPERATIONS[_collection+".change"] = ("PATCH", "/"+_collection+"/{id}", _fields+" revision")
@@ -2855,11 +2857,11 @@ class Broker:
         return row.get("instructions")
 
     def op_projects_create(self, args):
-        _only(args, ("id", "name", "description", "instructions", "default_face_id", "default_backend", "board_column"))
+        _only(args, ("id", "name", "description", "instructions", "priority", "default_face_id", "default_backend", "board_column"))
         name = _str_arg(args, "name", required=True, max_bytes=200)
-        body = {"name": name, **{k: args[k] for k in ("id","default_face_id","default_backend","board_column") if k in args}}
-        description = _str_arg(args, "description", required=False, max_bytes=4000, empty_ok=True)
-        instructions = _str_arg(args, "instructions", required=False, max_bytes=16000, empty_ok=True)
+        body = {"name": name, **{k: args[k] for k in ("id","priority","default_face_id","default_backend","board_column") if k in args}}
+        description = _str_arg(args, "description", required=False, max_bytes=20000, empty_ok=True)
+        instructions = _str_arg(args, "instructions", required=False, max_bytes=64000, empty_ok=True)
         if description is not None:
             body["description"] = description
         if instructions is not None:
@@ -2868,12 +2870,12 @@ class Broker:
         return {"project": self._owned(row, "project")}
 
     def op_projects_update(self, args):
-        _only(args, ("id", "name", "description", "instructions", "default_face_id", "default_backend"))
+        _only(args, ("id", "name", "description", "instructions", "priority", "default_face_id", "default_backend"))
         project_id = _id_arg(args, "id")
-        body = {k:args[k] for k in ("default_face_id","default_backend") if k in args}
+        body = {k:args[k] for k in ("priority","default_face_id","default_backend") if k in args}
         name = _str_arg(args, "name", required=False, max_bytes=200)
-        description = _str_arg(args, "description", required=False, max_bytes=4000, empty_ok=True)
-        instructions = _str_arg(args, "instructions", required=False, max_bytes=16000, empty_ok=True)
+        description = _str_arg(args, "description", required=False, max_bytes=20000, empty_ok=True)
+        instructions = _str_arg(args, "instructions", required=False, max_bytes=64000, empty_ok=True)
         if name is not None:
             body["name"] = name
         if description is not None:
@@ -2911,6 +2913,8 @@ class Broker:
             state = row.get("status")
             if state is not None and str(state) not in ("archived", "deleted"):
                 raise BrokerError("invalid_response", "gateway did not confirm deletion")
+            if row.get("change_id") is not None:
+                return {"deleted": True, "change_id": row["change_id"]}
         return {"deleted": True}
 
     # Shared S2B owner-read contract; keep identical in both broker copies.
@@ -3406,7 +3410,7 @@ class Broker:
         return self._rest("POST", "/api/workspace/browse", body={**args, "contract_version": 2}, timeout=self.fanout_seconds)
 
     def op_pc(self,operation,args):
-        fields=("mode_sync",) if operation=="pending" else ("conversation_id",) if operation=="end" else ("payload","signature")
+        fields=("mode_sync","link","wait_s","cursor") if operation=="pending" else ("conversation_id",) if operation=="end" else ("payload","signature")
         _only(args,("contract_version",*fields))
         if args.get("contract_version")!=2 or type(args.get("contract_version")) is not int:
             raise BrokerError("client_upgrade_required")

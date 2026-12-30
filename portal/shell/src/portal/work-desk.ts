@@ -517,6 +517,7 @@ export class WorkDesk {
       summary: a.summary,
       created_at: a.created_at,
       project_id: a.project_id,
+      ...('url' in a ? { url: a.url } : {}),
       last_launched: a.used_at,
       launch: a.opens === 'anywhere' ? 'open_result' : undefined,
       ...blank,
@@ -535,8 +536,8 @@ export class WorkDesk {
       this.warn('Reconnect to save your launch details.');
       return false;
     }
-    const { id, name, kind, status, summary, project_id } = app;
-    const fields = { name, kind, status, summary, project_id };
+    const { id, name, kind, status, summary, project_id, url } = app;
+    const fields = { name, kind, status, summary, project_id, ...(url || base && 'url' in base ? { url: url || null } : {}) };
     const patch: Partial<W.AppFields> = base ? changed(base, fields) : fields;
     if (!base || app.command !== prior?.command) patch.has_command = !!app.command;
     if (base && app.last_launched !== prior?.last_launched) patch.used_at = app.last_launched;
@@ -571,6 +572,17 @@ export class WorkDesk {
           : this.store.createApp({ id, ...fields, has_command: !!app.command }),
       finish,
     );
+  }
+  /** The server keeps web addresses. An older one does not know the field and would refuse it. */
+  get keepsAddresses() {
+    return this.store.snapshot.library.some((a) => 'url' in a);
+  }
+  /** For "Jump back in". */
+  async opened(id: string) {
+    const base = this.store.snapshot.library.find((a) => a.id === id),
+      prior = this.apps.find((a) => a.id === id);
+    if (base && prior && this.localReady && this.can('library.change'))
+      await this.saveApp({ ...prior, last_launched: new Date().toISOString(), launches: prior.launches + 1 }, base, prior);
   }
   libraryAdapter(store: LibraryStore): LibraryStore {
     return {

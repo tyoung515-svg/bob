@@ -102,6 +102,7 @@ _PORTAL_ALLOWED_ROUTES = _PHONE_ROUTES | CHAT_WORK_ROUTES | frozenset({
     ('GET', '/decided'),
     ('GET', '/library/{id}/picture'),
     ('PATCH', '/projects/{project_id}/board'),
+    ('POST', '/projects/{project_id}/merge'),
     ('POST', '/work/undo'),
     ('POST', '/calendar/{id}/run'),
     ('PUT', '/library/{id}/picture'),

@@ -6,10 +6,10 @@ from datetime import datetime
 from aiohttp import web
 from app_state import POSTGRES_POOL_KEY
 from core.execution.api import lane_id
-from core.execution.attention import describe
+from core.execution.attention import describe, readable, SHORT
 from core.execution.models import ExecutionError
 from core.execution.owner import current_epoch, owner_mapping
-from core.execution.pc import PC
+from core.execution.pc import PC, SUMMARIES, phone_details
 import channel_auth
 import logging
 
@@ -32,7 +32,7 @@ async def decide_pc_request(request):
     try:
         body = await request.json()
         if (not isinstance(body, dict) or body.keys() != {'decision'}
-                or body['decision'] not in ('allow_once', 'deny')):
+                or body['decision'] not in ('allow_once', 'allow_chat', 'allow_folder', 'deny')):
             raise ValueError()
     except (ValueError, TypeError):
         return web.json_response({'error': {'code': 'invalid_args'}}, status=422)
@@ -82,9 +82,18 @@ def _attach_about(item):
         data = {'cause': data.get('summary')}
     if kind not in ('reply', 'receipt') and 'about' not in item:
         item['about'] = describe(kind, data)
-    if kind == 'approval' and data['action_type'] in ('look_change','work_change') and 'summary' in item:
-        # The generic waiting summary includes raw detail values, including CSS.
-        item['summary'] = item['about']['title']
+    shown = data['details'] if kind == 'approval' else None
+    if shown:
+        # Both apps print the details as they are. The stored proposal stays in the database.
+        shown = item['data']['details'] = readable(data['action_type'], shown)
+    if kind == 'approval' and data['action_type'] in ('look_change','work_change'):
+        if 'summary' in item:
+            # The generic waiting summary includes raw detail values, including CSS.
+            item['summary'] = item['about']['title']
+        if any(SHORT in f['value'] for f in item['about']['facts']) and shown is not data['details']:
+            # The phone shows "text" whole before it lets anyone approve a shortened card.
+            # The later lines of a note stand back, so that none of them looks like a line of the request.
+            item['data']['text'] = '\n'.join(f'{label}: {value}'.replace('\n', '\n    ') for label, value in shown.items())
     # A phone may announce gates from a run before polling the waiting feed.
     # Keep the original needs_you rows untouched.
     if kind == 'run' and 'seq' in item:
@@ -177,7 +186,22 @@ async def waiting(request):
     if chat_only:
         for item in items:
             item['decidable'] = False
-    return web.json_response({'items': items})
+    return web.json_response({'items': items, **await pc_state(pool, owner)})
+
+
+async def pc_state(pool, owner):
+    """Whether agents can work on the owner's PC now, and how freely. For the sign on the phone."""
+    from core.execution import pc_link
+    try:
+        entry = await pc_link.stored(pool, lane_id(), owner) if owner_mapping(owner) else None
+    except Exception:
+        log.warning('PC state left out of the phone waiting feed', exc_info=True)
+        entry = None
+    if not entry:
+        return {}
+    link = entry['link']
+    return {'pc': {'on': link['on'], 'reachable': pc_link.reachable(entry), 'mode': link['mode'],
+                   'paused': bool(link['paused_by']), 'name': link['name']}}
 
 
 def at(row):
@@ -216,6 +240,11 @@ def waiting_item(kind, row):
 
 def decided_card(kind, row):
     """What the waiting feed told about an item, for opening it after the decision."""
+    if kind == 'pc':
+        details = phone_details(row)  # None: too long for a card, the facts name it.
+        ask = {'reason': 'protected'} if row['guarded'] else None
+        return {'about': describe('pc', {'operation': row['operation'], 'args': obj(row['args']), 'ask': ask}),
+                'data': {'summary': SUMMARIES.get(row['operation'], 'A step on your PC')} | ({'details': details} if details else {})}
     item = _attach_about(waiting_item(kind, row))
     return {'about': item['about'], 'data': item['data']}
 
@@ -311,5 +340,7 @@ async def waiting_items(pool, owner, *, decide, app=False):
             item["chat"] = chats.get(str(item.get("conversation_id")))
             item["needs_you"] = item.get("status") in {"pending", "needs_you", "proposed"} and not (
                 item["kind"] == "run" and item["id"] in decisions)
+    # One order for every device: what has waited longest comes first.
+    items.sort(key=lambda item: (item.get('at') is None, item.get('at') or 0))
     return [_attach_about(item) for item in items
             if item.get('status') not in ('pending','proposed') or not expired(item['data'])]

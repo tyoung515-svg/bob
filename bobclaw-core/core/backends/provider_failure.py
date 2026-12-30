@@ -27,7 +27,9 @@ REPLIES = {
     'model_timeout': ('The model took too long to answer. Please try again.', 'retry'),
     'model_offline': ('The model isn’t running on the PC. Start it or choose another model.', 'model'),
     'model_missing': ('That model is no longer available. Choose another model.', 'model'),
-    'model_not_set_up': ('No model is set up for this agent. Set one up in Bob on the PC, under Settings > Models.', 'settings'),
+    'model_not_set_up': (
+        'Bob needs a model before he can answer. On the PC open Settings, Models and connect one, for example with your '
+        'ChatGPT or Claude sign-in. Then send your message again.', 'settings'),
     'steps_limit': ('I reached the limit of steps for one reply before finishing. Reply "continue" to carry on.', 'continue'),
     'time_limit': ('I ran out of time for one reply before finishing. Reply "continue" to carry on.', 'continue'),
     'budget_used': ('This reply used up its budget.', 'none'),

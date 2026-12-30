@@ -19,6 +19,7 @@ _DETAILS = {
     "invalid_waking": "Set waking to on or off.",
     "waking_changed": "Waking changed since you opened the control.",
     "timer_context_unavailable": "Timers require a verified owner conversation.",
+    "timer_turn_ended": "This reply was stopped or has run too long to change timers. After the owner's next message it works again.",
     "timer_stage_denied": "Workflow stages cannot manage conversation timers.",
     "wake_storage_unavailable": "Timer storage is temporarily unavailable.",
     "wake_conversation_not_found": "This conversation is unavailable.",

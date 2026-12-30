@@ -11,8 +11,10 @@ function duration(ms: number) {
   return ms < 60000 ? Math.max(0, Math.floor(ms/1000))+' s' : Math.floor(ms/60000)+' min';
 }
 
-export function WorkingStrip({reply, waiting, lost, stopping, check, stop}: {
+export function WorkingStrip({reply, waiting, lost, stopping, check, stop, stopPc}: {
   reply: LiveReply | null; waiting: boolean; lost: boolean; stopping: boolean; check: () => void; stop: () => void;
+  /** A step runs on this PC. That can be stopped here, also without a connection. */
+  stopPc?: () => void;
 }) {
   const [now, tick] = useState(Date.now);
   useEffect(() => {
@@ -23,9 +25,9 @@ export function WorkingStrip({reply, waiting, lost, stopping, check, stop}: {
   const since = Date.parse(reply?.started_at ?? '') || reply?.updatedAt || now;
   const stale = waiting || lost || !reply ? null : noUpdate(reply, now);
   return <div className="reply-progress">
-    <span>{lost ? 'Connection lost. Reconnecting…' : !reply ? 'Running' : waiting ? 'Bob is waiting for you' : <>Working {duration(now-since)} · {stale ?? 'last update '+duration(now-reply.updatedAt)+' ago'}</>}</span>
+    <span>{lost ? 'Connection lost. Reconnecting…'+(stopPc ? ' The step on your PC is still running.' : '') : !reply ? 'Running' : waiting ? 'Bob is waiting for you' : <>Working {duration(now-since)} · {stale ?? 'last update '+duration(now-reply.updatedAt)+' ago'}</>}</span>
     {stale && <button type="button" onClick={check}>Check again</button>}
-    <button type="button" className="danger" disabled={lost || stopping} onClick={stop}>Stop</button>
+    <button type="button" className="danger" disabled={lost && !stopPc || stopping} onClick={lost && stopPc ? stopPc : stop}>Stop</button>
   </div>;
 }
 

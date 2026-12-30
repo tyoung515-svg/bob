@@ -109,6 +109,7 @@ async function shortcut(altKey=false,target=window) {
   assert.match(source,/asks: .*<BuilderModeBar/,'mode is a movable message option');
   const css=fs.readFileSync(require.resolve('../src/portal/portal.css'),'utf8');
   assert.ok(css.includes('[data-layout~="overlay"]')&&css.includes('> [hidden] { display: none; }'),'narrow overlays and collapsed reflow are explicit');
+  assert.match(css.match(/\.transcript \.builder-pending \.decision-row \{([^}]*)\}/)?.[1]??'',/position:sticky; bottom:0/,'a card longer than the chat keeps its buttons in sight');
   await act(async()=>root.unmount());
   console.log('S8 workspace UI: PASS (lazy browse/breadcrumbs/picker/refresh/links/stale reads, per-viewer collapse/storage/shortcuts/Monaco, compact modes, authoritative workspace approval/owner/receipt/reset, layout rules)');
 })().catch(async error=>{console.error(error);await act(async()=>root.unmount());process.exitCode=1;});

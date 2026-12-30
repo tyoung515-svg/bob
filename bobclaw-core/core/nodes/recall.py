@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import logging
+import uuid
+from dataclasses import replace
 from typing import TYPE_CHECKING
+
+from core.memory.exceptions import L0AppendFailed
 
 if TYPE_CHECKING:
     from core.graph import AgentState
@@ -42,6 +46,54 @@ async def recall_node(
             chunk for chunk in chunks if not chunk.source_fact_id
         ]
     return result
+
+
+async def place_notes(result: dict, state: AgentState, event_log) -> dict:
+    """Every note names the chat and the project it comes from, so nobody takes it for words of this chat.
+
+    A Builder chat gets no words from chats of another project. What the owner asked Bob to remember comes everywhere.
+    """
+    from core.execution import chat_records
+
+    chunks, facts = result.get("recalled_chunks") or [], result.get("recalled_facts") or []
+    if not (chunks or facts) or chat_records.POOL is None:
+        return result
+    here = str(state.get("conversation_id") or "")
+
+    async def chat_of(event_id):
+        try:
+            return str((await event_log.get(event_id)).body.get("conversation_id") or "") if event_id else ""
+        except L0AppendFailed:
+            return ""
+
+    chunk_chats = [await chat_of((c.source_path or "").removeprefix("event://") if (c.source_path or "").startswith("event://") else "") for c in chunks]
+    fact_chats = [await chat_of(f.source_event_id) for f in facts]
+    ids = []
+    for value in {here, *chunk_chats, *fact_chats}:
+        try:
+            ids.append(uuid.UUID(value))
+        except ValueError:
+            continue
+    rows = {str(row["id"]): row for row in await chat_records.POOL.fetch(
+        """SELECT c.id,c.title,c.project_id,p.name FROM conversations c LEFT JOIN projects p ON p.id=c.project_id
+           WHERE c.user_id=$1 AND c.id=ANY($2::uuid[])""", state.get("user_id"), ids, timeout=5)}
+    project = rows[here]["project_id"] if here in rows else None
+
+    def where(chat):
+        if chat and chat == here:
+            return "earlier in this chat"
+        if chat not in rows:
+            return "from an earlier chat"
+        name = rows[chat]["name"]
+        return f'from another chat, "{(rows[chat]["title"] or "Untitled")[:80]}"' + (f', project "{name[:80]}"' if name else "")
+
+    foreign = lambda chat: state.get("face_id") == "builder" and (chat not in rows or rows[chat]["project_id"] not in (None, project))
+    named = {**result, "recalled_facts": [
+        replace(f, body={**f.body, "text": f"(Saved note, {where(chat)}) {f.body.get('text', '')}"}) for f, chat in zip(facts, fact_chats)]}
+    if "recalled_chunks" in result:
+        named["recalled_chunks"] = [replace(c, content=f"({where(chat)[0].upper()}{where(chat)[1:]}) {c.content}")
+                                    for c, chat in zip(chunks, chunk_chats) if not foreign(chat)]
+    return named
 
 
 def _last_user_message(state: AgentState) -> str | None:

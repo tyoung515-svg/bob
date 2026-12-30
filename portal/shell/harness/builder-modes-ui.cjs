@@ -291,20 +291,16 @@ async function ownerConfirm() {
   await act(flush);
   assert.ok(button('Approve'), 'pending server approval is recovered without relying on a streamed fence');
 
-  await render(BuilderPreview, { client, conversationId: 'c', initialPath: 'index.html' });
-  await click('Preview');
-  const frame = document.querySelector('iframe');
-  assert.equal(frame.getAttribute('sandbox'), '');
-  assert.equal(frame.getAttribute('referrerpolicy'), 'no-referrer');
-  const html = frame.getAttribute('srcdoc');
+  // The picture of a page in the Library is made without its scripts, links and pictures from elsewhere.
+  const html = previewHtml(Buffer.from(preview.bytes_b64, 'base64').toString());
   assert.ok(html.includes("default-src 'none'")); assert.ok(html.includes("connect-src 'none'"));
   assert.ok(!html.includes('<script')); assert.ok(!html.includes('http-equiv="refresh"'));
   assert.ok(!html.includes('href=') && !html.includes('src="https'));
-  await click('Open on this PC'); assert.ok(document.body.textContent.includes('Opened a temporary copy'));
   assert.ok(!previewHtml('<svg onload="alert(1)"><a href="https://evil">x</a></svg>').includes('onload'));
   preview = { path: 'x.ps1', mime: 'text/plain', bytes_b64: Buffer.from('<b>TEXT</b>').toString('base64'), size: 11, truncated: false };
   await render(BuilderPreview, { client, conversationId: 'c', initialPath: preview.path }); await click('Preview');
   assert.ok(document.body.textContent.includes('<b>TEXT</b>')); assert.ok(!document.querySelector('b'));
+  await click('Open on this PC'); assert.ok(document.body.textContent.includes('Opened a temporary copy'));
   preview = { path: 'big.txt', mime: 'text/plain', bytes_b64: null, size: 6 * 1024 * 1024, truncated: true };
   await render(BuilderPreview, { client, conversationId: 'c', initialPath: preview.path }); await click('Preview');
   assert.ok(button('Open on this PC').disabled); assert.ok(document.body.textContent.includes('Truncated'));

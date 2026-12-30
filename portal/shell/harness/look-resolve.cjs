@@ -21,8 +21,9 @@ for (const [fill,ink] of f.ink_for) t('ink_for',ref.ink_for(fill),ink);
 assert.equal(bad,0);
 console.log('All shared look fixtures passed: '+n);
 
-for (const action of ['#808080','#ffee00',...Object.values(ref.recommended.colors).map(c=>c.action)]) {
-  const styles = Array.from({length:6},(_,index)=>ref.initialStyle(action,index));
-  assert.equal(new Set(styles.map(s=>s.backgroundColor)).size,6);
-  for(const style of styles) assert(ref.contrast(style.color,style.backgroundColor)>=4.5);
-}
+// The marks of agents and Library entries stay readable on every page colour.
+for (const canvas of ['#ffffff','#000000','#fff8ec','#808080',...Object.values(ref.recommended.colors).map(c=>c.canvas)])
+  for (const color of ref.catalog.agent_colors) {
+    const {disc,letters} = ref.agentShades(color,{canvas});
+    assert(ref.contrast(disc,letters)>=4.5,canvas+' '+color);
+  }

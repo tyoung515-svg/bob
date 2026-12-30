@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import type { Catalog, ConversationPreferences, ModelEntry } from './portal-protocol';
 import { pinRefusal, type ChatPin } from './portal-state';
+import { readableModel } from './model-names';
 
 export function providerName(row: ModelEntry): string {
   if (row.provider_label) return row.provider_label;
@@ -11,7 +12,8 @@ export function providerName(row: ModelEntry): string {
 /** Missing choices means an older server; an explicitly empty list stays empty. */
 export function modelChoices(row: ModelEntry) {
   return (row.choices ?? (row.model ? [{ model: row.model, label: row.model, default: true }] : []))
-    .filter(choice => typeof choice.model === 'string' && choice.model.trim().length > 0);
+    .filter(choice => typeof choice.model === 'string' && choice.model.trim().length > 0)
+    .map(choice => ({ ...choice, label: readableModel(choice.label || choice.model) }));
 }
 
 function defaultPick(row: ModelEntry): ChatPin | null {
@@ -24,7 +26,7 @@ export function modelName(pin: ChatPin, catalog: Catalog | null): string {
   const rows = catalog?.models.filter(row => row.backend === pin.backend) ?? [];
   const row = rows.find(row => modelChoices(row).some(choice => choice.model === pin.model)) ?? rows[0];
   const choice = row && modelChoices(row).find(choice => choice.model === pin.model);
-  return (row ? providerName(row) : pin.backend) + ' / ' + (choice?.label || pin.model);
+  return (row ? providerName(row) : pin.backend) + ' / ' + (choice?.label || readableModel(pin.model));
 }
 
 export function ModelPicker({id, catalog, pin, defaultName, defaultModel, disabled, onChange, onRefresh, compact = false, children}: {
@@ -61,15 +63,15 @@ export function ModelPicker({id, catalog, pin, defaultName, defaultModel, disabl
       </label>
       <label htmlFor={modelId}>
         <span>Model for next turn</span>
-        {!pin ? <output id={modelId} aria-label="Model for next turn" title={defaultModel ?? undefined}>{defaultModel ?? 'Default model'}</output> :
+        {!pin ? <output id={modelId} aria-label="Model for next turn" title={defaultModel ?? undefined}>{defaultModel ? readableModel(defaultModel) : 'Default model'}</output> :
           <select id={modelId} aria-label="Model for next turn" value={pin.model} disabled={disabled || !row?.available || !!pinRefusal(row) || choices.length <= 1 && offered}
             onChange={e => {
               if (disabled || !row?.available || pinRefusal(row)) return;
               const choice = choices.find(choice => choice.model === e.target.value);
               if (choice) onChange({ backend: row.backend, model: choice.model });
             }}>
-            {!offered && <option value={pin.model} disabled>{pin.model} · not offered now</option>}
-            {choices.map(choice => <option key={choice.model} value={choice.model}>{choice.label || choice.model}{choice.default ? ' · default' : ''}</option>)}
+            {!offered && <option value={pin.model} disabled>{readableModel(pin.model)} · not offered now</option>}
+            {choices.map(choice => <option key={choice.model} value={choice.model}>{choice.label}{choice.default ? ' · default' : ''}</option>)}
           </select>}
       </label>
       {children}
@@ -79,7 +81,7 @@ export function ModelPicker({id, catalog, pin, defaultName, defaultModel, disabl
 }
 
 export function choiceName(prefs: ConversationPreferences, item: {name?:string|null;label:string}) {
-  return item.name && prefs.choices.filter(choice => choice.name === item.name).length <= 1 ? item.name : item.label;
+  return readableModel(item.name && prefs.choices.filter(choice => choice.name === item.name).length <= 1 ? item.name : item.label);
 }
 
 export function ConversationModelPicker({ id, shared, preferences, disabled, onChange, onRefresh, compact = false, children }: {
@@ -87,6 +89,7 @@ export function ConversationModelPicker({ id, shared, preferences, disabled, onC
   onChange: (pin: ChatPin | null) => void; onRefresh: () => void; compact?: boolean; children?: ReactNode;
 }) {
   const effective = preferences?.effective;
+  const effectiveName = readableModel(effective?.label ?? '');
   const choices = preferences?.choices ?? [];
   const value = (backend: string | null, model: string | null) => JSON.stringify([backend, model]);
   const current = effective?.source === 'conversation' ? value(effective.backend, effective.model) : '';
@@ -122,18 +125,18 @@ export function ConversationModelPicker({ id, shared, preferences, disabled, onC
       <label htmlFor={id}>
         <span>Model</span>
         <select id={id} data-testid={compact ? 'model-routing-entry' : undefined} value={current}
-          disabled={disabled || !preferences} title={effective?.reason ?? effective?.label}
+          disabled={disabled || !preferences} title={effective?.reason ?? effectiveName}
           onChange={event => {
             if (!event.currentTarget.value) { onChange(null); return; }
             const choice = choices.find(choice => choice.available && value(choice.backend, choice.model) === event.currentTarget.value);
             if (choice) onChange({ backend: choice.backend, model: choice.model });
           }}>
-          <option value="">{!effective ? 'Conversation model' : current ? 'Use default' : effective.label + ' · default'}</option>
-          {current && !offered && <option value={current} disabled>{effective?.label} · {effective?.reason ?? 'no longer offered'}</option>}
+          <option value="">{!effective ? 'Conversation model' : current ? 'Use default' : effectiveName + ' · default'}</option>
+          {current && !offered && <option value={current} disabled>{effectiveName} · {effective?.reason ?? 'no longer offered'}</option>}
           {choices.map(choice => {
             const key = value(choice.backend, choice.model);
             return <option key={key} value={key} disabled={!choice.available}>
-              {key === current ? effective?.label : choice.label}{!choice.available ? ' · unavailable: ' + (choice.reason ?? 'provider unavailable') : ''}
+              {key === current ? effectiveName : readableModel(choice.label)}{!choice.available ? ' · unavailable: ' + (choice.reason ?? 'provider unavailable') : ''}
             </option>;
           })}
         </select>

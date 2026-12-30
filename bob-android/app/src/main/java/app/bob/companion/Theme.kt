@@ -2,8 +2,10 @@
 
 package app.bob.companion
 
-import android.app.Activity
 import android.animation.ValueAnimator
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,7 +18,6 @@ import androidx.compose.ui.platform.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.unit.*
-import androidx.core.view.WindowCompat
 import app.bob.companion.look.*
 import kotlin.math.roundToInt
 
@@ -146,12 +147,12 @@ fun BobTheme(look: Look, width: String, content: @Composable () -> Unit) {
             liberation, width, doc.str("motion"),
             look.text(bars, (density.fontScale * 100).roundToInt()))
     }
-    val view = LocalView.current
+    // Android draws nothing of its own behind its bars. They show the page, whatever the device's own theme is.
+    val light = theme.color("canvas").luminance() > .179f
     SideEffect {
-        val bars = WindowCompat.getInsetsController((context as Activity).window, view)
-        val light = theme.color("canvas").luminance() > .179f
-        bars.isAppearanceLightStatusBars = light
-        bars.isAppearanceLightNavigationBars = light
+        val clear = android.graphics.Color.TRANSPARENT
+        val bars = if (light) SystemBarStyle.light(clear, clear) else SystemBarStyle.dark(clear)
+        (context as ComponentActivity).enableEdgeToEdge(bars, bars)
     }
     val colors = remember(theme) {
         theme.scheme(Color(android.graphics.Color.parseColor(look.colors(if (dark) "light" else "dark").getValue("link"))))

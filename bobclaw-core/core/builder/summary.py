@@ -13,7 +13,7 @@ def assistant_text(content):
 
 
 UNCERTAIN = 'An earlier step may have made changes.'
-FILES = {'fs_write':'change', 'fs_edit':'change', 'fs_delete':'delete', 'fs_read':'read',
+FILES = {'fs_write':'change', 'fs_edit':'change', 'fs_delete':'delete', 'fs_move':'move', 'fs_read':'read',
          'preview_file':'preview'}
 ACTIONS = {'shell_run':'run a command', 'checkpoint_restore':'go back to an earlier version',
            'workspace_create':'create a workspace', 'workspace_mount':'switch workspaces'}
@@ -121,10 +121,10 @@ def decision_summary(receipts, status, waiting=False):
         elif state == 'proposed':
             lines.append('Waiting for you to decide.' + ('\n' + value['block'] if value.get('block') else ''))
         elif state == 'completed' and name in FILES:
-            verb = 'Deleted' if name == 'fs_delete' else 'Changed'
+            verb = {'fs_delete':'Deleted', 'fs_move':'Moved'}.get(name, 'Changed')
             lines.append(verb + ' ' + (filename(value.get('path')) or 'a file') + '.')
         elif name == 'shell_run' and (state == 'completed' or 'exit_code' in value):
-            lines.append('Ran a command.' if not value.get('exit_code') else 'Ran a command that did not pass.')
+            lines.append('Ran a command.' if not value.get('exit_code') else 'Ran a command that ended with an error.')
         elif state == 'completed' and name == 'checkpoint_restore':
             lines.append('Went back to an earlier version.')
         elif state == 'completed' and name in ('workspace_create','workspace_mount'):

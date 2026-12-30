@@ -26,7 +26,7 @@ async def test_create_rebinds_atomically_and_replays_after_binding_change(builde
     result=await allow(h,proposed,'same-click')
     target=uuid.UUID(result['result']['project_id'])
     row=await h.service.store.mode(h.auth,h.conversation)
-    assert row['project_id']==target and row['mode']=='approve' and row['expires_at'] is None
+    assert row['project_id']==target and row['mode']=='suggest' and row['expires_at'] is None
     assert await h.pg.fetchval('SELECT project_id FROM conversations WHERE id=$1',uuid.UUID(h.conversation))==target
     assert (h.root/'old.txt').read_text()=='untouched'
     assert await allow(h,proposed,'same-click')==result
@@ -55,13 +55,13 @@ async def test_failed_switch_rolls_back_binding_mode_and_execution_receipt(build
     assert record['execution_state']=='pending' and record['result'] is None
 
 
-async def test_yolo_create_resets_to_approve_and_mount_old_requires_approval(builder):
+async def test_yolo_create_keeps_yolo_and_mount_old_requires_approval(builder):
     h=builder
     await mode(h,'yolo',yolo_acknowledged=True)
     result=await h.service.tool(h.auth,h.conversation,'workspace_create',{'name':'Yolo target'})
-    assert result['mode']=='approve'
+    assert result['mode']=='yolo'
     current=await h.service.store.mode(h.auth,h.conversation)
-    assert current['project_id']!=h.project and current['mode']=='approve'
+    assert current['project_id']!=h.project and current['mode']=='yolo'
     await mode(h,'suggest')
     mount=await h.service.tool(h.auth,h.conversation,'workspace_mount',{'project_id':str(h.project)})
     assert mount['approval']['kind']=='workspace' and mount['approval']['detail']['action']=='mount'

@@ -624,6 +624,22 @@
     "registry_backed": false
   },
   {
+    "name": "builder.edit",
+    "default": 2097152,
+    "old_default": 262144,
+    "unit": "bytes",
+    "type": "integer",
+    "enforcers": [
+      "bobclaw-core/core/builder/files.py"
+    ],
+    "binding": {
+      "kind": "constant",
+      "path": "bobclaw-core/core/builder/files.py",
+      "name": "EDIT_CAP"
+    },
+    "registry_backed": false
+  },
+  {
     "name": "builder.line",
     "default": 500,
     "old_default": 500,
@@ -635,7 +651,7 @@
     "binding": {
       "kind": "source_number",
       "path": "bobclaw-core/core/builder/files.py",
-      "pattern": "                        match = \\{'path': child, 'line': number, 'text': line\\[:([0-9_]+(?:\\.[0-9]+)?)\\]\\}"
+      "pattern": "                            rows\\.append\\(\\{'line': number, 'text': line\\[:([0-9_]+(?:\\.[0-9]+)?)\\]\\}\\)"
     },
     "registry_backed": false
   },
@@ -649,25 +665,25 @@
       "bobclaw-core/core/builder/files.py"
     ],
     "binding": {
-      "kind": "source_number",
+      "kind": "constant",
       "path": "bobclaw-core/core/builder/files.py",
-      "pattern": "                        if len\\(matches\\) >= ([0-9_]+(?:\\.[0-9]+)?):"
+      "name": "SEARCH_LINES"
     },
     "registry_backed": false
   },
   {
     "name": "builder.output",
-    "default": 128,
-    "old_default": 128,
-    "unit": "KiB",
+    "default": 2097152,
+    "old_default": 131072,
+    "unit": "bytes",
     "type": "integer",
     "enforcers": [
       "bobclaw-core/core/builder/service.py"
     ],
     "binding": {
-      "kind": "source_number",
+      "kind": "constant",
       "path": "bobclaw-core/core/builder/service.py",
-      "pattern": "                            timeout=args\\.get\\('timeout_s',COMMAND_DEFAULT_TIMEOUT\\) if operation=='shell_run' else 30, output_limit=([0-9_]+(?:\\.[0-9]+)?)\\*1024\\)"
+      "name": "COMMAND_OUTPUT"
     },
     "registry_backed": false
   },
@@ -752,18 +768,18 @@
     "registry_backed": false
   },
   {
-    "name": "builder.search_visited",
-    "default": 2048,
-    "old_default": 2048,
-    "unit": "files",
+    "name": "builder.search_seconds",
+    "default": 15,
+    "old_default": 15,
+    "unit": "seconds",
     "type": "integer",
     "enforcers": [
       "bobclaw-core/core/builder/files.py"
     ],
     "binding": {
-      "kind": "source_number",
+      "kind": "constant",
       "path": "bobclaw-core/core/builder/files.py",
-      "pattern": "                    if visited >= ([0-9_]+(?:\\.[0-9]+)?):"
+      "name": "SEARCH_SECONDS"
     },
     "registry_backed": false
   },

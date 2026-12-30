@@ -114,13 +114,13 @@ def test_build_argv_model_routes_litellm(tmp_path, monkeypatch):
 
 
 def test_build_argv_gpt_model_routes_native(tmp_path, monkeypatch):
-    # GPT-only cut: a GPT model id routes NATIVELY (`-p gpt -m <model>`), never litellm.
+    # GPT-only cut: a GPT model id routes NATIVELY (`-m <model>`, provider named), never litellm.
     # This older-generation gpt-5.4-mini fixture intentionally covers the generic `startswith("gpt")`
     # prefix; current GPT-5.6 fleet seats are covered by test_build_argv_gpt56_{sol,terra,luna}_native.
     c = _client(tmp_path, monkeypatch)
     argv = c._build_argv(posture={"model": "gpt-5.4-mini"}, outfile="/o.txt",
                          work_dir="/w", resume_thread=None)
-    assert argv[argv.index("-p") + 1] == "gpt"
+    assert 'model_provider="openai"' in argv and "-p" not in argv
     assert argv[argv.index("-m") + 1] == "gpt-5.4-mini"
     assert "model_provider=litellm" not in argv
 
@@ -130,7 +130,7 @@ def test_build_argv_empty_posture_defaults_gpt(tmp_path, monkeypatch):
     # NEVER the shared ~/.codex litellm base default.
     c = _client(tmp_path, monkeypatch)
     argv = c._build_argv(posture={}, outfile="/o.txt", work_dir="/w", resume_thread=None)
-    assert argv[argv.index("-p") + 1] == "gpt"
+    assert 'model_provider="openai"' in argv and "-p" not in argv
     assert "model_provider=litellm" not in argv
 
 
@@ -323,7 +323,7 @@ def test_build_argv_gpt56_sol_native(tmp_path, monkeypatch):
     c = _client(tmp_path, monkeypatch)
     argv = c._build_argv(posture={"model": "gpt-5.6-sol"}, outfile="/o.txt",
                          work_dir="/w", resume_thread=None)
-    assert argv[argv.index("-p") + 1] == "gpt"
+    assert 'model_provider="openai"' in argv and "-p" not in argv
     assert argv[argv.index("-m") + 1] == "gpt-5.6-sol"
     assert "model_provider=litellm" not in argv
 
@@ -332,7 +332,7 @@ def test_build_argv_gpt56_terra_native(tmp_path, monkeypatch):
     c = _client(tmp_path, monkeypatch)
     argv = c._build_argv(posture={"model": "gpt-5.6-terra"}, outfile="/o.txt",
                          work_dir="/w", resume_thread=None)
-    assert argv[argv.index("-p") + 1] == "gpt"
+    assert 'model_provider="openai"' in argv and "-p" not in argv
     assert argv[argv.index("-m") + 1] == "gpt-5.6-terra"
     assert "model_provider=litellm" not in argv
 
@@ -341,7 +341,7 @@ def test_build_argv_gpt56_luna_native(tmp_path, monkeypatch):
     c = _client(tmp_path, monkeypatch)
     argv = c._build_argv(posture={"model": "gpt-5.6-luna"}, outfile="/o.txt",
                          work_dir="/w", resume_thread=None)
-    assert argv[argv.index("-p") + 1] == "gpt"
+    assert 'model_provider="openai"' in argv and "-p" not in argv
     assert argv[argv.index("-m") + 1] == "gpt-5.6-luna"
     assert "model_provider=litellm" not in argv
 

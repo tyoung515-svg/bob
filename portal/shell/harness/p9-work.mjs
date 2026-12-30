@@ -284,6 +284,10 @@ function server() {
           return list(library);
         case 'portal_builder_preview_v2':
           return preview;
+        case 'page_open':
+          return { token: 'page', url: 'data:text/html;charset=utf-8,' + encodeURIComponent(args.html) };
+        case 'page_close':
+          return null;
         case 'portal_library_picture_set':
           assert.equal(args.sha256, preview.provenance.sha256);
           assert(Buffer.from(args.bytes_b64, 'base64').length <= 180000);
@@ -442,10 +446,10 @@ async function pictures(theme, width, size) {
   await shot('project');
   await tab(p, 'Library');
   await p.locator('.lib-item').first().click();
-  await click(p, 'Open page');
+  await click(p, 'Open');
   await p.locator('iframe[title="Recipe box"]').waitFor();
   await shot('page');
-  await click(p, 'Close page');
+  await click(p, 'Close Recipe box');
   if (fix) {
     await tab(p, 'Projects');
     const sample = api.today.items.find((i) => i.id === 'cal-lunch');
@@ -639,17 +643,17 @@ async function checks() {
   await p.getByLabel('Complete Buy pears').click();
   await wait(() => api.tasks.find((t) => t.title === 'Buy pears').done_at, 'complete');
   await click(p, 'Open Recipe box in Library');
-  await click(p, 'Open page');
+  await click(p, 'Open');
   await wait(() => api.pictures.size, 'picture was not sent');
   assert.equal(calls('portal_builder_preview_v2')[0].args.library_id, 'app-recipe');
   assert(calls('portal_library_change').some((c) => c.args.used_at));
-  assert.equal(await p.frameLocator('iframe[title="Recipe box"]').locator('script').count(), 0);
-  await click(p, 'Close page');
-  await click(p, 'Open page');
+  assert.equal(await p.locator('iframe[title="Recipe box"]').getAttribute('sandbox'), 'allow-scripts allow-forms');
+  await click(p, 'Close Recipe box');
+  await click(p, 'Open');
   await p.locator('iframe[title="Recipe box"]').waitFor();
   await sleep(350);
   assert.equal(calls('portal_library_picture_set').length, 1);
-  await click(p, 'Close page');
+  await click(p, 'Close Recipe box');
   await p.locator('.lib-item').filter({ hasText: 'Shelf cut list' }).click();
   await button(p, 'Launch on this PC').waitFor();
   await click(p, 'Edit');

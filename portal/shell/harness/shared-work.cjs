@@ -29,7 +29,8 @@ function reference(rule, input) {
     { cwd: path.join(__dirname, '../../work-shared'), input: JSON.stringify({ rule, input }) }));
 }
 const conflict = { ...errors[0].answer.error, fields: errors[0].answer.fields, item: errors[0].answer.item };
-const task = routes[16].answer.items[1];
+const answer = op => routes.find(r => r.op === op).answer;
+const task = answer('tasks.list').items[1];
 async function vectors() {
   let checked = 0;
   for (const { rule, name, input: x, expect } of cases) {
@@ -109,7 +110,7 @@ async function bindings() {
     if (cmd === 'portal_hello') return { offers };
     calls.push([cmd, args]);
     if (cmd === 'portal_tasks_change' && args.title === 'conflict') throw JSON.stringify(conflict);
-    if (cmd === 'portal_projects' && args.limit === 20) return { items: [{ id: 'p', name: 'Garden' }] };
+    if (cmd === 'portal_projects' && !args.known) return { total: 2, items: [{ id: 'p' + args.offset, name: 'Garden' }] };
     if (cmd === 'portal_project_get' && !args.full) return { instructions: 'Use metres' };
     return args.known ? { stamp: args.known, unchanged: true } : {};
   });
@@ -117,6 +118,7 @@ async function bindings() {
   const methods = {
     'projects.list': 'projectList', 'projects.board': 'projectBoard', 'projects.get': 'projectFull',
     'projects.create': 'projectCreate', 'projects.update': 'projectUpdate', 'projects.delete': 'projectDelete',
+    'projects.restore': 'projectRestore', 'projects.merge': 'projectMerge',
     'tasks.list': 'taskList', 'tasks.create': 'taskCreate', 'tasks.change': 'taskChange', 'tasks.delete': 'taskDelete',
     'calendar.list': 'calendarList', 'calendar.create': 'calendarCreate', 'calendar.change': 'calendarChange',
     'calendar.delete': 'calendarDelete', 'calendar.run': 'calendarRun', today: 'today',
@@ -135,18 +137,24 @@ async function bindings() {
     const method = c[methods[op]];
     if (op === 'calendar.run') await method(id, body.date, body.run_id);
     else if (op === 'work.undo') await method(body.change_id);
+    else if (body?.saved) await c.librarySave(id, body.saved);
+    else if (op === 'projects.merge') {
+      await method(id, body.into);
+      delete args.description; // Bob can send one text for both. The app keeps both texts.
+    }
     else if (id) await method(id, body || undefined);
     else await method(args);
     const cmd = ({ 'projects.get': 'project_get', 'projects.list': 'projects' })[op] || op.replace('.', '_');
     assert.deepEqual(calls.pop(), ['portal_' + cmd, args], op);
     count++;
   }
-  assert.equal(count, 36 + Number(routes.some(r => r.op === 'decided.open')));
+  assert.equal(count, 40 + Number(routes.some(r => r.op === 'decided.open')));
   await c.decidedOpen({id:'question:q-12', known:stamp});
   assert.deepEqual(calls.pop(), ['portal_decided_open', {id:'question:q-12',known:stamp}]);
   await c.libraryPreview('app');
   assert.deepEqual(calls.pop(), ['portal_builder_preview_v2', { contract_version: 2, library_id: 'app' }]);
-  assert.equal((await c.projects()).items[0].instructions, 'Use metres');
+  // Every page of the list is read.
+  assert.deepEqual((await c.projects()).items.map(p => [p.id, p.instructions]), [['p0', 'Use metres'], ['p1', 'Use metres']]);
   const bytes_b64 = Buffer.alloc(180 * 1024).toString('base64');
   await c.libraryPictureSet('app', { mime: 'image/png', sha256: 'a'.repeat(64), bytes_b64 });
   assert.equal(calls.pop()[1].bytes_b64, bytes_b64);
@@ -161,8 +169,8 @@ async function state() {
   const cache = storage();
   const store = new SharedWork(scope, cache);
   const calls = [];
-  const tasks = routes[16].answer.items;
-  const calendar = routes[23].answer;
+  const tasks = answer('tasks.list').items;
+  const calendar = answer('calendar.list');
   const client = {
     taskList: async q => {
       calls.push(q);
@@ -174,7 +182,7 @@ async function state() {
       assert.equal(Date.parse(q.to) - Date.parse(q.from), 61 * 86400000);
       return q.known ? { stamp: q.known, unchanged: true } : calendar;
     },
-    today: async q => q.known ? { stamp: q.known, unchanged: true } : routes[24].answer,
+    today: async q => q.known ? { stamp: q.known, unchanged: true } : answer('today'),
   };
   const read = ['tasks.list', 'calendar.list', 'today'];
   await store.connect(client, read, zone, now);
@@ -234,7 +242,7 @@ async function state() {
 async function catchUp() {
   const cache = storage();
   const store = new SharedWork(scope, cache);
-  const base = routes[23].answer.items.find(i => i.remind_at);
+  const base = answer('calendar.list').items.find(i => i.remind_at);
   const date = '2026-12-26';
   const timed = (id, date, time) => {
     const at = date+'T'+time+':00+07:00';
@@ -257,7 +265,7 @@ async function catchUp() {
 async function reminderChanges() {
   const store = new SharedWork(scope,storage());
   const day='2026-12-27', id='moved';
-  let item={...routes[23].answer.items[0],id,date:day,start:day+'T10:00:00+07:00',remind_at:day+'T10:00:00+07:00'};
+  let item={...answer('calendar.list').items[0],id,date:day,start:day+'T10:00:00+07:00',remind_at:day+'T10:00:00+07:00'};
   const client={calendarList:async q=>page([item],{...q,entries:{[id]:{remind:-540}}})};
   const refresh=()=>store.connect(client,['calendar.list'],zone,now);
   await refresh();
@@ -318,8 +326,8 @@ async function sleepAndReconnect() {
   const cache = storage();
   const store = new SharedWork(scope, cache);
   const from = '2026-12-26', date = '2026-12-27';
-  const entry = { ...routes[26].answer.item, start: from, remind: -540, minutes: 0 };
-  const item = { ...routes[23].answer.items[0], id: entry.id, start: from, end: null, date: from, remind_at: from + 'T09:00:00+07:00' };
+  const entry = { ...answer('calendar.create').item, start: from, remind: -540, minutes: 0 };
+  const item = { ...answer('calendar.list').items[0], id: entry.id, start: from, end: null, date: from, remind_at: from + 'T09:00:00+07:00' };
   let request;
   const client = {
     calendarList: async q => q.from === from ? page([item], { ...q, entries: { [entry.id]: entry } }) : page([], { ...q, entries: {} }),
@@ -401,10 +409,10 @@ async function edits() {
   assert.equal(store.snapshot.tasks.length, 0);
   await assert.rejects(deletion, { code: 'not_found' });
   assert.equal(store.snapshot.tasks.length, 1);
-  const cal = routes[23].answer;
+  const cal = answer('calendar.list');
   const entry = cal.entries['cal-water'];
-  const app = routes[35].answer.items[0];
-  const cards = routes[13].answer.items;
+  const app = answer('library.list').items[0];
+  const cards = answer('projects.list').items;
   Object.assign(client, {
     projectList: async () => page(cards), libraryList: async () => page([app]), calendarList: async () => cal,
     calendarChange: async () => { throw { code: 'invalid_args' }; },

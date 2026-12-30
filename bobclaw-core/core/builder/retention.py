@@ -13,7 +13,7 @@ DAY = 86400
 log = logging.getLogger(__name__)
 
 
-def collect(store, retained, deleted, patience=15):
+def collect(store, retained, deleted, patience=15, steps=None):
     if not store.directory.is_dir():
         return
     with store.exclusive(timeout=0):
@@ -33,6 +33,11 @@ def collect(store, retained, deleted, patience=15):
             oid, ref = line.split()
             if oid.decode() not in retained:
                 commands.append(b'delete ' + ref + b' ' + oid + b'\n')
+        if steps is not None:
+            for line in store.git('for-each-ref', '--format=%(objectname) %(refname)', 'refs/changes/', timeout=5).stdout.splitlines():
+                oid, ref = line.split()
+                if ref.decode().rpartition('/')[2] not in steps:
+                    commands.append(b'delete ' + ref + b' ' + oid + b'\n')
         if commands:
             store.git('update-ref', '--stdin', data=b''.join(commands), timeout=5)
         # An import can finish before its database insert. Do not use a
@@ -49,6 +54,21 @@ def collect(store, retained, deleted, patience=15):
                       'gc', '--prune=now', '--quiet', timeout=patience, process_group=True)
         finally:
             store.clean_temporary()
+
+
+async def kept_steps(pool, store, scope):
+    """The steps whose changes are still kept, 30 days and at least the last 20 replies, and the copies of history they name."""
+    from .changes import KEPT_DAYS, KEPT_REPLIES, indexes
+    from core.execution.store import decoded
+    rows = await pool.fetch('''WITH steps AS (SELECT id,created_at,payload->'change' AS change,
+                conversation_id::text||coalesce(payload->>'reply',turn_id) AS reply FROM builder_approvals
+            WHERE lane=$1 AND owner=$2 AND project_id=$3 AND payload ? 'change'),
+        newest AS (SELECT reply FROM steps GROUP BY reply ORDER BY max(created_at) DESC LIMIT $5)
+        SELECT id,change FROM steps WHERE created_at>now()-make_interval(days=>$4) OR reply IN (SELECT reply FROM newest)''',
+        *scope, KEPT_DAYS, KEPT_REPLIES)
+    with_git = [change for r in rows if (change := decoded(r['change'])).get('git')]
+    found = await asyncio.to_thread(indexes, store, with_git)
+    return {r['id'] for r in rows}, {copy for index in found.values() for pair in index.get('git', {}).values() for copy in pair[:2]}
 
 
 async def clean_project(pool, lane, owner, project):
@@ -72,12 +92,17 @@ async def clean_project(pool, lane, owner, project):
                     WHERE lane=$1 AND owner=$2 AND project_id=$3
                     ORDER BY created_at DESC,id DESC OFFSET 20) older
                 WHERE created_at < now()-interval '30 days')''', *scope)
+        steps, copies = await kept_steps(pool, store, scope)
         kept = await pool.fetch('''SELECT snapshot->>'version' FROM builder_checkpoints
             WHERE lane=$1 AND owner=$2 AND project_id=$3''', *scope)
         # A big store needs minutes. Take them only while nobody works in the project.
         busy = await pool.fetchval('''SELECT EXISTS(SELECT 1 FROM builder_approvals WHERE lane=$1 AND owner=$2
             AND project_id=$3 AND created_at > now()-interval '30 minutes')''', *scope)
-        await asyncio.to_thread(collect, store, {r[0] for r in kept}, deleted, 15 if busy else 300)
+        await asyncio.to_thread(collect, store, {r[0] for r in kept}, deleted, 15 if busy else 300, steps)
+        from .private_copies import Private
+        private = Private.project(*scope)
+        if private.directory.is_dir():
+            await asyncio.to_thread(shutil.rmtree, private.directory) if deleted else await asyncio.to_thread(private.tidy, copies)
         if not deleted and store.directory.is_dir():
             marker.touch()
 
@@ -107,6 +132,10 @@ async def sweep(pool, lane):
             # Nothing in this database knows it. Wait, in case the database is the one that is wrong.
             if time.time() - store.directory.stat().st_mtime >= 7*DAY:
                 await asyncio.to_thread(collect, store, set(), True)
+                from .private_copies import Private
+                private = Private.protected('builder-private', key).directory
+                if private.is_dir():
+                    await asyncio.to_thread(shutil.rmtree, private)
         except Exception:
             log.exception('Could not remove orphaned Builder history %s', key)
 

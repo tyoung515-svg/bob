@@ -5,7 +5,7 @@ const dom = new JSDOM('<div id="root"></div>', {url:'http://localhost'});
 for (const name of ['window','document','HTMLElement','Event','MouseEvent','KeyboardEvent','localStorage']) global[name] = dom.window[name];
 global.IS_REACT_ACT_ENVIRONMENT = true;
 const listeners = new Set(), events = require.resolve('@tauri-apps/api/event');
-require.cache[events] = {id:events,filename:events,loaded:true,exports:{listen:async(_topic,fn)=>{listeners.add(fn);return ()=>listeners.delete(fn);}}};
+require.cache[events] = {id:events,filename:events,loaded:true,exports:{listen:async(topic,fn)=>{if(topic==='portal://event')listeners.add(fn);return ()=>listeners.delete(fn);}}};
 const React = require('react'), {act} = React, {createRoot} = require('react-dom/client');
 const PortalApp = require('../src/portal/PortalApp.tsx').default;
 const {DEFAULT_APPEARANCE} = require('../src/portal/SettingsView.tsx');
@@ -153,6 +153,37 @@ function checkTerminal(line,text){
     await click(document.querySelector('.conversation-list button'));
     assert.equal(document.querySelector('.msg.user .content').textContent,history[0].content);
     assert.equal(document.querySelector('.answered-question'),null,'ordinary user messages unchanged');
+    // A chat longer than the window, two cards in a row: a line that goes away makes the area taller and
+    // the browser moves the position. That is not the owner scrolling, so the next card is in sight too.
+    rid=await send();
+    {
+      const area=document.querySelector('.transcript'); let content=1500,height=600,top=0;
+      Object.defineProperties(area,{scrollHeight:{configurable:true,get:()=>content},clientHeight:{configurable:true,get:()=>height},
+        scrollTop:{configurable:true,get:()=>top=Math.min(top,content-height),set:v=>{top=Math.max(0,Math.min(v,content-height));}}});
+      queue={requests:[card('first')],outcomes:{}};await poll();
+      assert.equal(area.scrollTop,900);
+      queue={requests:[],outcomes:{}};await poll();
+      height=622;assert.equal(area.scrollTop,878,'moved by the browser');
+      content=1700;queue={requests:[card('second')],outcomes:{}};await poll();
+      assert.equal(area.scrollTop,1078,'the second card is in sight');
+      assert.ok(!button('Newest'));
+      // The status line goes away for a moment and longer text follows: also not the owner.
+      content=1679;area.scrollTop;content=1706;queue={requests:[card('second')],outcomes:{}};await poll();
+      await flush(()=>{area.dispatchEvent(new Event('scroll',{bubbles:true}));});
+      assert.equal(area.scrollTop,1084,'a line that went away is not a scroll');
+      // The scroll bar still wins.
+      await flush(()=>{area.dispatchEvent(new Event('pointerdown',{bubbles:true}));area.scrollTop=300;area.dispatchEvent(new Event('scroll',{bubbles:true}));area.dispatchEvent(new Event('pointerup',{bubbles:true}));});
+      content=1800;queue={requests:[card('second'),card('third')],outcomes:{}};await poll();
+      assert.equal(area.scrollTop,300,'reading above stays where it is');
+      await emit('stopped',{request_id:rid,code:'stopped'});
+      const again=await send();
+      assert.equal(area.scrollTop,1178,'an own message goes to the end');
+      // Nobody answered for a while: the reply ends, the card that still waits stays in the chat.
+      await emit('chunk',{request_id:again,content:'Waiting for you: run a command on your PC.'});await emit('complete',{request_id:again,message_id:'parked-'+experience});
+      assert.equal(document.querySelectorAll('.inline-pc-approval').length,2,'cards stay while they wait');
+      queue={requests:[],outcomes:{}};await poll();
+      assert.equal(inline(),null);
+    }
     assert.ok(timers.size<10,'no countdown busy loop or leaked timers');
     assert.ok(!calls.some(c=>c.cmd==='pc_set_mode'),'display never changes native modes');
     await unmount();assert.equal(timers.size,0,'timers clean up on unmount');

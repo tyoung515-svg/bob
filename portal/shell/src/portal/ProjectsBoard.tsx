@@ -16,7 +16,7 @@ const column=(id:Stage|null):Column=>id==='in_progress'?'doing':id??'backlog';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PortalClient } from './portal-client';
 import { portalMessage, toPortalError, txt } from './portal-protocol';
-import type { Catalog, Conversation, Identity, PortalError, Project } from './portal-protocol';
+import type { Catalog, Conversation, Identity, PortalError, Priority, Project } from './portal-protocol';
 import { ownerEligible } from './durable-runs';
 import { ProjectBudget } from './ProjectBudget';
 import { BuilderNetworkSettings } from './BuilderNetworkSettings';
@@ -24,9 +24,30 @@ import { COLUMNS, EMPTY_BOARD, boardSummary, cardsIn, columnOf, moveCard, shiftC
 import type { Board, BoardStore, Column } from './board';
 import { ago } from './agents';
 
-type SortKey = 'name' | 'status' | 'sessions' | 'updated';
+type SortKey = 'name' | 'status' | 'priority' | 'sessions' | 'updated';
 
 const COLUMN_RANK: Record<Column, number> = { backlog: 0, planned: 1, doing: 2, review: 3, done: 4 };
+const PRIORITY_RANK: Record<Priority, number> = { low: 1, medium: 2, high: 3 };
+const rankOf = (project: Project) => (project.priority ? PRIORITY_RANK[project.priority] : 0);
+
+function PrioritySelect({ project, short, disabled, set }: { project: Project; short: boolean; disabled: boolean; set: (value: Priority | null) => void }) {
+  const word = short ? '' : ' priority';
+  return (
+    <select
+      className={`priority ${project.priority ?? 'none'}`}
+      aria-label={`Priority of ${project.name}`}
+      disabled={disabled}
+      value={project.priority ?? ''}
+      onClick={(event) => event.stopPropagation()}
+      onChange={(event) => set((event.target.value || null) as Priority | null)}
+    >
+      <option value="high">High{word}</option>
+      <option value="medium">Medium{word}</option>
+      <option value="low">Low{word}</option>
+      <option value="">{short ? 'None' : 'No priority'}</option>
+    </select>
+  );
+}
 
 export function ProjectsBoard({
   client,desk,openApp,offers,
@@ -91,6 +112,7 @@ export function ProjectsBoard({
   const [projectId, setProjectId] = useState(() => crypto.randomUUID());
   const [edit, setEdit] = useState<{ name: string; description: string; instructions: string } | null>(null);
   const [opened,setOpened] = useState(edit);
+  const [merging, setMerging] = useState<string | null>(null); // The project chosen to merge into, '' while none is.
   const [busy, setBusy] = useState(false);
   // Board or a plain list of the same server projects; nothing is added to the list that the server did not return.
   const [layout, setLayout] = useState<'board' | 'list'>('board');
@@ -112,15 +134,16 @@ export function ProjectsBoard({
       rows=>{ if (active) setArchived(rows); },
       ()=>{ if (active) setArchived([]); }); // Older brokers reject the filter.
     return ()=>{ active = false; };
-  },[client,canRestore,offline,archiveVersion]);
+  },[client,canRestore,offline,archiveVersion,shared?.length]);
   const projects = allProjects.filter(p=>!p.is_archived && p.status!=='archived');
+  const ranked = !!desk && projects.some(p=>p.priority!==undefined);
   const [undoArchive,setUndoArchive] = useState<Project|null>(null);
   const board:Board=shared?{columns:Object.fromEntries(shared.map(p=>[p.id,column(p.board_column)])),
     order:shared.filter(p=>p.board_column).sort((a,b)=>a.board_position!-b.board_position!).map(p=>p.id)}:legacyBoard;
   const all=COLUMNS.map(c=>({...c,label:word(safe?{}:patch,narrowTabs?'narrow':'wide','board.'+stage(c.id),looks.device)||c.label}));
   const visible=stages(look).map(id=>all.find(c=>stage(c.id)===id)!);
   const shift=(id:Column,by:number)=>desk?visible[visible.findIndex(c=>c.id===id)+by]?.id:shiftColumn(id,by);
-  useEffect(()=>{setEdit(null);desk?.selectProject(selected??undefined);},[desk,selected]);
+  useEffect(()=>{setEdit(null);setMerging(null);desk?.selectProject(selected??undefined);},[desk,selected]);
   function info(id:string) {
     const card=shared?.find(p=>p.id===id);
     if(!card) return null;
@@ -181,6 +204,31 @@ export function ProjectsBoard({
       onAssigned();
     } catch(e) { setError(toPortalError(e)); }
     finally { setBusy(false); }
+  }
+
+  function priority(project: Project, short = false) {
+    if (!desk || project.priority === undefined) return null;
+    return <PrioritySelect project={project} short={short} disabled={!desk.can('projects.update')} set={(value) =>
+      void desk.apply(`Set ${project.name} to ${value ?? 'no'} priority.`, () => desk.store.prioritize(project.id, value))} />;
+  }
+
+  async function merge(project: Project, into: Project) {
+    if (!desk || busy) return;
+    setBusy(true);
+    let note = '';
+    await desk.apply(`Merged ${project.name} into ${into.name}.`, async () => {
+      const result = await desk.store.merge(project.id, into.id);
+      note = result.note ?? '';
+      return result;
+    }, async (undo) => {
+      if (undo) {
+        if (note) undo.label += ' ' + note;
+        undo.local = async () => onAssigned(); // Its chats go back too.
+      }
+      setSelected(into.id);
+      onAssigned();
+    });
+    setBusy(false);
   }
 
   async function create() {
@@ -321,10 +369,11 @@ export function ProjectsBoard({
                     [
                       ['name', 'Project'],
                       ['status', 'Status'],
+                      ['priority', 'Priority'],
                       ['sessions', 'Sessions'],
                       ['updated', 'Updated'],
                     ] as [SortKey, string][]
-                  ).map(([key, label]) => (
+                  ).filter(([key]) => key !== 'priority' || ranked).map(([key, label]) => (
                     <th key={key} aria-sort={sort.key === key ? (sort.desc ? 'descending' : 'ascending') : 'none'}>
                       <button type="button" onClick={() => setSort({ key, desc: sort.key === key ? !sort.desc : key !== 'name' })}>
                         {label}
@@ -344,9 +393,11 @@ export function ProjectsBoard({
                         ? a.name.localeCompare(b.name)
                         : sort.key === 'status'
                           ? COLUMN_RANK[columnOf(board, a.id)] - COLUMN_RANK[columnOf(board, b.id)]
-                          : sort.key === 'sessions'
-                            ? a.conversation_count - b.conversation_count
-                            : String(a.updated_at).localeCompare(String(b.updated_at));
+                          : sort.key === 'priority'
+                            ? rankOf(a) - rankOf(b)
+                            : sort.key === 'sessions'
+                              ? a.conversation_count - b.conversation_count
+                              : String(a.updated_at).localeCompare(String(b.updated_at));
                     return sort.desc ? -by : by;
                   })
                   .map((project) => (
@@ -368,6 +419,7 @@ export function ProjectsBoard({
                           ))}
                         </select>
                       </td>
+                      {ranked && <td>{priority(project, true)}</td>}
                       <td>{project.conversation_count}</td>
                       <td>{project.updated_at ? ago(project.updated_at) : '—'}</td>
                       <td className="summary">{project.description || <span className="subtle">—</span>}</td>
@@ -444,6 +496,7 @@ export function ProjectsBoard({
                         {column.label} · {sessionSummary(project)}
                       </small></>}
                     </button>
+                    {priority(project)}
                     <div className="card-actions">
                       <button
                         type="button"
@@ -489,6 +542,7 @@ export function ProjectsBoard({
                 onChange={e=>void place(current.id,e.target.value as Column)}>
                 {all.map(c=><option key={c.id} value={c.id}>{c.label}</option>)}</select></label>:
                 <>{COLUMNS.find((row) => row.id === columnOf(board, current.id))?.label} · <code>{current.id}</code></>}
+              {ranked && <label>Priority{priority(current, true)}</label>}
             </small>
             <span className="spacer" />
             <button type="button" className="primary" disabled={offline} onClick={() => pickUp(current)}>
@@ -496,6 +550,8 @@ export function ProjectsBoard({
             </button>
             {!edit && canRestore && (desk ? desk.has('projects.delete') : offers?.includes('projects.delete')) && <button type="button" disabled={busy || offline}
               onClick={()=>void archive(current)}>Archive project</button>}
+            {!edit && desk?.has('projects.merge') && projects.length > 1 && <button type="button" disabled={busy || offline}
+              aria-expanded={merging !== null} onClick={()=>setMerging(merging === null ? '' : null)}>Merge into…</button>}
             {!edit && (
               <button type="button" disabled={!!desk&&(!detail||!desk.can('projects.update'))} onClick={() => {
                 const initial = { name: current.name, description: current.description, instructions: current.instructions };
@@ -512,6 +568,28 @@ export function ProjectsBoard({
               Close
             </button>
           </header>
+          {merging !== null && !edit && (
+            <form className="board-merge" onSubmit={(event) => {
+              event.preventDefault();
+              const into = projects.find((p) => p.id === merging);
+              if (into) void merge(current, into);
+            }}>
+              <label htmlFor="board-merge">Merge {current.name} into</label>
+              <select id="board-merge" value={merging} onChange={(e) => setMerging(e.target.value)}>
+                <option value="">Choose a project</option>
+                {projects.filter((p) => p.id !== current.id).sort((a, b) => a.name.localeCompare(b.name))
+                  .map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+              <p>Its {detail?.app?.opens === 'anywhere' ? 'chats, tasks and calendar entries' : 'chats, tasks, calendar entries and apps'}
+                {' '}move there, and its text is added to that project’s.{detail?.files && ' Its files stay in its own folder.'}
+                {detail?.app?.opens === 'anywhere' && ' Its Library cards open a page there, so they stay too.'} {current.name} is
+                then archived. You can undo this right after, or ask Bob to undo it later.</p>
+              <div className="row-actions">
+                <button className="primary" disabled={offline || busy || !merging}>Merge</button>
+                <button type="button" onClick={() => setMerging(null)}>Cancel</button>
+              </div>
+            </form>
+          )}
           {desk?.has('tasks.list') && <TaskList key={current.id} desk={desk} project={current.id} chats={conversations} openChat={onOpenSession}/>}
           {detail?.app && <button className="link" onClick={()=>openApp?.(detail.app!.id)}>Open {detail.app.name} in Library</button>}
           {detail?.files && <details><summary>Files · {detail.files.items.length}{detail.files.more?'+':''}</summary>
@@ -544,7 +622,7 @@ export function ProjectsBoard({
             <div className="board-detail-body">
               <div>
                 <h4>Summary</h4>
-                <p>{current.description || <span className="subtle">No summary yet — ask the PM to write one.</span>}</p>
+                <p className="pre">{current.description || <span className="subtle">No summary yet — ask the PM to write one.</span>}</p>
                 <h4>Instructions for the agents</h4>
                 <p className="pre">{current.instructions || <span className="subtle">None.</span>}</p>
               </div>

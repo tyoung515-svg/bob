@@ -46,11 +46,124 @@ pub fn secret_store(text: &str) -> bool {
             r"(?:chrome|chrome beta|chrome sxs|edge|edge beta|brave-browser|chromium|vivaldi|yandexbrowser)/user data(?:$|/|\s|'|\x22)".to_string(),
             r"(?:firefox|thunderbird|librewolf|waterfox)/profiles(?:$|/|\s|'|\x22)".to_string(),
             r"opera software(?:$|/)".to_string(),
-            // Private key files, by their extension at the end of a name.
-            format!(r"\.(?:key|pem|pfx|p12){end}"),
+            // Private key files and password databases, by their extension at the end of a name.
+            format!(r"\.(?:key|pem|pfx|p12|kdbx?){end}"),
+            // Password managers.
+            format!(r"appdata/(?:roaming|local)/(?:bitwarden(?: cli)?|1password|keepassxc|proton pass){end}"),
+            // Sign-ins of command line tools that lie elsewhere on Linux.
+            format!(r"appdata/roaming/(?:github cli/hosts\.yml|gcloud|rclone){end}"),
         ].join("|")).expect("secret store rules")
     });
-    rules.is_match(text)
+    rules.is_match(text) || linux_store(text)
+}
+/// The same places on Linux; sign-ins of git, Claude, Codex and others have the same names on Windows.
+/// `text` is lower case.
+fn linux_store(text: &str) -> bool {
+    use std::sync::OnceLock;
+    static RULES: OnceLock<regex::Regex> = OnceLock::new();
+    RULES.get_or_init(|| {
+        let edge = r#"(?:^|[/\s'"=(<>:{,@])"#;
+        let end = r#"(?:$|[/\s'";,)|&}<>\]:])"#;
+        regex::Regex::new(&[
+            format!(r"{edge}(?:\.ssh|\.gnupg|\.secrets|\.password-store|\.netrc|\.git-credentials|\.pki|\.mozilla|\.thunderbird|\.librewolf|\.waterfox|\.zen){end}"),
+            format!(r"share/(?:keyrings|kwalletd?|bob-app|bob-portal){end}"),
+            format!(r"/etc/g?shadow-?{end}"),
+            format!(r"\.aws/(?:credentials|sso){end}"),
+            format!(r"\.config/(?:gh/hosts\.yml|rclone|gcloud|kwalletrc|google-chrome(?:-beta|-unstable)?|chromium|bravesoftware|vivaldi|microsoft-edge(?:-dev|-beta)?|opera|net\.imput\.helium|librewolf|mozilla){end}"),
+            format!(r"\.docker/config\.json{end}"),
+            format!(r"(?:\.claude/\.credentials\.json|\.codex/auth\.json){end}"),
+            format!(r"\.config/(?:bitwarden(?: cli)?|1password|op|keepassxc|enpass|proton pass){end}"),
+            format!(r"(?:share|\.cache)/(?:rbw|enpass){end}"),
+            r"\.var/app/[^/\s]*(?:firefox|chrome|chromium|brave|vivaldi|edge|opera|librewolf|zen_browser|thunderbird|keepass|bitwarden|1password|enpass)".to_string(),
+            r"(?:^|[/\s~])snap/(?:firefox|chromium|brave|opera|vivaldi|thunderbird|bitwarden|bw|keepassxc|1password)".to_string(),
+        ].join("|")).expect("linux store rules")
+    }).is_match(text)
+}
+/// Sign-in files that lie among ordinary files. Only for paths: in a command these are ordinary words.
+pub fn sign_in_file(path: &Path) -> bool {
+    path.file_name().map(|n| n.to_string_lossy().to_lowercase())
+        .is_some_and(|n| n.starts_with("client_secret") || n.contains("refresh_token"))
+}
+/// A whole disk or partition, not a harmless device.
+pub fn disk_name(path: &str) -> bool {
+    path.strip_prefix("/dev/").is_some_and(|name| ["sd", "hd", "vd", "xvd", "nvme", "mmcblk", "md", "dm-", "mapper/", "disk/", "nbd", "zd"]
+        .iter().any(|kind| name.starts_with(kind)))
+}
+/// Linux: the place a path really means, from `cwd`, with "~", ".." and every link followed the way
+/// the system does it. A missing end is kept as it is; a link to nowhere is refused, because a write
+/// through it would land in an unseen place.
+pub fn real_path(raw: &str, cwd: &Path, home: &Path) -> Result<PathBuf, String> {
+    if raw.is_empty() || raw.len() > 4096 || raw.contains(['\0', '\n', '\r']) {
+        return Err("Give the path of a file or folder".into());
+    }
+    let full = match raw.strip_prefix('~') {
+        Some("") => home.to_path_buf(),
+        Some(rest) if rest.starts_with('/') => home.join(rest.trim_start_matches('/')),
+        _ => cwd.join(raw),
+    };
+    let mut real = PathBuf::from("/");
+    for part in full.components() {
+        match part {
+            Component::ParentDir => { real.pop(); }
+            Component::Normal(name) => {
+                real.push(name);
+                if std::fs::symlink_metadata(&real).is_ok_and(|m| m.file_type().is_symlink()) {
+                    real = std::fs::canonicalize(&real).map_err(|_| "This path goes through a link that leads nowhere")?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(real)
+}
+/// What stays asked in every mode over a server connection: the short list and the stores.
+/// Returns the reason kind and the sentence for the owner.
+pub fn hard(operation: &str, args: &Value, cwd: &Path, home: &Path, windows: bool) -> Option<(&'static str, &'static str)> {
+    const STORE: &str = "This touches a place with keys, passwords, a browser profile or Bob's own settings.";
+    const WRECK: &str = "This can wipe a disk, delete backups, change how the PC starts, or shut it down.";
+    const FORM: &str = "This command is started in an unusual way, so Bob cannot read what it does.";
+    if matches!(operation, "pc.info" | "pc.local") { return None; }
+    if operation != "pc.run" {
+        let raw = args["path"].as_str().unwrap_or("");
+        let path = raw.replace('\\', "/").to_lowercase();
+        if !windows && matches!(operation, "pc.write" | "pc.edit" | "pc.files") && crate::pc_screen::kept_place(raw, cwd, home) { return Some(("system", WRECK)); }
+        return (secret_store(&format!("/{path}")) || native_store(&path) || sign_in_file(Path::new(&path))).then_some(("protected", STORE));
+    }
+    let words: Vec<&str> = args["argv"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    if !windows {
+        // Only "bash -lc <text>" can be read; with other words the text may be anywhere.
+        let [flag, text] = words[..] else { return Some(("system", FORM)); };
+        if !matches!(flag, "-c" | "-lc") { return Some(("system", FORM)); }
+        if crate::pc_screen::wrecks_linux(text, cwd, home) { return Some(("system", WRECK)); }
+        if crate::pc_screen::prints_secrets(text) { return Some(("protected", "This shows stored passwords or sign-in keys.")); }
+        return (native_store(&text.to_lowercase()) || crate::pc_screen::names_store(text, cwd, home)).then_some(("protected", STORE));
+    }
+    windows_hard(&words.join(" "), 0).map(|kind| (kind, match kind {
+        "system" => WRECK,
+        "protected" => STORE,
+        _ => "This command is hidden in an encoded text that could not be read.",
+    }))
+}
+fn windows_hard(original: &str, depth: u8) -> Option<&'static str> {
+    let text = original.replace('\\', "/").to_lowercase();
+    if secret_store(&text) || native_store(&text) { return Some("protected"); }
+    let tokens = command_tokens(&text);
+    if machine_wrecking(&tokens) { return Some("system"); }
+    let raw = command_tokens(original);
+    let shell = tokens.iter().any(|t| matches!(t.rsplit('/').next().unwrap_or(""), "powershell" | "powershell.exe" | "pwsh" | "pwsh.exe"));
+    for (i, token) in tokens.iter().enumerate() {
+        let inline = token.starts_with("-encodedcommand:") || shell && token.starts_with("-enc:");
+        let payload = if inline { raw.get(i).and_then(|t| t.split_once(':')).map(|(_, p)| p.to_owned()) }
+            else if token == "-encodedcommand" || shell && matches!(token.as_str(), "-enc" | "-e" | "-ec") { Some(raw.get(i + 1).cloned().unwrap_or_default()) }
+            else { None };
+        if let Some(payload) = payload {
+            match if depth < 3 { decode_encoded(&payload) } else { None } {
+                None => return Some("hidden"),
+                Some(script) => if let Some(kind) = windows_hard(&script, depth + 1) { return Some(kind); },
+            }
+        }
+    }
+    None
 }
 fn command_screen(args: &Value, root: Option<&Path>) -> Option<&'static str> {
     command_screen_at(args, root, 0)
@@ -241,6 +354,88 @@ fn reparse(meta: &std::fs::Metadata) -> bool {
         meta.file_type().is_symlink()
     }
 }
+/// Names Windows reads in another way than they are written: devices, streams, a dot at the end.
+pub fn odd_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let port = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
+    name.ends_with(['.', ' ']) || name.contains(':') || ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str())
+        || port.is_some_and(|s| matches!(s, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
+}
+/// Endings of files that run or install something when they are opened. Websites cannot save such files.
+pub fn kind_runs(ending: &str) -> bool {
+    ["exe", "bat", "cmd", "ps1", "msi", "scr", "lnk", "reg", "js", "vbs", "hta", "sh", "desktop", "com", "pif", "msp", "msc", "cpl", "jse", "vbe", "wsf", "wsh", "jar", "appimage", "run", "url",
+        "msix", "msixbundle", "appx", "appxbundle", "appinstaller", "flatpakref", "deb", "rpm"].contains(&ending.to_lowercase().as_str())
+}
+/// Opening this file runs it.
+pub fn runs(path: &Path) -> bool {
+    match path.extension() {
+        Some(kind) => kind_runs(&kind.to_string_lossy()),
+        #[cfg(unix)]
+        None => { use std::os::unix::fs::PermissionsExt; std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0) }
+        #[cfg(not(unix))]
+        None => false,
+    }
+}
+fn letters(path: &Path) -> String {
+    let text = crate::pc_link::plain(path);
+    if cfg!(windows) { text.to_lowercase() } else { text }
+}
+/// The folders the PC and the person cannot do without. Bob moves and deletes none of them, in no mode.
+pub struct MainFolders { kept: Vec<PathBuf>, whole: Vec<PathBuf> }
+impl MainFolders {
+    /// `start`: the folder Bob starts in.
+    pub fn new(home: &Path, start: &Path) -> Self {
+        let own: &[&str] = if cfg!(windows) { &["Documents", "Desktop", "Pictures", "Downloads", "Music", "Videos", "OneDrive", "OneDrive/Documents", "OneDrive/Desktop", "OneDrive/Pictures", "AppData", "AppData/Local", "AppData/LocalLow", "AppData/Roaming"] }
+            else { &["Documents", "Desktop", "Pictures", "Downloads", "Music", "Videos", "Templates", "Public", ".config", ".local", ".local/share", ".local/state", ".cache", ".var", ".var/app"] };
+        let whole: Vec<PathBuf> = if cfg!(windows) {
+            ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData"].iter().filter_map(std::env::var_os).map(PathBuf::from).collect()
+        } else { ["/usr", "/etc", "/boot", "/efi", "/bin", "/sbin", "/lib", "/lib64", "/opt", "/nix", "/proc", "/sys", "/dev"].iter().map(PathBuf::from).collect() };
+        let kept = own.iter().map(|name| home.join(name)).chain(moved_folders(home)).flat_map(|p| [std::fs::canonicalize(&p).ok(), Some(p)]).flatten().chain([home.into(), start.into()]).collect();
+        MainFolders { kept, whole }
+    }
+    /// `path` is real, `meta` belongs to it. A folder with a main folder somewhere inside counts too.
+    pub fn holds(&self, path: &Path, meta: &std::fs::Metadata) -> bool {
+        let inside = |path: &Path, root: &Path| in_root(Path::new(&letters(path)), Path::new(&letters(root)));
+        path.parent().is_none() || !cfg!(windows) && path.parent() == Some(Path::new("/"))
+            || self.kept.iter().any(|kept| inside(kept, path)) || self.whole.iter().any(|root| inside(path, root)) || is_drive(path, meta)
+    }
+}
+/// The top folder of another drive. (On Windows that is a path without a parent.)
+#[cfg(unix)]
+fn is_drive(path: &Path, meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.is_dir() && path.parent().and_then(|up| std::fs::metadata(up).ok()).is_some_and(|up| up.dev() != meta.dev())
+}
+#[cfg(windows)]
+fn is_drive(_: &Path, _: &std::fs::Metadata) -> bool { false }
+/// Documents, Pictures and so on, when the person keeps them in another place or language.
+#[cfg(unix)]
+fn moved_folders(home: &Path) -> Vec<PathBuf> {
+    std::fs::read_to_string(home.join(".config/user-dirs.dirs")).unwrap_or_default().lines()
+        .filter_map(|line| line.trim().strip_prefix("XDG_")?.split_once("_DIR=")).map(|(_, place)| place.trim_matches('"'))
+        .filter_map(|place| match place.strip_prefix("$HOME") { Some(rest) => Some(home.join(rest.trim_start_matches('/'))), None => Some(PathBuf::from(place)).filter(|p| p.is_absolute()) }).collect()
+}
+#[cfg(windows)]
+fn moved_folders(_: &Path) -> Vec<PathBuf> {
+    use windows_sys::Win32::{System::Com::CoTaskMemFree, UI::Shell::*};
+    [FOLDERID_Documents, FOLDERID_Desktop, FOLDERID_Pictures, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Videos].iter().filter_map(|id| unsafe {
+        let mut text = std::ptr::null_mut();
+        let code = SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut text);
+        let path = (code == 0 && !text.is_null()).then(|| String::from_utf16_lossy(std::slice::from_raw_parts(text, (0..).take_while(|n| *text.add(*n) != 0).count())));
+        CoTaskMemFree(text as *const _);
+        path.map(PathBuf::from)
+    }).collect()
+}
+/// This folder holds one of the stores that `hard` names by their path.
+pub fn holds_store(folder: &Path, home: &Path) -> bool {
+    let data = crate::portal::data_root();
+    [".ssh", ".gnupg", ".secrets", ".password-store", ".pki", ".mozilla", ".thunderbird", ".librewolf", ".waterfox", ".zen", ".aws", ".claude/.credentials.json", ".codex/auth.json",
+        ".config/gh", ".config/rclone", ".config/gcloud", ".config/google-chrome", ".config/chromium", ".config/BraveSoftware", ".config/vivaldi", ".config/microsoft-edge", ".config/opera",
+        ".config/1Password", ".config/Bitwarden", ".config/keepassxc", ".local/share/keyrings", ".local/share/kwalletd",
+        "AppData/Local/Google/Chrome/User Data", "AppData/Local/Microsoft/Edge/User Data", "AppData/Local/BraveSoftware", "AppData/Roaming/Mozilla/Firefox/Profiles", "AppData/Roaming/Opera Software",
+        "AppData/Local/Microsoft/Credentials", "AppData/Local/Microsoft/Vault", "AppData/Roaming/Microsoft/Credentials", "AppData/Roaming/Microsoft/Protect", "AppData/Roaming/Bitwarden", "AppData/Roaming/com.canopyseed.bob"]
+        .iter().map(|name| home.join(name)).chain([data]).any(|store| in_root(Path::new(&letters(&store)), Path::new(&letters(folder))) && store.exists())
+}
 /// Resolve an existing directory or existing ancestors for a create-only file.
 /// Device paths, UNC, ADS, relative components and reparse points are refused.
 pub fn checked_path(raw: &str) -> Result<PathBuf, String> {
@@ -264,21 +459,7 @@ pub fn checked_path(raw: &str) -> Result<PathBuf, String> {
         }
         for part in p.components() {
             if let Component::Normal(s) = part {
-                let s = s.to_string_lossy();
-                let stem = s.split('.').next().unwrap_or("").to_ascii_uppercase();
-                let port = stem
-                    .strip_prefix("COM")
-                    .or_else(|| stem.strip_prefix("LPT"));
-                if s.ends_with(['.', ' '])
-                    || s.contains(':')
-                    || ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str())
-                    || port.is_some_and(|s| {
-                        matches!(
-                            s,
-                            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                        )
-                    })
-                {
+                if odd_name(&s.to_string_lossy()) {
                     return Err("Windows device and ambiguous path names are refused".into());
                 }
             }
@@ -328,6 +509,15 @@ mod tests {
         use base64::Engine;
         let bytes: Vec<u8> = script.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
         base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+    #[test]
+    fn files_that_run_and_odd_names_are_known() {
+        for name in ["a.exe", "a.BAT", "a.cmd", "a.ps1", "a.msi", "a.scr", "a.lnk", "a.reg", "a.js", "a.vbs", "a.hta", "a.sh", "a.desktop", "photo.jpg.exe", "a.AppImage", "a.url"] { assert!(runs(Path::new(name)), "{name}"); }
+        for name in ["a.txt", "a.pdf", "a.exe.txt", "exe", "a.json", "a.html", "a.mp3"] { assert!(!runs(Path::new(name)), "{name}"); }
+        #[cfg(unix)]
+        assert!(runs(Path::new("/usr/bin/env")) && !runs(Path::new("/usr/bin")) && !runs(Path::new("/etc/hostname")));
+        for name in ["NUL", "con.txt", "COM1", "lpt9.log", "COM¹", "a.", "a ", "a:b"] { assert!(odd_name(name), "{name}"); }
+        for name in ["console.txt", "COM10", "a.b", " a", "nula"] { assert!(!odd_name(name), "{name}"); }
     }
     #[test]
     fn command_screen_table_matches_and_non_matches() {

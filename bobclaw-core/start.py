@@ -28,8 +28,10 @@ from api.server import GRAPH_KEY, POOL_KEY, ROUTER_KEY, build_app
 from core.config import config
 from core.db import close_sqlite, init_postgres, init_sqlite
 from core.graph import create_graph
+from core.lane_config import configured_mode
 
 logger = logging.getLogger(__name__)
+MODEL_LISTS_KEY = web.AppKey("model_lists", asyncio.Task)
 
 
 # ─── Lifecycle hooks ──────────────────────────────────────────────────────────
@@ -84,15 +86,37 @@ async def _initialize(app: web.Application) -> None:
         except MemoryConfigError as exc:
             logger.error("Memory bootstrap failed: %s", exc)
             raise
+        _index_notebook()
 
-    from core.execution.api import initialize as initialize_execution
+    from core.execution.api import initialize as initialize_execution, not_open
     await initialize_execution(app, pool, app[ROUTER_KEY])
 
-    logger.info("bobclaw-core: ready")
+    if configured_mode():
+        from core.model_lists import keep_current
+        app[MODEL_LISTS_KEY] = asyncio.create_task(keep_current(), name="model-lists")
+
+    if waiting := not_open(app):
+        logger.warning("bobclaw-core: started only half, still waiting for: %s", ", ".join(waiting))
+    else:
+        logger.info("bobclaw-core: ready")
+
+
+def _index_notebook() -> None:
+    """Start embedding the owner's notebook in the background, so the first question finds it by meaning."""
+    try:
+        from core import notebook
+        from core.lane_config import get_lane
+        from core.memory.bootstrap import get_memory
+        notebook.warm(get_lane().root.parent.name, get_memory().retriever._embedder)
+    except Exception as exc:
+        logger.warning("Notebook indexing not started (%s)", type(exc).__name__)
 
 
 async def _on_cleanup(app: web.Application) -> None:
     """Release database resources on shutdown and on partial startup failure."""
+    if task := app.get(MODEL_LISTS_KEY):
+        task.cancel()  # A sign-in renewal in flight still ends first, within about 20 seconds.
+        await asyncio.gather(task, return_exceptions=True)
     from core.execution.api import cleanup as cleanup_execution
     await cleanup_execution(app)
     pool = app.get(POOL_KEY)

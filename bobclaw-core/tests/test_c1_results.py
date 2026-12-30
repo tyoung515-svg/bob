@@ -96,6 +96,16 @@ def test_ledger_prefers_latest_and_failure():
     assert len(text) <= 2000 and "more calls" in text
 
 
+def test_ledger_tells_a_refusal_from_a_change():
+    ledger = results.Ledger()
+    refused = dict(done=False, error=dict(code="invalid_args", detail="Check this value and try again."), field="action")
+    for n, answer in enumerate((refused, dict(error=dict(code="invalid_arguments")), dict(done=False, error="Please sign in again."),
+                                dict(done=False, waiting=True, approval_id="a"), dict(done=True, id="x"), dict(error=None))):
+        ledger.add("work_change", {"n": n}, True, str(answer), "")
+    lines = ledger.render(can_page=False).splitlines()
+    assert [line.split(" | ")[2] for line in lines] == ["failed"] * 3 + ["ok"] * 3
+
+
 @pytest.mark.parametrize("backend", ["deepseek_v4_flash", "qwen_research"])
 async def test_real_loop_150(monkeypatch, backend):
     from langchain_core.tools import tool

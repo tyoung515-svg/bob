@@ -1,15 +1,28 @@
 import re
 from datetime import date, datetime, timedelta
+from urllib.parse import urlsplit
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from .rules import COLUMNS, begins
 
 TABLES = {"task": "work_tasks", "app": "work_library", "calendar": "work_entries"}
+PRIORITIES = ("high", "medium", "low")
 DEFAULTS = {
+    "project": dict(
+        name="", description=None, instructions=None, priority=None, default_face_id=None, default_backend=None
+    ),
     "task": dict(title="", notes="", due=None, done=False, project_id=None, conversation_id=None),
     "app": dict(
-        name="", kind="app", status="ready", summary="", icon=None, project_id=None, has_command=False
+        name="",
+        kind="app",
+        status="ready",
+        summary="",
+        icon=None,
+        project_id=None,
+        has_command=False,
+        url=None,
+        page=None,
     ),
     "calendar": dict(
         title="",
@@ -28,6 +41,20 @@ DEFAULTS = {
     ),
 }
 AGENT = dict(team=None, workflow=None, task="", max_calls=50)
+# What a refused change is told, so that the next try is right.
+ALLOWED = {
+    "project": "A project can be: create, change, move, merge, delete (archives it), restore or undo. Fields: name, "
+    "description, instructions, priority (high, medium, low or none), column (backlog, planned, in_progress, review or "
+    "done), before_id. merge also needs into, the id of the project that id goes into. undo with an id takes back the last "
+    "change to that project, wherever it was made; for a merge, use the id of the archived project.",
+    "task": "A task can be: create, change, move, delete or undo. Fields: title, notes, due, done, project_id, "
+    "conversation_id, before_id.",
+    "calendar": "A calendar entry can be: create, change, delete or undo. Fields: title, start, zone, minutes, repeat, "
+    "every, until, remind, notes, who, agent, project_id, conversation_id.",
+    "app": "An app can be: create, change, delete or undo. Fields: name, kind, status, summary, icon, project_id, "
+    "url (the address of a website), page_html (a whole web page as text), page_file (an .html file on the PC). "
+    "An app has a url or a page.",
+}
 
 
 class Problem(Exception):
@@ -58,6 +85,11 @@ def uuid(value):
         return None
 
 
+def canonical(value):
+    """A project id as the database writes it. In capitals it is the same id."""
+    return str(uuid(value) or value)
+
+
 def zone(value):
     try:
         ZoneInfo(value)
@@ -76,6 +108,50 @@ def day(value, field="date"):
     invalid(field, "That date does not exist.")
 
 
+def web_address(value):
+    """The address as Bob keeps it. Without http:// or https:// in front it is https, as in a browser."""
+    text = value.strip() if isinstance(value, str) else value
+    if text in (None, ""):
+        return None
+    try:
+        whole = re.match("https?://", text, re.I)
+        text = text if whole else "https://" + text
+        parts = urlsplit(text)
+        host, _ = parts.hostname or "", parts.port
+        labels = [host] if ":" in host else host.removesuffix(".").split(".")
+        if (
+            not (whole or len(labels) > 1)
+            or any(not x or any(c.isascii() and not c.isalnum() and c not in "-_:" for c in x) for x in labels)
+            or parts.username is not None
+            or " " in text
+            or text.endswith(("…", "..."))  # somebody cut it
+            or not text.isprintable()
+            or len(text) > 2000
+        ):
+            raise ValueError
+        return parts.geturl()
+    except (TypeError, ValueError):
+        raise Problem(
+            422, "url_not_valid", "This is not a web address. Paste the whole link.", field="url"
+        ) from None
+
+
+def site(url):
+    return urlsplit(url).netloc.lower().removeprefix("www.")
+
+
+def found_address(text):
+    """The web address a text names, when it names exactly one."""
+    found = {}
+    for match in re.findall(r"(?:https?://|\bwww\.)[^\s<>\"'`]+", text, re.I):
+        address = match.rstrip(".,;:!?*_]}" + ("" if "(" in match else ")"))
+        try:
+            found[address.rstrip("/")] = web_address(address)
+        except Problem:
+            continue
+    return next(iter(found.values())) if len(found) == 1 else None
+
+
 def moment(value, field, whole=True):
     if whole and isinstance(value, str) and len(value) == 10:
         return day(value, field)
@@ -88,7 +164,7 @@ def moment(value, field, whole=True):
 
 
 def column(value):
-    if value not in COLUMNS:
+    if not isinstance(value, str) or value not in COLUMNS:
         invalid("column", "Choose Backlog, Planned, In progress, Review or Done.")
 
 
@@ -116,6 +192,12 @@ async def validate(store, kind, data, fields, *, imported=False):
             kind == "calendar" and key.startswith("agent.") and (imported or key[6:] in AGENT)
         ):
             invalid(key)
+    if kind == "project":
+        for key in fields:
+            if data[key] is not None and not isinstance(data[key], str):
+                invalid(key)
+        if data["priority"] not in (None, *PRIORITIES):
+            invalid("priority", "Choose high, medium, low or none.")
     for key, n in (("title", 200), ("name", 200), ("summary", 500), ("notes", 10000)):
         if key in data and key in fields:
             value = data[key]
@@ -151,6 +233,16 @@ async def validate(store, kind, data, fields, *, imported=False):
             invalid("kind")
         if data["status"] not in ("planned", "building", "ready", "retired"):
             invalid("status")
+        page = data["page"]
+        if page is not None and not (
+            isinstance(page, dict)
+            and page.keys() == {"version", "sha256", "size", "at"}
+            and type(page["version"]) is type(page["size"]) is int
+            and isinstance(page["at"], str)
+            and isinstance(page["sha256"], str)
+            and re.fullmatch("[0-9a-f]{64}", page["sha256"])
+        ):
+            invalid("page")
     if kind == "calendar":
         zone(data["zone"])
         start = moment(data["start"], "start")

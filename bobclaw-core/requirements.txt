@@ -23,6 +23,13 @@ redis>=5.0
 python-frontmatter>=1,<2
 markdown-it-py>=3,<4
 tiktoken>=0.5,<1
+# The check after a Builder edit (core/builder/syntax.py): one small reader per language, no internet.
+tree-sitter>=0.25,<1
+tree-sitter-javascript>=0.25,<1
+tree-sitter-typescript>=0.23,<1
+tree-sitter-rust>=0.24,<1
+tree-sitter-go>=0.25,<1
+tree-sitter-java>=0.23,<1
 
 qdrant-client>=1.12
 

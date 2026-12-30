@@ -2,6 +2,7 @@
 // one persistent thread, and every server conversation with that face is a
 // session inside it, so new work never piles up as loose conversations. A
 // thread that needs the owner rises to the top; a working one comes next.
+import { localDay } from './local-time';
 import type { Conversation, Face } from './portal-protocol';
 
 export type AgentStatus = 'needs_you' | 'working' | 'idle';
@@ -109,7 +110,7 @@ export function ago(iso: string, now = Date.now()): string {
   if (hours < 24) return `${hours}h`;
   const days = Math.round(hours / 24);
   if (days < 7) return `${days}d`;
-  return new Date(at).toISOString().slice(0, 10);
+  return localDay(iso);
 }
 
 export const STATUS_LABEL: Record<AgentStatus, string> = {

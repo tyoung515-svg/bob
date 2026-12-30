@@ -33,7 +33,7 @@ async def test_v2_tools_real_http_keys_budget_and_server_list():
  async def receive(request):
   body=await request.json() if request.can_read_body else None
   hits.append((request.method,request.path,dict(request.query),body))
-  return web.json_response({'source':'server','run':{'status':'accepted'}})
+  return web.json_response({'source':'server','run':{'status':'accepted'},'team':{'id':'draft'},'revision':1})
  app=web.Application();app.router.add_route('*','/{tail:.*}',receive)
  server=TestServer(app);await server.start_server()
  try:

@@ -333,7 +333,7 @@ def test_environment_made_inside_a_source_folder_does_not_hide_the_sources(proje
     for name in ['pyvenv.cfg','.gitignore','lib/big.py']:
         (root/'api'/name).touch()
     _, state = history.capture(root)
-    assert set(state['entries']) == {'api','api/main.py'}
+    assert set(state['entries']) == {'api','api/.gitignore','api/main.py'}
     (root/'api/new.py').write_text('also mine')
     _, state = history.capture(root)
     assert 'api/new.py' in state['entries']
@@ -341,12 +341,12 @@ def test_environment_made_inside_a_source_folder_does_not_hide_the_sources(proje
 
 def test_gaps_a_person_would_miss_are_named(project):
     root, history = project
-    for name in ['.env','.gitignore','site.key','.github','.venv','node_modules']:
+    for name in ['.env','.editorconfig','.gitignore','site.key','.github','.husky','.venv','node_modules']:
         (root/name).mkdir() if name[-1] in 'bvs' and name != '.env' else (root/name).touch()
     (root/'one').write_text('x')
     os.link(root/'one',root/'two')
     message = warning(history.capture(root)[1]['omitted'])
-    assert 'hidden files and secrets (.env, .github, .gitignore and 1 more)' in message
+    assert 'hidden files and secrets (.editorconfig, .env, .husky and 1 more)' in message
     assert 'one (shared with another file)' in message
     assert 'venv' not in message and 'node_modules' not in message
 

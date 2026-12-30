@@ -3,6 +3,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import pytest
+from core.mcp.answers import Refused
 from core.mcp.server import MCPConfig, build_server
 
 
@@ -31,8 +32,9 @@ async def test_mcp_guide_uses_gateway_auth_scope_and_resource(monkeypatch):
     mcp = build_server(MCPConfig('scope-canary', 'http://gateway', ['reviewer']))
     tools = {t.name: t for t in mcp._tool_manager.list_tools()}
     assert 'bob_guide' in tools
-    denied = await tools['bob_guide'].fn('tools', 'builder')
-    assert 'forbidden' in denied and hits == []
+    with pytest.raises(Refused, match='does not cover the agent'):
+        await tools['bob_guide'].fn('tools', 'builder')
+    assert hits == []
     out = json.loads(await tools['bob_guide'].fn('tools', 'reviewer'))
     assert out['face'] == 'reviewer'
     assert hits[0][0:2] == ('GET', 'http://gateway/bob-guide')
@@ -59,4 +61,6 @@ async def test_gateway_guide_denial_is_not_silently_replaced(monkeypatch):
     monkeypatch.setattr('core.mcp.server.aiohttp.ClientSession', Session)
     mcp = build_server(MCPConfig('token', 'http://gateway', []))
     tool = next(t for t in mcp._tool_manager.list_tools() if t.name == 'bob_guide')
-    assert (await tool.fn()) == '[error:http_403] outside scope'
+    with pytest.raises(Refused, match='outside scope') as no:
+        await tool.fn()
+    assert no.value.status == 403

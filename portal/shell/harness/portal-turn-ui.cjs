@@ -31,8 +31,8 @@ require.cache[eventModule] = {
   children: [],
   paths: [],
   exports: {
-    listen: async (_topic, cb) => {
-      listeners.push(cb);
+    listen: async (topic, cb) => {
+      if (topic === "portal://event") listeners.push(cb);
       return () => {
         const at = listeners.indexOf(cb);
         if (at >= 0) listeners.splice(at, 1);

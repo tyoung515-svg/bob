@@ -10,8 +10,8 @@ token** (see ``bobclaw-gateway`` ``auth.create_agent_token``). We deliberately d
 NOT invoke the graph in-process: proxying through the gateway keeps one graph,
 one auth boundary, and one streaming contract.
 
-v0 publishes exactly two tools: ``chat_with_face`` and ``run_council``. The
-token's ``faces`` allow-list (decoded WITHOUT verifying the signature — the
+What an agent sees first is ``bob_map`` (map.py); runs and chats are in runs.py,
+reading in reading.py, the list itself with its old names in door.py. The token's ``faces`` allow-list (decoded WITHOUT verifying the signature — the
 gateway verifies on use; here we only filter the surface) gates which tools are
 registered and which ``face_id`` values ``chat_with_face`` will proxy. The hard
 security boundary is the gateway (Phase-1 default-deny + Phase-3 scope), not this
@@ -29,6 +29,8 @@ import aiohttp
 import jwt
 from mcp.server.fastmcp import FastMCP
 
+from core.mcp import answers
+from core.mcp.door import INSTRUCTIONS, Door, finish
 from core.paths import family_memory_path
 
 logger = logging.getLogger("bobclaw.mcp")
@@ -143,41 +145,31 @@ class MCPConfig:
         return self.face_allowed(COUNCIL_FACE)
 
 
-def _decode_faces(token: str) -> list[str]:
-    """Read the ``faces`` claim WITHOUT verifying the signature.
+def _claims(token: str) -> dict:
+    """Read the token WITHOUT verifying the signature.
 
     The MCP server holds the token but not the gateway's JWT secret, so it cannot
-    (and need not) verify — the gateway verifies on every call. We only need
-    ``faces`` to decide which tools to expose. Returns ``[]`` (unrestricted) if
-    the token can't be decoded; the gateway rejects a bad token on use anyway.
+    (and need not) verify: the gateway verifies on every call and is the real
+    boundary. Here the claims only decide which tools are shown. ``{}`` when
+    unreadable; the gateway rejects a bad token on use anyway.
     """
     try:
-        payload = jwt.decode(
-            token, options={"verify_signature": False, "verify_exp": False}
-        )
-        faces = payload.get("faces") or []
-        return [f for f in faces if isinstance(f, str)]
-    except Exception as exc:  # noqa: BLE001 — malformed ⇒ gateway rejects on use
-        logger.debug("could not decode faces claim: %s", exc)
-        return []
+        return jwt.decode(token, options={"verify_signature": False, "verify_exp": False})
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("could not decode the token: %s", exc)
+        return {}
+
+
+def _decode_faces(token: str) -> list[str]:
+    """The ``faces`` claim; ``[]`` is unrestricted."""
+    faces = _claims(token).get("faces")
+    return [f for f in faces if isinstance(f, str)] if isinstance(faces, list) else []
 
 
 def _decode_scope(token: str) -> dict:
-    """Read the ``scope`` claim WITHOUT verifying the signature (surface filter only).
-
-    Same posture as ``_decode_faces``: the gateway verifies on every call and is the
-    real boundary. Returns ``{}`` when unreadable, so a work tool is never exposed by
-    accident.
-    """
-    try:
-        payload = jwt.decode(
-            token, options={"verify_signature": False, "verify_exp": False}
-        )
-        scope = payload.get("scope")
-        return scope if isinstance(scope, dict) else {}
-    except Exception as exc:  # noqa: BLE001 — malformed ⇒ gateway rejects on use
-        logger.debug("could not decode scope claim: %s", exc)
-        return {}
+    """The ``scope`` claim; ``{}`` when unreadable, so a work tool is never shown by accident."""
+    scope = _claims(token).get("scope")
+    return scope if isinstance(scope, dict) else {}
 
 
 def load_config(env: Optional[dict] = None) -> MCPConfig:
@@ -217,11 +209,11 @@ async def _create_conversation(session, cfg: MCPConfig, title: str) -> str:
         return (await r.json())["id"]
 
 
-async def _consume_stream(ws) -> str:
+async def _consume_stream(ws, heard=None) -> str:
     """Accumulate ``chunk`` frames until a terminal frame; surface a core
     ``error`` frame as an ``[error:code] message`` string. If the socket closes
     WITHOUT a terminal frame, mark the partial so a truncated reply is never
-    mistaken for a complete one."""
+    mistaken for a complete one. ``heard`` is told every frame."""
     parts: list[str] = []
     completed = False
     async for msg in ws:
@@ -234,6 +226,8 @@ async def _consume_stream(ws) -> str:
         except (ValueError, TypeError):
             continue  # skip a malformed frame rather than abort the whole turn
         etype = evt.get("type")
+        if heard:
+            heard(evt)
         if etype == "chunk":
             parts.append(evt.get("content", ""))
         elif etype in ("message_complete", "error") and (problem := evt.get("failure")):
@@ -258,7 +252,7 @@ async def _consume_stream(ws) -> str:
     return text
 
 
-async def _do_chat_turn(cfg: MCPConfig, session, message: str, face_id: str, conversation_id: str) -> str:
+async def _do_chat_turn(cfg: MCPConfig, session, message: str, face_id: str, conversation_id: str, heard=None) -> str:
     conv_id = (conversation_id or "").strip()
     if not conv_id:
         # Reuse this session's default thread for the face so repeated calls
@@ -278,7 +272,7 @@ async def _do_chat_turn(cfg: MCPConfig, session, message: str, face_id: str, con
                 "face_id": face_id,
             }
         )
-        return await _consume_stream(ws)
+        return await _consume_stream(ws, heard)
 
 
 async def _chat_turn(
@@ -287,6 +281,7 @@ async def _chat_turn(
     face_id: str,
     conversation_id: str,
     session=None,
+    heard=None,
 ) -> str:
     """Run ONE chat turn through the gateway WS and return the reply text.
 
@@ -300,7 +295,7 @@ async def _chat_turn(
         session = aiohttp.ClientSession(timeout=_WS_TIMEOUT)
     try:
         return await asyncio.wait_for(
-            _do_chat_turn(cfg, session, message, face_id, conversation_id),
+            _do_chat_turn(cfg, session, message, face_id, conversation_id, heard),
             timeout=cfg.turn_timeout,
         )
     except asyncio.TimeoutError:
@@ -315,21 +310,7 @@ async def _chat_turn(
             await session.close()
 
 
-# ── Tool implementations (plain async; the @mcp.tool wrappers delegate here) ──
-
-async def chat_with_face_impl(
-    cfg: MCPConfig,
-    message: str,
-    face_id: str = "assistant",
-    conversation_id: str = "",
-    session=None,
-) -> str:
-    if not cfg.face_allowed(face_id):
-        # Reject locally WITHOUT an upstream call — the requested face is outside
-        # this token's allow-list.
-        return f"[error:forbidden] face '{face_id}' is not in this token's allow-list"
-    return await _chat_turn(cfg, message, face_id, conversation_id, session=session)
-
+# ── Server assembly ──────────────────────────────────────────────────────────
 
 async def run_council_impl(
     cfg: MCPConfig,
@@ -342,28 +323,9 @@ async def run_council_impl(
     return await _chat_turn(cfg, task, COUNCIL_FACE, conversation_id, session=session)
 
 
-# ── Server assembly ──────────────────────────────────────────────────────────
-
 def build_server(cfg: MCPConfig) -> FastMCP:
     """Build the FastMCP server, registering only the tools this token may use."""
-    mcp = FastMCP("bobclaw")
-
-    @mcp.tool()
-    async def chat_with_face(
-        message: str, face_id: str = "assistant", conversation_id: str = ""
-    ) -> str:
-        """Generate a reply with an authorized Bob face through the gateway.
-        May call tools and persist conversation events; not read-only memory recall.
-        Use bob_guide for product facts and direct memory tools for source evidence.
-
-        Args:
-            message: the user message to send.
-            face_id: the BoBClaw face/persona (default "assistant"). Must be in
-                this token's faces allow-list, if one is set.
-            conversation_id: continue a specific conversation; omit to continue
-                this session's default thread for the face (created on first use).
-        """
-        return await chat_with_face_impl(cfg, message, face_id, conversation_id)
+    mcp = Door("bobclaw", instructions=INSTRUCTIONS)
 
     if cfg.council_allowed:
 
@@ -379,98 +341,66 @@ def build_server(cfg: MCPConfig) -> FastMCP:
             """
             return await run_council_impl(cfg, task, conversation_id)
 
-    # ── Action tools (v0.1, 2026-09-30): read/inspect + slug-staleness ────────
-    # Thin REST proxies to the gateway (which enforces the agent-token route
-    # allow-list server-side). No secrets in any response. These give MCP
-    # clients what chat alone couldn't: enumerate the face roster, see backend
-    # availability, check pinned model slugs against the catalog, and read the
-    # server clock. All read-only — Bob's own write surface (projects, teams,
-    # memory writes via chat turns) stays behind the existing chat/approval
-    # gates. Scope semantics: any agent token accepted by the gateway gets
-    # these (they leak no secrets and mutate nothing); the per-face filter
-    # above still governs chat_with_face.
-
-    async def _gw_json(method: str, path: str, params: dict | None = None, json_body: dict | None = None, timeout: int = 30) -> str:
-        """One authenticated gateway REST call, returned as JSON text.
-        Transport failures surface as an in-band ``[error:...]`` string —
-        same legible-failure contract as the chat proxy."""
-        url = f"{cfg.gateway}{path}"
-        headers = cfg.headers
+    async def _request(method, path, params=None, json_body=None, timeout=30):
+        """One authenticated gateway REST call: status and body."""
         from core.execution.models import wire_integers
         if json_body and json_body.get("contract_version") == 2:
             json_body = wire_integers(json_body)
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session:
+            async with session.request(method, f"{cfg.gateway}{path}", headers=cfg.headers, params=params, json=json_body) as r:
+                return r.status, await r.text()
+
+    async def _gw_json(method: str, path: str, params: dict | None = None, json_body: dict | None = None, timeout: int = 30) -> str:
+        """The answer as text, for the old names: they tell a failure as ``[error:...]`` inside a good answer."""
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session:
-                async with session.request(method, url, headers=headers, params=params, json=json_body) as r:
-                    body = await r.text()
-                    if r.status >= 400:
-                        return f"[error:http_{r.status}] {body[:500]}"
-                    return body
+            status, body = await _request(method, path, params, json_body, timeout)
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             return f"[error:upstream] {type(exc).__name__}: {exc}"
+        return f"[error:http_{status}] {body[:500]}" if status >= 400 else body
+
+    async def call(method, path, params=None, body=None, timeout=30):
+        """The answer as a value, for the clear tools: a failure is a real error with a next step."""
+        try:
+            status, text = await _request(method, path, params, body, timeout)
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            raise answers.offline(exc) from exc
+        if status >= 400:
+            raise answers.refusal(status, text)
+        return json.loads(text)
+
+    async def new_conversation(face_id):
+        return (await call("POST", "/conversations", body={"title": f"mcp:{face_id}"}))["id"]
+
+    async def chat_turn(message, face_id, conversation_id, heard):
+        return await _chat_turn(cfg, message, face_id, conversation_id, heard=heard)
+
+    from core.mcp import map as bob_map, reading, runs
+    reading.register(mcp, cfg, call)
+    all_runs = runs.register(mcp, cfg, call, chat_turn, new_conversation)
+    bob_map.register(mcp, cfg, call, all_runs, _claims(cfg.token))
 
     from core.mcp.workflows import register as register_workflows
     register_workflows(mcp, _gw_json)
-    from core.mcp.inspection import register as register_inspection
-    register_inspection(mcp, _gw_json, cfg.face_allowed)
+    propose = mcp._tool_manager.get_tool("workflows_propose")
+    propose.fn, propose.annotations = reading.proposing(propose.fn), reading.KEYED
 
-    @mcp.tool()
-    async def bob_guide(topic: str = "index", face_id: str = "") -> str:
-        """Read one small Bob guide topic, no model call or memory write. Start with index.
-
-        Use agents/tools/limits before delegation, permissions before work and
-        troubleshooting after failure. face_id selects a token-authorized face's
-        tools; the gateway independently filters all visible face data.
-        """
-        if face_id and not cfg.face_allowed(face_id):
-            return "[error:forbidden] face outside guide scope"
-        return await _gw_json("GET", "/bob-guide", params={"topic": topic, "face_id": face_id})
-
-    # FastMCP's resource decorator uses the same authenticated proxy as the tool.
     @mcp.resource("bob://guide/{topic}")
     async def guide_resource(topic: str) -> str:
         """Scoped on-demand Bob guide topic (index lists topics)."""
-        return await bob_guide(topic)
+        return await _gw_json("GET", "/bob-guide", params={"topic": topic, "face_id": ""})
+
+    # ── The names of before. They answer exactly as they did, until the owner's
+    # devices and instruction files name the new ones (door.py says which).
+
+    if any(map(cfg.face_allowed, ("assistant", "planner"))):
+        @mcp.tool()
+        async def bob_installation() -> str:
+            return await _gw_json("POST", "/bob-inspection/bob_installation", json_body={}, timeout=100)
 
     @mcp.tool()
     async def bob_memory_status() -> str:
         """Central server memory coverage, excluded sources and per-kind counts. NOT the client's local cache."""
         return await _gw_json("GET", "/agent-memory/status")
-
-    @mcp.tool()
-    async def bob_memory_search(query: str, limit: int = 10, offset: int = 0) -> str:
-        """Search authorized central memory directly, no chat face required. Returns source IDs, excerpts and coverage; empty query lists records. Follow pagination, read full sources before claiming evidence."""
-        return await _gw_json("POST", "/agent-memory/search", json_body={"query": query, "limit": limit, "offset": offset})
-
-    @mcp.tool()
-    async def bob_memory_read(source_id: str, offset: int = 0, max_chars: int = 6000) -> str:
-        """Read an authorized central source by its exact returned ID; follow next_offset if truncated. Foreign sources are denied by server."""
-        return await _gw_json("POST", "/agent-memory/read", json_body={"source_id": source_id, "offset": offset, "max_chars": max_chars})
-
-    @mcp.tool()
-    async def bob_memory_save(content: str, category: str = "fact") -> str:
-        """Append a durable fact/preference/project/note to the authorized owner's central family memory. Owner inferred by server, not client. Read back returned source_id to verify; local caches are not authority."""
-        return await _gw_json("POST", "/agent-memory/save", json_body={"content": content, "category": category})
-
-    # ── Work-lane READ-ONLY tools (personal may look into work) ────────────────
-    # Registered only for a token that reads personal memory. There is deliberately
-    # no work-lane WRITE tool here: the personal surface is read-only on the work
-    # lane, and the gateway rejects a save from a non-lane token with 403 anyway.
-    if cfg.work_read_allowed:
-        @mcp.tool()
-        async def bob_work_search(query: str, limit: int = 10, offset: int = 0) -> str:
-            """Search the work lane READ-ONLY (semantic plus literal hits). Returns work-lane source IDs and excerpts. This never writes and never touches personal memory."""
-            return await _gw_json("POST", "/work-memory/search",
-                                  json_body={"query": query, "limit": limit, "offset": offset},
-                                  timeout=180)
-
-        @mcp.tool()
-        async def bob_work_read(source_id: str, offset: int = 0, max_chars: int = 6000) -> str:
-            """Read one work-lane source by the exact ID a work search returned (a note, chunk or doc). READ-ONLY; follow next_offset when truncated."""
-            return await _gw_json("POST", "/work-memory/read",
-                                  json_body={"source_id": source_id, "offset": offset,
-                                             "max_chars": max_chars},
-                                  timeout=60)
 
     @mcp.tool()
     async def list_agent_services() -> str:
@@ -482,12 +412,6 @@ def build_server(cfg: MCPConfig) -> FastMCP:
         async def list_saved_teams(cursor: str = "", limit: int = 20) -> str:
             """v2 server-owned team versions and computed eligibility. No deployment roster import."""
             return await _gw_json("GET", "/teams", params={"contract_version": 2, "cursor": cursor, "limit": limit})
-
-        @mcp.tool()
-        async def save_team(definition: dict, expected_revision: int | None, request_key: str) -> str:
-            """Save a v2 team, without starting it. Null revision creates only. Reuse request_key after disconnect; changed payload conflicts."""
-            return await _gw_json("POST", "/teams", json_body={"contract_version": 2, "definition": definition,
-                                  "expected_revision": expected_revision, "request_key": request_key})
 
         @mcp.tool()
         async def start_team_run_v2(team: str, team_revision: int, task: str, request_key: str,
@@ -695,4 +619,5 @@ def build_server(cfg: MCPConfig) -> FastMCP:
             out.append(row)
         return json.dumps({"checked": len(out), "faces": out}, indent=2)
 
-    return mcp
+    from core.install_profile import build_version
+    return finish(mcp, str(build_version().get("build_id") or "unknown"))

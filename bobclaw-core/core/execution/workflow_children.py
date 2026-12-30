@@ -53,7 +53,7 @@ def child_authority(record, spec, face):
     if face == 'builder' and spec.get('access') == 'write':
         tools |= BUILDER_EFFECTS
     ops = coverage['authority']['workspace_ops']
-    for name, op in [('fs_write','write'),('fs_edit','edit'),('fs_delete','write'),('checkpoint_restore','write'),('shell_run','check')]:
+    for name, op in [('fs_write','write'),('fs_edit','edit'),('fs_delete','write'),('fs_move','write'),('checkpoint_restore','write'),('shell_run','check')]:
         if op not in ops: tools.discard(name)
     frozen = record['resolved']['faces'][face]['definition']
     tools &= set(frozen.get('allowed_tools', []))

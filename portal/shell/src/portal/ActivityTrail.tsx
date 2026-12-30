@@ -1,19 +1,24 @@
+import { duration } from './ReplySteps';
 import { recordText } from './portal-protocol';
 import { useExperience } from './experience';
 import type { PcQueue, PhoneOrigin, Receipt } from './PcAccess';
 
-export const phoneChannelName = ({ channel }: PhoneOrigin) => channel === 'telegram' ? 'Telegram' : 'Discord';
+export const phoneChannelName = ({ channel }: PhoneOrigin) => channel === 'telegram' ? 'Telegram' : channel === 'app' ? 'your phone' : 'Discord';
 export function PcPhoneOutcome({ receipt }: { receipt: Receipt }) {
   if (receipt.phone_rejection) return <span>{receipt.reason}</span>;
-  if (receipt.phone_approval) return <span>Approved once from {phoneChannelName(receipt.phone_approval)}</span>;
+  if (receipt.phone_approval) {
+    const from = phoneChannelName(receipt.phone_approval);
+    return <span>{receipt.phone_approval.answer === 'allow_chat' ? `Folder allowed for this chat from ${from}` : receipt.phone_approval.answer === 'allow_folder' ? `Folder always allowed from ${from}` : `Approved once from ${from}`}</span>;
+  }
   return null;
 }
 export function pcRequestLabel(operation?: string) {
   const labels: Record<string, string> = {
-    'pc.run': 'PC command request', 'pc.read': 'PC file request', 'pc.info': 'PC hardware request', 'pc.local': 'Local model request',
-    'pc.search': 'PC search request', 'pc.edit': 'PC file change request', 'pc.write': 'PC file request', 'pc.list': 'PC folder request',
+    'pc.run': 'Run a command on this PC', 'pc.read': 'Read a file on this PC', 'pc.info': "Read this PC's hardware summary", 'pc.local': 'Use a local model',
+    'pc.search': 'Search files on this PC', 'pc.edit': 'Change a file on this PC', 'pc.write': 'Write a file on this PC', 'pc.list': 'List a folder on this PC',
+    'pc.open': 'Open something on this PC', 'pc.window': "Show something in Bob's window", 'pc.app': 'Open or close a program', 'pc.files': 'Move, copy or delete files',
   };
-  return labels[operation ?? ''] ?? 'PC request';
+  return labels[operation ?? ''] ?? 'Use this PC';
 }
 /** LT5: what a pc.local request does, in words (the approval card and the needs list). */
 export function localAsk(args: Record<string, unknown> | undefined): string {
@@ -36,22 +41,25 @@ export type ToolActivity = { step?: string; n?: number; request_id: string; phas
 const LABELS: Record<string, string> = {
   web_search: 'Searched the web', web_fetch: 'Read a page', pc_run: 'Ran a command on this PC', pc_read: 'Read a file on this PC',
   pc_list: 'Listed a folder on this PC', pc_write: 'Wrote a file on this PC', pc_open: 'Opened something on this PC', pc_info: "Checked this PC's hardware", pc_local: 'Used the local model engines',
+  pc_window: "Showed a page in Bob's window", pc_app: 'Opened a program', pc_close: 'Closed a program', pc_files: 'Moved, copied or deleted files',
   pc_search: 'Searched files on this PC', pc_edit: 'Changed a file on this PC', result_read: 'Read more of an earlier result',
   memory_save: 'Saved a memory', memory_recall: 'Looked in memory', conversations_find: 'Looked through past conversations', conv_search: 'Looked through past conversations', conv_expand: 'Looked through past conversations',
   list_backends: 'Checked available models', get_server_time: 'Checked the time', skill_list: 'Read its instructions', skill_view: 'Read its instructions', ask_operator: 'Asked you a question',
-  fs_read: 'Read project files', fs_list: 'Read project files', fs_search: 'Read project files', fs_write: 'Changed a project file', fs_edit: 'Changed a project file', fs_delete: 'Deleted a project file',
+  fs_read: 'Read project files', fs_list: 'Read project files', fs_search: 'Read project files', fs_write: 'Changed a project file', fs_edit: 'Changed a project file', fs_delete: 'Deleted a project file', fs_move: 'Moved a project file',
   shell_run: 'Ran a command in the project', preview_file: 'Looked at the result', task_finish: 'Finished',
 };
 export const toolLabel = (tool: string, simple: boolean) => simple ? LABELS[tool.replace(/^pc\./, 'pc_')] ?? tool : tool;
+/** What a step on this PC was about. "." is where paths begin. */
+export const stepTarget = (args?: string) => { const name = target(args); return name === '.' ? 'the start folder' : name; };
 function target(args?: string): string {
   if (!args) return '';
-  let a: Record<string, unknown>;
+  let a: Record<string, unknown> & { paths?: unknown[] };
   try { a = JSON.parse(args); }
   catch {
     // Activity arguments may be a shortened wire preview. Recover only complete
     // JSON strings; never expose a raw JSON blob as the collapsed target.
     a = {};
-    for (const key of ['query', 'url', 'path', 'command', 'cmd']) {
+    for (const key of ['query', 'url', 'path', 'page', 'app', 'name', 'to', 'command', 'cmd']) {
       const value = new RegExp(`"${key}"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*")`).exec(args)?.[1];
       if (value) { try { a[key] = JSON.parse(value); } catch { /* Incomplete string. */ } }
     }
@@ -65,7 +73,15 @@ function target(args?: string): string {
     try { if (/^https?:/.test(a.path)) return new URL(a.path).host; } catch { /* path */ }
     return a.path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
   }
-  const command = a.command ?? a.cmd ?? (Array.isArray(a.argv) ? a.argv.join(' ') : '');
+  // A page by its address, its file or its name in the Library; a program; or the files of one step.
+  if (typeof a.page === 'string') return a.page.startsWith('app:') ? a.page.slice(4) : target(JSON.stringify({ path: a.page.replace(/^project:/, '') }));
+  if (typeof a.app === 'string') return a.app;
+  if (Array.isArray(a.paths) || typeof a.list === 'string') {
+    const what = a.paths?.length === 1 ? target(JSON.stringify({ path: String(a.paths[0]) })) : a.paths ? a.paths.length + ' files' : 'the files of a list';
+    return typeof a.to === 'string' ? what + ' to ' + target(JSON.stringify({ path: a.to })) : what;
+  }
+  if (typeof a.name === 'string') return a.name;
+  const command = a.command ?? a.cmd ?? (Array.isArray(a.argv) ? (a.argv.length === 2 && ['-lc', '-Command', '/C'].includes(String(a.argv[0])) ? a.argv.slice(1) : a.argv).join(' ') : '');
   return typeof command === 'string' ? command : '';
 }
 function canonical(value: unknown): string {
@@ -122,18 +138,20 @@ export function ActivityTrail({ activity, queue, conversationId, live }: { activ
   const simple = useExperience() === 'simple', steps = activitySteps(activity, queue, conversationId);
   const total = steps.reduce((n,step)=>Math.max(n,step.n ?? 0),steps.length);
   const failed = steps.filter(s => status(s) === 'failed').length;
+  // Steps on this PC are listed for the whole chat, not only for the last answer.
+  const whole = steps.some(s => s.key.startsWith('pc-'));
   return <details className="turn-activity" open>
-    <summary>{total} {total===1?'step':'steps'}{total>steps.length && ' · Showing the last '+steps.length+' steps'}{failed ? ` · ${failed} failed` : ''} · {live ? 'Live trail' : 'How the last answer was produced'}</summary>
-    <ol>{steps.map(step => <li key={step.key} className={status(step) === 'failed' ? 'failed' : step.phase}>
+    <summary>{total} {total===1?'step':'steps'}{total>steps.length && ' · Showing the last '+steps.length+' steps'}{failed ? ` · ${failed} failed` : ''} · {live ? 'Live trail' : whole ? 'Steps in this chat' : 'How the last answer was produced'}</summary>
+    <ol>{steps.map(step => { const about = (/^pc[_.]/.test(step.tool) ? stepTarget : target)(step.args), ms = step.elapsed_ms ?? step.receipt?.elapsed_ms; return <li key={step.key} className={status(step) === 'failed' ? 'failed' : step.phase}>
       <details className="activity-step"><summary onKeyDown={e => { if (e.key === ' ') { e.preventDefault(); e.currentTarget.click(); } }}>
-        <span className="tool">{simple && step.receipt?.phone_rejection ? pcRequestLabel(step.receipt.operation) : step.step || toolLabel(step.tool, simple)}</span><span className="step-target" title={target(step.args)}>{target(step.args)}</span>
-        <span className="ms">{(step.elapsed_ms ?? step.receipt?.elapsed_ms) != null ? `${step.elapsed_ms ?? step.receipt?.elapsed_ms} ms` : '—'}</span>
+        <span className="tool">{simple && step.receipt?.phone_rejection ? pcRequestLabel(step.receipt.operation) : step.step || toolLabel(step.tool, simple)}</span><span className="step-target" title={about}>{about}</span>
+        {!!ms && <span className="ms">{ms < 1000 ? ms+' ms' : duration(ms)}</span>}
         <span className="step-status">{status(step)}{(step.receipt?.phone_approval || step.receipt?.phone_rejection) && <> · <PcPhoneOutcome receipt={step.receipt} /></>}</span>
       </summary><div className="step-detail">
         {step.args && <><strong>Arguments</strong><pre className="args">{step.args}</pre></>}
         {step.preview && <><strong>Result</strong><pre className="preview">{step.preview}</pre></>}
         {step.receipt && <ReceiptDetails receipt={step.receipt} />}
       </div></details>
-    </li>)}</ol>
+    </li>; })}</ol>
   </details>;
 }

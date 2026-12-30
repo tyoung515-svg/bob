@@ -34,6 +34,8 @@ LockPersonality=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallArchitectures=native
 SystemCallFilter=~@mount @reboot @swap @raw-io @privileged @obsolete @debug
+# A turn shares the worker's account and may stay beside a command that uses local ports: it opens none itself.
+SystemCallFilter=~listen
 # Denied syscalls fail with EPERM instead of SIGSYS, so probing tools (node, Chromium, codex) degrade cleanly.
 SystemCallErrorNumber=EPERM
 TemporaryFileSystem=/run:ro /var/lib/bob:ro

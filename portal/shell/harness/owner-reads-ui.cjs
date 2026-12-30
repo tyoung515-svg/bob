@@ -134,9 +134,11 @@ async function mountedContracts() {
         return { content: 'server text', encoding: 'utf-8', revision: 'r', truncated: false, next_offset: null };
       case 'ide_pick_folder': return '/pc';
       case 'ide_list_dir': return [{ name: 'local.txt', path: '/pc/local.txt', dir: false, size: 5 }];
-      case 'ide_read_file': return { path: args.path, content: 'local text', binary: false, too_large: false };
-      case 'ide_write_file': case 'ide_term_close': case 'ide_term_resize': return null;
-      case 'ide_git_status': return { repo: false, branch: '', changes: {}, top: '' };
+      case 'ide_read_file': return { path: args.path, content: 'local text', binary: false, too_large: false, stamp: 's', seen: '1' };
+      case 'ide_files_changed': return [];
+      case 'ide_write_file': return { saved: true, disk: { path: args.path, content: args.content, binary: false, too_large: false, stamp: 't', seen: '2' } };
+      case 'ide_term_close': case 'ide_term_resize': return null;
+      case 'ide_git_status': return { repo: false, branch: '', changes: {}, top: '', root: args.path, prefix: '' };
       case 'ide_term_open': return 'pc-term';
       case 'portal_jobs_attachments': return { items: [], roles: [], caveats: [] };
       case 'portal_jobs_list': return { items: [], total: 0, truncated: false };

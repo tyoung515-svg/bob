@@ -2,8 +2,11 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import type { TerminalNote } from './portal-state';
 
 /** Only explicit completion/history metadata marks a reply unfinished. */
-export function ReplyStatus({ stoppedReason, extensions, disabled, onContinue, onRetry, latest = true }: {
+export const PC_RUNS_ON = 'What it started on your PC is still running. You can send your message again when that has ended.';
+export function ReplyStatus({ stoppedReason, extensions, disabled, onContinue, onRetry, latest = true, held = false }: {
   stoppedReason?: unknown; extensions?: unknown; disabled: boolean; onContinue: () => void; onRetry?: () => void; latest?: boolean;
+  /** A step of this reply still runs on the PC. Sending again now would start it a second time. */
+  held?: boolean;
 }) {
   const unfinished = stoppedReason === 'tool_round_limit';
   const count = typeof extensions === 'number' && Number.isInteger(extensions) && extensions > 0 ? extensions : 0;
@@ -26,8 +29,8 @@ export function ReplyStatus({ stoppedReason, extensions, disabled, onContinue, o
   const reason = stopped ? reasons.get(stoppedReason) : undefined;
   return <div className="reply-status">
     {stopped && <><small>{reason ?? 'This reply was cut short.'}</small>
-      {latest && !reason && onRetry && <><small>Steps Bob already finished may be done again.</small><button type="button" disabled={disabled} onClick={onRetry}>Send again</button></>}</>}
-    {unfinished && <><small>Not finished: it reached the step limit for one reply.</small>{latest && <button type="button" disabled={disabled} onClick={onContinue}>Continue</button>}</>}
+      {latest && !reason && onRetry && <><small>{held ? PC_RUNS_ON : 'Steps Bob already finished may be done again.'}</small><button type="button" disabled={disabled || held} onClick={onRetry}>Send again</button></>}</>}
+    {unfinished && <><small>Not finished: it reached the step limit for one reply.</small>{latest && <button type="button" disabled={disabled || held} onClick={onContinue}>Continue</button>}</>}
     {count > 0 && <small>Extended {count} {count === 1 ? 'time' : 'times'}.</small>}
   </div>;
 }

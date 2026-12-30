@@ -77,7 +77,7 @@ function server() {
     },
     async invoke(cmd, args) {
       api.calls.push(cmd);
-      const offers = api.legacy ? [] : ['replies.failure', 'messages.page', 'conversations.list'];
+      const offers = api.legacy ? [] : ['messages.page', 'conversations.list'];
       const faces = ['Assistant', 'Builder', 'Researcher', 'Reviewer'].map((name) => ({
         name,
         id: name.toLowerCase(),

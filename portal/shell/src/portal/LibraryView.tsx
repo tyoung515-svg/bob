@@ -15,10 +15,13 @@ import { moveCard } from './board';
 import type { BoardStore } from './board';
 import { WorkflowSketch } from './WorkflowSketch';
 import { WorkflowLibrary } from './WorkflowLibrary';
-import { initialStyle } from './look/resolve';
+import { agentShades, catalog } from './look/resolve';
+import { LookIcon } from './look/LookIcon';
 import { useLook } from './look/store';
 import { ago, hue, initials } from './agents';
-import { LibraryPage, coverUrl } from './LibraryPage';
+import { localDay } from './local-time';
+import { LibraryPage, canOpen, coverTimes, coverUrl } from './LibraryPage';
+import { opensHere, useOpenPage, webAddress } from './page-window';
 import { workError, type WorkDesk } from './work-desk';
 import type { App } from './work-protocol';
 import { LibraryResult } from './SaveToLibrary';
@@ -28,29 +31,34 @@ export type AppAsk = 'drive' | 'manage' | 'fix';
 function Cover({ app, desk, big = false }: { desk?:WorkDesk|null; app: Pick<LibraryApp, 'id' | 'name' | 'kind'>; big?: boolean }) {
   const { palette } = useLook();
   const [url,setUrl]=useState('');
-  const sha=desk?.store.snapshot.library.find(a=>a.id===app.id)?.picture_sha256;
+  const saved=desk?.store.snapshot.library.find(a=>a.id===app.id), sha=saved?.picture_sha256, times=coverTimes(app.id);
   useEffect(()=>{
     let alive=true; setUrl('');
     if(sha && desk) void coverUrl(desk,app.id,sha).then(src=>{if(alive)setUrl(src);});
     return ()=>{alive=false;};
-  },[desk,desk?.online,sha,app.id]);
+  },[desk,desk?.online,sha,app.id,times]);
   if(url) return <img className={'lib-cover'+(big?' big':'')} alt="" src={url}/>;
+  const colors=agentShades(catalog.agent_colors[hue(app.id)%catalog.agent_colors.length],palette);
   return (
     <div
-      style={initialStyle(palette.action,hue(app.id))}
+      style={{backgroundColor:colors.disc,color:colors.letters}}
       className={`lib-cover ${app.kind}${big ? ' big' : ''}`}
       aria-hidden="true"
     >
-      <span>{desk?Array.from(app.name).slice(0,2).join('').toUpperCase():initials(app.name || '?')}</span>
+      {saved?.icon && catalog.icons.includes(saved.icon) ? <LookIcon name={saved.icon}/> : <span>{initials(app.name || '?')}</span>}
     </div>
   );
 }
 
+function stepCount(count: number) {
+  return `${count} ${count === 1 ? 'step' : 'steps'}`;
+}
+
 function launched(at:string) {
   const since=ago(at);
-  return since==='now'?since:since+' ago';
+  return /^\d+[mhd]$/.test(since)?since+' ago':since;
 }
-type Form = { projectId?:string; base?:App; prior?:LibraryApp; mode: 'new' | 'add' | 'edit'; app: LibraryApp; idea: string };
+type Form = { projectId?:string; base?:App; prior?:LibraryApp; mode: 'new' | 'add' | 'edit'; app: LibraryApp; idea: string; badAddress?: boolean };
 
 export function LibraryView({
   client,desk,target,onTarget,
@@ -80,6 +88,7 @@ export function LibraryView({
   const projects=desk?.store.snapshot.projects??legacyProjects;
   const offline=!!desk&&!desk.online;
   const [selected, setSelected] = useState<string | null>(null);
+  const page = useOpenPage();
   const [sketchId, setSketchId] = useState<string | null>(null);
   const [kindFilter, setKindFilter] = useState<AppKind | 'all'>('all');
   const [search, setSearch] = useState('');
@@ -165,6 +174,10 @@ export function LibraryView({
     if (!form || !form.app.name.trim()) return;
     setError(null);
     const app = { ...form.app, name: form.app.name.trim() };
+    if (app.url?.trim()) {
+      app.url = webAddress(app.url);
+      if (!app.url) { setForm({ ...form, badAddress: true }); document.getElementById('lib-url')?.focus(); return; }
+    } else if ('url' in app) app.url = null;
     if (form.mode === 'new') {
       try {
         const created = desk?await client.projectCreate({id:form.projectId,name:app.name,description:form.idea.trim(),board_column:'planned'}):await client.projectSave({ name: app.name, description: form.idea.trim(), instructions: '' });
@@ -250,6 +263,25 @@ export function LibraryView({
           <>
             <label htmlFor="lib-summary">Summary</label>
             <textarea id="lib-summary" rows={2} value={state.app.summary} onChange={(e) => set({ summary: e.target.value })} />
+            {desk?.keepsAddresses && (
+              <>
+                <label htmlFor="lib-url">Web address (optional)</label>
+                <input
+                  id="lib-url"
+                  inputMode="url"
+                  autoCapitalize="off"
+                  spellCheck={false}
+                  placeholder="e.g. example.com"
+                  value={state.app.url ?? ''}
+                  aria-invalid={state.badAddress || undefined}
+                  aria-describedby="lib-url-note"
+                  onChange={(e) => setForm({ ...state, badAddress: false, app: { ...state.app, url: e.target.value } })}
+                />
+                <p id="lib-url-note" className={state.badAddress ? 'fault-inline' : 'subtle'} role={state.badAddress ? 'alert' : undefined}>
+                  {state.badAddress ? 'This is not a web address. Paste the whole link.' : 'Open then shows this website inside Bob.'}
+                </p>
+              </>
+            )}
             <label htmlFor="lib-command">Launch command on this PC (optional)</label>
             <input id="lib-command" placeholder="e.g. ./run.sh or xdg-open http://localhost:3000" value={state.app.command} onChange={(e) => set({ command: e.target.value })} />
             <label htmlFor="lib-folder">Folder on this PC (optional)</label>
@@ -296,6 +328,24 @@ export function LibraryView({
     );
   }
 
+  function tile(app: LibraryApp, note: string) {
+    const base = desk?.store.snapshot.library.find(a => a.id === app.id);
+    return (
+      <div key={app.id} className="lib-tile-slot">
+        <button type="button" className="lib-tile" onClick={() => setSelected(app.id)}>
+          <Cover desk={desk} app={app} />
+          <strong>{app.name}</strong>
+          <small>{note}</small>
+        </button>
+        {page && base && opensHere(base) && (
+          <button type="button" className="lib-tile-open" aria-label={'Open ' + app.name} disabled={!canOpen(desk!, base)} onClick={() => page.open({ kind: 'app', id: app.id }, app.name)}>
+            Open
+          </button>
+        )}
+      </div>
+    );
+  }
+
   function detail(app: LibraryApp) {
     const project = projectName(app.project_id);
     const base=desk?.store.snapshot.library.find(a=>a.id===app.id);
@@ -318,10 +368,10 @@ export function LibraryView({
             <h1>{app.name}</h1>
             <div className="lib-play">
               {desk && base ? <>
-                {base.opens==='anywhere' && <LibraryPage key={app.id} desk={desk} app={base}/>}
+                <LibraryPage key={app.id} desk={desk} app={base}/>
                 {app.command && launchButton}
                 {app.folder && <button disabled={offline} onClick={()=>onOpenFolder(app.folder)}>Open in Workspace</button>}
-                {!app.command && base.opens!=='anywhere' && <span>{base.opens==='pc'?'Opens on your PC':'Nothing to open yet'}</span>}
+                {!app.command && !opensHere(base) && !base.found_url && <span>{base.opens==='pc'?'Opens on your PC':'Nothing to open yet'}</span>}
                 {base.activity && <span>{base.activity.is==='working'?'Being changed':'Needs you'}</span>}
               </>:app.project_id ? <LibraryResult client={client} projectId={app.project_id} /> : <>{launchButton}
               <button type="button" disabled={!app.folder} onClick={() => onOpenFolder(app.folder)}>
@@ -362,7 +412,7 @@ export function LibraryView({
                 >
                   {attached.name}
                 </button>{' '}
-                <small className="subtle">{attached.nodes.length} steps</small>
+                <small className="subtle">{stepCount(attached.nodes.length)}</small>
               </p>
             ) : (
               <button type="button" disabled={offline} onClick={() => addSketch(app)}>
@@ -389,8 +439,10 @@ export function LibraryView({
             <dd>{app.folder ? <code>{app.folder}</code> : '—'}</dd>
             <dt>command</dt>
             <dd>{app.command ? <code>{app.command}</code> : '—'}</dd>
+            {app.url && <><dt>web address</dt>
+            <dd><code>{app.url}</code></dd></>}
             <dt>added</dt>
-            <dd>{app.created_at.slice(0, 10)}</dd>
+            <dd>{localDay(app.created_at)}</dd>
           </dl>
         </div>
       </div>
@@ -469,27 +521,13 @@ export function LibraryView({
                   <>
                     <h3>Jump back in</h3>
                     <div className="lib-tiles recent">
-                      {recent.map((app) => (
-                        <button key={app.id} type="button" className="lib-tile" onClick={() => setSelected(app.id)}>
-                          <Cover desk={desk} app={app} />
-                          <strong>{app.name}</strong>
-                          <small>{app.last_launched ? launched(app.last_launched) : ''}</small>
-                        </button>
-                      ))}
+                      {recent.map((app) => tile(app, app.last_launched ? launched(app.last_launched) : ''))}
                     </div>
                   </>
                 )}
                 <h3>All {kindFilter === 'all' ? 'items' : `${KIND_LABEL[kindFilter].toLowerCase()}s`} · {shown.length}</h3>
                 <div className="lib-tiles">
-                  {shown.map((app) => (
-                    <button key={app.id} type="button" className="lib-tile" onClick={() => setSelected(app.id)}>
-                      <Cover desk={desk} app={app} />
-                      <strong>{app.name}</strong>
-                      <small>
-                        {KIND_LABEL[app.kind]} · {STATUS_LABEL[app.status]}
-                      </small>
-                    </button>
-                  ))}
+                  {shown.map((app) => tile(app, `${KIND_LABEL[app.kind]} · ${STATUS_LABEL[app.status]}`))}
                   <button type="button" className="lib-tile add" disabled={offline||desk?.moving} onClick={() => setForm({ mode: 'new', projectId:desk?crypto.randomUUID():undefined, app: newApp(''), idea: '' })}>
                     <div className="lib-cover plus">+</div>
                     <strong>New app</strong>
@@ -522,7 +560,7 @@ export function LibraryView({
                 <button type="button" onClick={() => setSketchId(row.id)}>
                   <strong>{row.name}</strong>
                   <small>
-                    {row.nodes.length} steps · {ago(row.updated_at)}
+                    {stepCount(row.nodes.length)} · {ago(row.updated_at)}
                   </small>
                 </button>
               </div>

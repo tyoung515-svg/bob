@@ -4,6 +4,8 @@ import { listen } from '@tauri-apps/api/event';
 import type { NativeInvoke } from '../workbench/workbench-client';
 import type { Catalog } from './portal-protocol';
 import type { ModelStatus } from './ModelSetup';
+import { readableModel } from './model-names';
+import { localSessionTime } from './local-time';
 import { portalMessage, toPortalError } from './portal-protocol';
 import { MODEL_APPLYING, modelGeneration, retryModelRead } from './model-reload';
 
@@ -19,14 +21,17 @@ export function ClaudeSignin({ checkFailed, invoke, status, refresh, configured,
   const codeRef = useCallback((node: HTMLInputElement | null) => { if (!node && field.current) field.current.value = ''; field.current = node; }, []);
   const terminal = useRef(false);
   const alive = useRef(true), running = useRef(false), launched = useRef(false), cancelled = useRef(false), submitted = useRef(false);
-  const off = useRef<(() => void) | null>(null), sequence = useRef(0), reading = useRef<Promise<void> | null>(null), changing = useRef(false);
+  const off = useRef<(() => void) | null>(null), sequence = useRef(0), flight = useRef<Promise<void> | null>(null), changing = useRef(false);
   const [busy, setBusy] = useState(false), [login, setLogin] = useState(false), [checking, setChecking] = useState(false);
   const [url, setUrl] = useState(''), [page, setPage] = useState<'' | 'opening' | 'opened' | 'failed'>(''), [copied, setCopied] = useState(false);
   const [message, setMessage] = useState(''), [error, setError] = useState(''), [reasonCode, setReasonCode] = useState<string | undefined>();
-  const [choices, setChoices] = useState<Choice[]>([]), [confirmLogout, setConfirmLogout] = useState(false);
+  const [choices, setChoices] = useState<Choice[]>([]), [program, setProgram] = useState<{program?: string | null; newer_program?: string | null}>({}), [readAt, setReadAt] = useState<Date | null>(null);
+  const [reading, setReading] = useState(false), [confirmLogout, setConfirmLogout] = useState(false);
   const [retryConfirmation, setRetryConfirmation] = useState('');
   const choiceRead = useRef(0), choiceGeneration = useRef(-1);
   const signedIn = status?.claude?.signed_in === true, selected = status?.claude?.selected_model;
+  const exact = choices.filter(row => row.slug.startsWith('claude-'));
+  const option = (row: Choice) => <option value={row.slug} key={row.slug}>{readableModel(row.label)}</option>;
   const unavailable = catalog?.backends.find(row => row.id === 'claude_code' && !row.available)?.unavailable_reason
     ?? catalog?.models.find(row => row.backend === 'claude_code' && !row.available)?.reason;
   function clearCode() { if (field.current) field.current.value = ''; }
@@ -44,16 +49,16 @@ export function ClaudeSignin({ checkFailed, invoke, status, refresh, configured,
   }, [signedIn, status?.claude?.model_selection_required, status?.claude?.selected_model, invoke]);
   function loadChoices(): Promise<void> {
     const generation = modelGeneration(invoke);
-    if (reading.current && choiceGeneration.current === generation) return reading.current;
-    choiceGeneration.current = generation;
+    if (flight.current && choiceGeneration.current === generation) return flight.current;
+    choiceGeneration.current = generation; setReading(true);
     const current = ++choiceRead.current;
     const task = (async () => {
       try {
-        const next = await retryModelRead(invoke, () => invoke<{models: Choice[]}>('runtime_model_claude_models'));
-        if (alive.current && current === choiceRead.current && generation === modelGeneration(invoke)) setChoices(next.models);
+        const next = await retryModelRead(invoke, () => invoke<{models: Choice[]; program?: string | null; newer_program?: string | null}>('runtime_model_claude_models'));
+        if (alive.current && current === choiceRead.current && generation === modelGeneration(invoke)) { setChoices(next.models); setProgram(next); setReadAt(new Date()); }
       } catch (e) { if (alive.current && current === choiceRead.current && generation === modelGeneration(invoke)) { clearCode(); setError(portalMessage(e)); } }
-    })().finally(() => { if (reading.current === task) reading.current = null; });
-    reading.current = task; return task;
+    })().finally(() => { if (flight.current === task) { flight.current = null; if (alive.current) setReading(false); } });
+    flight.current = task; return task;
   }
   async function applied(confirmation: string) {
     setMessage(MODEL_APPLYING); setError(''); setRetryConfirmation('');
@@ -139,7 +144,7 @@ export function ClaudeSignin({ checkFailed, invoke, status, refresh, configured,
   return <Protected label="Sign in to Claude"><section className="claude-signin" aria-label="Claude sign-in">
     <h3>Claude sign-in</h3>
     <p role="status">{checkFailed ? 'Could not check the sign-in.' : !status ? 'Checking Claude sign-in…' : signedIn ? 'Claude (subscription): signed in' : 'Claude (subscription): not signed in'}</p>
-    {selected && <p>Chosen model: {choices.find(row => row.slug === selected)?.label ?? selected}</p>}
+    {selected && <p>Chosen model: {readableModel(choices.find(row => row.slug === selected)?.label ?? selected)}</p>}
     {status?.signin_in_progress && <p role="status">A sign-in is in progress</p>}
     {checkFailed && <button onClick={() => void refresh()}>Check again</button>}
     <button className="primary" disabled={busy || externallyBusy || !!status?.signin_in_progress} onClick={() => void signIn()}>{error && !signedIn ? 'Start again' : 'Sign in with Claude (subscription)'}</button>
@@ -160,13 +165,19 @@ export function ClaudeSignin({ checkFailed, invoke, status, refresh, configured,
     {login && <button onClick={() => void cancel()}>Cancel sign-in</button>}
     {(signedIn || status?.claude?.model_selection_required) && <div>
       <label htmlFor={id + '-model'}>Claude model</label><select id={id + '-model'} disabled={busy || externallyBusy || !!status?.signin_in_progress || !choices.length} value={selected ?? ''} onChange={e => void choose(e.target.value)}>
-        <option value="" disabled>Choose a model…</option>{choices.map(row => <option value={row.slug} key={row.slug}>{row.label}</option>)}
+        <option value="" disabled>Choose a model…</option>{choices.filter(row => !exact.includes(row)).map(option)}
+        {exact.length > 0 && <optgroup label="Always this version">{exact.map(option)}</optgroup>}
       </select>
       <p>This sets the provider's default model. Pick any of the provider's models per conversation in the chat using Provider, then Model.</p>
-      <p>This is the list the Claude program accepts, not a list read from the account.</p>
+      <p>{program.program ? 'These names come from Claude Code ' + program.program + ', the program Bob uses for Claude.' : 'This is the list the Claude program accepts, not a list read from the account.'}</p>
+      {program.program && program.newer_program && <p>Claude Code {program.newer_program} is out; Bob uses {program.program}.</p>}
+      {readAt && <p className="subtle">List last read: {localSessionTime(readAt)}</p>}
       {status?.claude?.model_selection_required && <p>Choose a model to finish Claude setup.</p>}
+      <div className="row-actions">
+        <button aria-label="Refresh list of Claude models" disabled={busy || externallyBusy || reading} onClick={() => { setError(''); void loadChoices(); }}>{reading ? 'Reading the list…' : 'Refresh list'}</button>
+        {signedIn && <button disabled={busy || externallyBusy || !!status?.signin_in_progress} onClick={() => setConfirmLogout(true)}>Sign out</button>}
+      </div>
     </div>}
-    {signedIn && <button disabled={busy || externallyBusy || !!status?.signin_in_progress} onClick={() => setConfirmLogout(true)}>Sign out</button>}
     {confirmLogout && <div role="group" aria-label="Confirm Claude sign-out"><p>Sign out of Claude (subscription)?</p><button onClick={() => void logout()}>Confirm sign out</button><button onClick={() => setConfirmLogout(false)}>Keep signed in</button></div>}
     {unavailable && <p className="subtle">{unavailable}</p>}
   </section></Protected>;

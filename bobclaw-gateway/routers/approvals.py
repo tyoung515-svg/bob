@@ -24,7 +24,7 @@ import aiohttp
 from aiohttp import WSMsgType, web
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
-from core.execution.attention import describe
+from core.execution.attention import describe, readable
 from app_state import POSTGRES_POOL_KEY
 from auth import authenticate_ws, CredentialWebSocketResponse
 from config import config
@@ -131,16 +131,26 @@ def _jsonable(value):
     return value
 
 
-def _record_to_dict(record):
-    data = _jsonable(dict(record))
+def _stored_details(record):
+    """The proposal itself, as it was saved. Only this is ever applied."""
+    details = _jsonable(record.get("details"))
     # Inflate JSONB stored as string back into a dict
-    details = data.get("details")
     if isinstance(details, str):
         try:
-            data["details"] = json.loads(details)
+            return json.loads(details)
         except (ValueError, json.JSONDecodeError):
             pass
+    return details
+
+
+def _record_to_dict(record):
+    """An approval as the apps show it: "Show the details" prints ``details``, so work and look changes are in words."""
+    data = _jsonable(dict(record))
+    if "details" in data:
+        data["details"] = _stored_details(record)
     data["about"] = describe("approval", data)
+    if data.get("details"):
+        data["details"] = readable(data.get("action_type"), data["details"])
     return data
 
 
@@ -551,31 +561,37 @@ async def decide_approval(request: web.Request) -> web.Response:
         from core.work.store import apply_proposal, transaction
         from core.work.validation import Problem
 
-        async with transaction(pool, lane_id(), user_id) as work:
-            proposal = await work.conn.fetchrow(
-                """UPDATE approvals SET status=$2,decided_at=now(),approved_by=$4
-                   WHERE id=$1 AND user_id=$3 AND action_type='work_change' AND status='pending'
-                   RETURNING *""",
-                approval_id,
-                "approved" if decision == "approve" else "rejected",
-                user_id,
-                deciding_principal,
-            )
-            if proposal:
-                result = _record_to_dict(proposal)
-                if decision == "approve":
-                    work.chat = proposal["conversation_id"]
-                    work.author = result["details"]["author"]
-                    try:
-                        async with work.conn.transaction():
-                            await apply_proposal(work, result["details"])
-                    except Problem as exc:
-                        await work.conn.execute(
-                            """UPDATE approvals SET status='expired',approved_by=NULL
-                               WHERE id=$1 AND user_id=$2 AND action_type='work_change'""",
-                            approval_id, user_id)
-                        return web.json_response(exc.body, status=exc.status)
-                return web.json_response({**result, "decision": "recorded"})
+        try:
+            async with transaction(pool, lane_id(), user_id) as work:
+                proposal = await work.conn.fetchrow(
+                    """UPDATE approvals SET status=$2,decided_at=now(),approved_by=$4
+                       WHERE id=$1 AND user_id=$3 AND action_type='work_change' AND status='pending'
+                       RETURNING *""",
+                    approval_id,
+                    "approved" if decision == "approve" else "rejected",
+                    user_id,
+                    deciding_principal,
+                )
+                if proposal:
+                    result = _record_to_dict(proposal)
+                    if decision == "approve":
+                        details = _stored_details(proposal)
+                        work.chat = proposal["conversation_id"]
+                        work.author = details["author"]
+                        try:
+                            async with work.conn.transaction():
+                                await apply_proposal(work, details)
+                        except Problem as exc:
+                            if exc.body["error"]["code"] == "busy":
+                                raise
+                            await work.conn.execute(
+                                """UPDATE approvals SET status='expired',approved_by=NULL
+                                   WHERE id=$1 AND user_id=$2 AND action_type='work_change'""",
+                                approval_id, user_id)
+                            return web.json_response(exc.body, status=exc.status)
+                    return web.json_response({**result, "decision": "recorded"})
+        except Problem as exc:  # Nothing is wrong with the card. It waits until the work is finished.
+            return web.json_response(exc.body, status=exc.status)
         try:
             # Take the owner lock before the approval row, as the proposing turn does.
             async with look.transaction(pool, lane_id(), user_id) as store:
@@ -588,7 +604,7 @@ async def decide_approval(request: web.Request) -> web.Response:
                     raise web.HTTPNotFound()
                 result = _record_to_dict(row)
                 if decision == "approve":
-                    await store.write("update", **result["details"])
+                    await store.write("update", **_stored_details(row))
             return web.json_response({**result, "decision": "recorded"})
         except look.LookError as exc:
             return problem(exc)

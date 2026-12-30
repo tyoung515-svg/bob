@@ -1,0 +1,8 @@
+import sys
+try:
+    import pytest
+except ImportError:  # The project's own Python has none: the workshop's comes after everything of the project.
+    sys.path.append('/opt/bob/.venv/workshop/python/lib/python3.13/site-packages')
+    import pytest
+sys.argv[0] = 'pytest'
+sys.exit(pytest.main())

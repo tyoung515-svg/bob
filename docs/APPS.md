@@ -66,6 +66,20 @@ Reminders ring on this computer while the app is open, and on phones you have co
 - Take your time. The agent waits and goes on when you have answered.
 - Look back at what was decided.
 
+### What a reply changed
+
+![Bob on a computer: next to the chat with the Builder, a list of what one reply changed, with the old and new lines of a small budget program and an Undo button.](screenshots/desktop-changes.png)
+
+- Under each reply of the Builder stands how many files it changed. **See changes** opens the
+  list with the old and the new lines.
+- **Undo** takes back that one reply, or a single file of it. What you changed yourself since
+  then stays, and Bob names it. **Bring it back** undoes the Undo.
+- **All versions** goes back to the state before any one reply.
+- **Project workspace** says how freely the Builder works in this chat. In **Auto** it edits files and
+  runs commands inside the project without asking, and without the internet.
+- **On this PC** is the same choice for work in folders of your own computer. It is off until
+  you switch it on in Settings, This PC.
+
 ### Projects
 
 ![Bob on a computer: a project board with five columns and nine household projects, next to a chat.](screenshots/desktop-board.png)

@@ -54,11 +54,17 @@ def validate_start(value):
     return value
 
 
+def profile_words(profile):
+    # Current Codex refuses `-p gpt` beside the [profiles.gpt] table in the lane's
+    # config.toml. That table only names the provider, so name it directly.
+    return ['-c', 'model_provider="openai"'] if profile == 'gpt' else ['-p', profile]
+
+
 def invocation(value, requests, responses, temporary):
     # -c values are TOML; JSON strings and string arrays are valid TOML.
     server = 'mcp_servers.bob.'
     return [EXECUTABLE, 'exec', '--json', '--skip-git-repo-check', '--ephemeral',
-            '-p', value['profile'], *(['-m', value['model']] if value['model'] else []),
+            *profile_words(value['profile']), *(['-m', value['model']] if value['model'] else []),
             '-s', 'read-only', '-C', str(temporary),
             '-c', server + 'command=' + json.dumps(PYTHON),
             '-c', server + 'args=' + json.dumps(['-I', SHIM, str(requests), str(responses)]),

@@ -44,6 +44,30 @@ pub struct FileText {
     content: String,
     binary: bool,
     too_large: bool,
+    /// What these bytes are, to tell later whether the file is still the same.
+    stamp: String,
+    /// Size and time of the file: when they are the same, looking again needs no reading.
+    seen: String,
+}
+
+#[derive(Serialize)]
+pub struct Saved {
+    saved: bool,
+    /// The file as it is on the disk now. Not saved and None: it is no longer there.
+    disk: Option<FileText>,
+}
+
+#[derive(serde::Deserialize)]
+pub struct Known {
+    path: String,
+    stamp: String,
+    seen: String,
+}
+
+#[derive(Serialize)]
+pub struct Changed {
+    path: String,
+    disk: Option<FileText>,
 }
 
 #[derive(Serialize, Clone)]
@@ -154,26 +178,81 @@ pub fn ide_list_dir(window: tauri::WebviewWindow, path: String) -> Result<Vec<En
     Ok(entries)
 }
 
-#[tauri::command(async)]
-pub fn ide_read_file(window: tauri::WebviewWindow, path: String) -> Result<FileText, String> {
-    crate::runtime::main_window(&window)?;
-    let file = absolute(&path)?;
-    let meta = std::fs::metadata(&file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-    if meta.len() > MAX_READ {
-        return Ok(FileText { path, content: String::new(), binary: false, too_large: true });
-    }
-    let bytes = std::fs::read(&file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-    match String::from_utf8(bytes) {
-        Ok(content) if !content.contains('\0') => Ok(FileText { path, content, binary: false, too_large: false }),
-        _ => Ok(FileText { path, content: String::new(), binary: true, too_large: false }),
+/// Not the file's time: a copy or a restore can bring back an old one.
+fn stamp(bytes: &[u8]) -> String {
+    if bytes.len() as u64 > MAX_READ { return large(bytes.len() as u64); }
+    crate::pc_sign::digest(bytes)
+}
+fn large(size: u64) -> String { format!("large-{size}") }
+
+fn seen(meta: &std::fs::Metadata) -> String {
+    let time = meta.modified().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |at| at.as_nanos());
+    format!("{}-{time}", meta.len())
+}
+
+/// The file as it is now. None = there is no such file.
+fn on_disk(path: &str) -> Result<Option<FileText>, String> {
+    let file = absolute(path)?;
+    let read = || -> std::io::Result<FileText> {
+        let meta = std::fs::metadata(&file)?;
+        let mut text = FileText { path: path.into(), content: String::new(), binary: false, too_large: meta.len() > MAX_READ, stamp: large(meta.len()), seen: seen(&meta) };
+        if text.too_large { return Ok(text); }
+        let bytes = std::fs::read(&file)?;
+        text.stamp = stamp(&bytes);
+        match String::from_utf8(bytes) {
+            Ok(content) if !content.contains('\0') => text.content = content,
+            _ => text.binary = true,
+        }
+        Ok(text)
+    };
+    match read() {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot read {}: {e}", file.display())),
     }
 }
 
+/// Save only over the file that was opened. `known` None: there was none.
+fn save_over(path: &str, content: &str, known: Option<&str>) -> Result<Saved, String> {
+    let file = absolute(path)?;
+    let mine = stamp(content.as_bytes());
+    let disk = on_disk(path)?;
+    let now = disk.as_ref().map(|d| d.stamp.as_str());
+    if now != Some(mine.as_str()) {
+        if now != known { return Ok(Saved { saved: false, disk }); }
+        std::fs::write(&file, content).map_err(|e| format!("cannot save {}: {e}", file.display()))?;
+    }
+    // Read back: another program may have written in the same moment.
+    let disk = on_disk(path)?;
+    Ok(Saved { saved: disk.as_ref().is_some_and(|d| d.stamp == mine), disk })
+}
+
+/// Of these open files, the ones that are not as they were. One that cannot be read now is looked at again later.
+fn changed(files: Vec<Known>) -> Vec<Changed> {
+    files.into_iter().filter(|known| {
+        let now = absolute(&known.path).ok().and_then(|file| std::fs::metadata(file).ok());
+        now.is_none_or(|meta| seen(&meta) != known.seen)
+    }).filter_map(|known| on_disk(&known.path).ok().map(|disk| Changed { path: known.path, disk }).filter(|now| {
+        now.disk.as_ref().is_none_or(|disk| disk.stamp != known.stamp || disk.seen != known.seen)
+    })).collect()
+}
+
 #[tauri::command(async)]
-pub fn ide_write_file(window: tauri::WebviewWindow, path: String, content: String) -> Result<(), String> {
+pub fn ide_read_file(window: tauri::WebviewWindow, path: String) -> Result<FileText, String> {
     crate::runtime::main_window(&window)?;
-    let file = absolute(&path)?;
-    std::fs::write(&file, content).map_err(|e| format!("cannot save {}: {e}", file.display()))
+    on_disk(&path)?.ok_or_else(|| format!("cannot read {path}: there is no such file"))
+}
+
+#[tauri::command(async)]
+pub fn ide_write_file(window: tauri::WebviewWindow, path: String, content: String, known: Option<String>) -> Result<Saved, String> {
+    crate::runtime::main_window(&window)?;
+    save_over(&path, &content, known.as_deref())
+}
+
+#[tauri::command(async)]
+pub fn ide_files_changed(window: tauri::WebviewWindow, files: Vec<Known>) -> Result<Vec<Changed>, String> {
+    crate::runtime::main_window(&window)?;
+    Ok(changed(files))
 }
 
 #[derive(Serialize)]
@@ -183,6 +262,10 @@ pub struct GitStatus {
     /// Path relative to the repo root -> porcelain XY code.
     changes: HashMap<String, String>,
     top: String,
+    /// The folder that was asked for, as the names of its files begin.
+    root: String,
+    /// The same folder inside the repo, "" or "sub/folder/": the names in `changes` begin with it.
+    prefix: String,
 }
 
 fn git(root: &Path, args: &[&str]) -> Option<String> {
@@ -199,22 +282,28 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+fn git_status(dir: &Path) -> GitStatus {
+    let root = dir.to_string_lossy().into_owned();
+    let Some(top) = git(dir, &["rev-parse", "--show-toplevel"]) else {
+        return GitStatus { repo: false, branch: String::new(), changes: HashMap::new(), top: String::new(), root, prefix: String::new() };
+    };
+    let line = |args: &[&str]| git(dir, args).unwrap_or_default().trim_end_matches(['\r', '\n']).to_string();
+    // -z: names with spaces or quotes come as they are. A moved file is followed by its old name.
+    let listed = git(dir, &["status", "--porcelain=v1", "-uall", "-z"]).unwrap_or_default();
+    let mut rows = listed.split('\0');
+    let mut changes = HashMap::new();
+    while let Some(row) = rows.next() {
+        let (Some(code), Some(path)) = (row.get(..2), row.get(3..)) else { continue };
+        changes.insert(path.to_string(), code.to_string());
+        if code.contains(['R', 'C']) { rows.next(); }
+    }
+    GitStatus { repo: true, branch: line(&["branch", "--show-current"]), changes, top: top.trim().to_string(), root, prefix: line(&["rev-parse", "--show-prefix"]) }
+}
+
 #[tauri::command(async)]
 pub fn ide_git_status(window: tauri::WebviewWindow, root: String) -> Result<GitStatus, String> {
     crate::runtime::main_window(&window)?;
-    let dir = absolute(&root)?;
-    let Some(top) = git(&dir, &["rev-parse", "--show-toplevel"]) else {
-        return Ok(GitStatus { repo: false, branch: String::new(), changes: HashMap::new(), top: String::new() });
-    };
-    let branch = git(&dir, &["branch", "--show-current"]).unwrap_or_default().trim().to_string();
-    let mut changes = HashMap::new();
-    for line in git(&dir, &["status", "--porcelain=v1", "-uall"]).unwrap_or_default().lines() {
-        if line.len() > 3 {
-            let path = line[3..].rsplit(" -> ").next().unwrap_or(&line[3..]).to_string();
-            changes.insert(path, line[..2].to_string());
-        }
-    }
-    Ok(GitStatus { repo: true, branch, changes, top: top.trim().to_string() })
+    Ok(git_status(&absolute(&root)?))
 }
 
 /// The file as committed at HEAD, for a side-by-side diff. None = untracked or not a repo.
@@ -363,5 +452,91 @@ mod tests {
         assert_eq!(home_dir_from(Some("/home/owner".into()), Some("C:\\Users\\owner".into())).unwrap(), PathBuf::from("/home/owner"));
         assert_eq!(home_dir_from(None, Some("C:\\Users\\owner".into())).unwrap(), PathBuf::from("C:\\Users\\owner"));
         assert!(home_dir_from(None, None).is_err());
+    }
+
+    struct Folder(PathBuf);
+    impl Folder {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!("bob-ide-{}", uuid::Uuid::new_v4().simple()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Folder(dir)
+        }
+        fn path(&self, name: &str) -> String { self.0.join(name).to_string_lossy().into_owned() }
+    }
+    impl Drop for Folder { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+
+    #[test]
+    fn a_save_never_goes_over_a_change_it_has_not_seen() {
+        let dir = Folder::new();
+        let path = dir.path("budget.py");
+        std::fs::write(&path, "rent = 1\r\n").unwrap();
+        let opened = on_disk(&path).unwrap().unwrap();
+        // Bob changes the file and it keeps its old time, as after a copy.
+        let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::write(&path, "rent = 2\r\n").unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
+        let answer = save_over(&path, "rent = 3\r\n", Some(&opened.stamp)).unwrap();
+        assert!(!answer.saved);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "rent = 2\r\n", "Bob's edit stays");
+        let bobs = answer.disk.unwrap();
+        assert_eq!(bobs.content, "rent = 2\r\n");
+        // "Keep mine" goes over exactly the text that was shown.
+        let kept = save_over(&path, "rent = 3\r\n", Some(&bobs.stamp)).unwrap();
+        assert!(kept.saved);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "rent = 3\r\n");
+        assert!(save_over(&path, "rent = 4\n", Some(&kept.disk.unwrap().stamp)).unwrap().saved, "the next save goes on from there");
+        // Both wrote the same: nothing to ask.
+        assert!(save_over(&path, "rent = 4\n", Some(&opened.stamp)).unwrap().saved);
+    }
+
+    #[test]
+    fn a_save_asks_when_the_file_is_gone_or_new() {
+        let dir = Folder::new();
+        let path = dir.path("notes.md");
+        std::fs::write(&path, "one").unwrap();
+        let opened = on_disk(&path).unwrap().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let answer = save_over(&path, "two", Some(&opened.stamp)).unwrap();
+        assert!(!answer.saved && answer.disk.is_none() && !Path::new(&path).exists());
+        assert!(save_over(&path, "two", None).unwrap().saved);
+        assert!(!save_over(&path, "three", None).unwrap().saved, "a file that appeared meanwhile is not written over");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "two");
+        let long = "x".repeat(MAX_READ as usize + 1);
+        let known = on_disk(&path).unwrap().unwrap().stamp;
+        assert!(save_over(&path, &long, Some(&known)).unwrap().saved, "a text that grew over the limit is still saved");
+    }
+
+    #[test]
+    fn open_files_that_changed_are_found() {
+        let dir = Folder::new();
+        let (a, b, c) = (dir.path("a.txt"), dir.path("b.txt"), dir.path("c.txt"));
+        for path in [&a, &b, &c] { std::fs::write(path, "old").unwrap(); }
+        let known = |path: &str| { let now = on_disk(path).unwrap().unwrap(); Known { path: path.into(), stamp: now.stamp, seen: now.seen } };
+        let open = || vec![known(&a), known(&b), known(&c)];
+        let before = open();
+        assert!(changed(open()).is_empty());
+        std::fs::write(&b, "new text").unwrap();
+        std::fs::remove_file(&c).unwrap();
+        let found = changed(before);
+        assert_eq!(found.iter().map(|f| (f.path.as_str(), f.disk.as_ref().map(|d| d.content.as_str()))).collect::<Vec<_>>(), [(b.as_str(), Some("new text")), (c.as_str(), None)]);
+    }
+
+    #[test]
+    fn changed_files_are_named_with_spaces_moves_and_from_a_folder_inside() {
+        let dir = Folder::new();
+        let run = |args: &[&str]| assert!(git(&dir.0, args).is_some(), "{args:?}");
+        std::fs::create_dir_all(dir.0.join("shop/in side")).unwrap();
+        for name in ["shop/a.py", "shop/in side/b c.py", "old name.txt"] { std::fs::write(dir.0.join(name), format!("{name}\n")).unwrap(); }
+        run(&["init", "-q", "-b", "main"]);
+        run(&["add", "-A"]);
+        run(&["-c", "user.name=t", "-c", "user.email=t@example.org", "commit", "-qm", "first"]);
+        run(&["mv", "old name.txt", "new name.txt"]);
+        for name in ["shop/a.py", "shop/in side/b c.py", "shop/\u{e9}t\u{e9}.py"] { std::fs::write(dir.0.join(name), "2\n").unwrap(); }
+        let status = git_status(&dir.0.join("shop"));
+        assert_eq!((status.branch.as_str(), status.prefix.as_str(), status.root), ("main", "shop/", dir.path("shop")));
+        let mut changes: Vec<_> = status.changes.iter().map(|(path, code)| (path.as_str(), code.as_str())).collect();
+        changes.sort();
+        assert_eq!(changes, [("new name.txt", "R "), ("shop/a.py", " M"), ("shop/in side/b c.py", " M"), ("shop/\u{e9}t\u{e9}.py", "??")]);
+        assert_eq!(git_status(&dir.0).prefix, "");
     }
 }

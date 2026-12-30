@@ -1,6 +1,7 @@
 """Frozen contract and cross-device work, with committed disposable Postgres transactions."""
 
 import asyncio
+import base64
 import json
 import sys
 from datetime import UTC, date, datetime
@@ -24,12 +25,13 @@ from core.execution.store import Store
 from core.execution.workflows import WorkflowService
 from core.portal_resources import register_project_folder
 from core.tools import delegate
+from core.tools.memory_tools import memory_tool_face_id
 from core.tools.shared_work import work_change, work_read
 from core.work import rules
 from core.work.run import run_now
 from core.work.store import decode, transaction
 from live_replies import OFFERS
-from routers import agent_services, approvals, chat, conversations, projects, shared_work
+from routers import agent_services, approvals, channels, chat, conversations, projects, shared_work
 from test_wake_postgres import seed_run
 from test_workflow_authority import Runtime, proposal_args
 from tests import test_wake_turns_postgres as turns
@@ -407,7 +409,7 @@ async def test_archived_chat_library_picture_and_used_at(db, api, tmp_path, monk
 
     monkeypatch.setattr(shared_work, "proxy", proxy)
     page = await Builder(pool).command(actor, "builder.preview", dict(library_id="page"))
-    assert page["bytes_b64"] == "aGVsbG8="
+    assert base64.b64decode(page["bytes_b64"]).endswith(b"</script>hello")
     decisions = "/decided?date=" + DAY + "&zone=UTC"
     assert (await call(api, "GET", decisions))["total"] == 0
     await pool.execute("UPDATE builder_approvals SET decided_at='2026-12-27 10:00Z' WHERE id='a'")
@@ -851,18 +853,16 @@ async def test_calendar_approval_lists_every_change(db, api, monkeypatch):
             api, "POST", "/approvals/" + pending["approval_id"] + "/decide", dict(decision="approve")
         )
         facts = decision["about"]["facts"]
-        assert [r["label"] for r in facts[:3]] == ["Task", "Team", "Calls"]
-        assert facts[0]["value"] == "Mail the summary (was: List the files)"
+        assert [r["label"] for r in facts[:4]] == ["What", "Task", "Team", "Limit"]
+        assert facts[1]["value"] == "Mail the summary (was List the files)"
         text = " ".join(f"{r['label']}: {r['value']}" for r in facts)
         for word in (
             "Kitchen",
             "Garden",
             "200",
             "50",
-            "New (was: Old)",
-            "45",
-            "weekly",
-            "2",
+            "New (was Old)",
+            "every 2 weeks on Sunday (was does not repeat)",
             "Begin",
             "shortened",
             "End",
@@ -1210,7 +1210,7 @@ async def test_work_tools_use_the_owners_day_and_clock(db, monkeypatch):
     assert (await work_change.ainvoke(example))["done"]
     assert view["now"].endswith(" Pacific/Kiritimati") and today in view["now"]
     abroad = await work_change.ainvoke(dict(kind="calendar", action="create", fields=dict(title="Call", start="2027-01-04T10:00:00", zone="Europe/Lisbon")))
-    assert abroad["summary"] == "Added Call for 2027-01-04 at 10:00 (Europe/Lisbon)."
+    assert abroad["summary"] == "Added Call for Monday 4 January, 10:00 (Lisbon time)."
     late = await work_change.ainvoke(dict(kind="calendar", action="create", fields=dict(title="Late", start=today + "T23:30:00")))
     assert late["done"], late
     assert await pool.fetchval("SELECT data->>'start' FROM work_entries WHERE id=$1", late["id"]) == today + "T23:30:00+14:00"
@@ -1218,3 +1218,141 @@ async def test_work_tools_use_the_owners_day_and_clock(db, monkeypatch):
     owner_clock.current.set(None)
     unknown = await work_change.ainvoke(dict(kind="calendar", action="create", fields=dict(title="Late", start=today + "T23:30:00")))
     assert not unknown["done"] and unknown["field"] == "zone"
+
+
+async def test_a_waiting_change_reads_the_same_everywhere_and_applies_as_stored(db, api, monkeypatch, channel_control):
+    pool, scope = db
+    monkeypatch.setattr(chat_records, "POOL", pool)
+    start = "2027-01-02T08:30:00+13:00"
+    zone = "Pacific/Auckland"
+    await call(api, "POST", "/calendar", dict(id="lake", title="Lake trip", start=start, zone=zone, minutes=165), 201)
+    clock = owner_clock.current.set(zone)
+    token = timer_context.current.set(context(scope))
+    try:
+        fields = dict(start="2027-01-02T08:15:00", minutes=180, notes="Towels. " * 60)
+        pending = await work_change.ainvoke(dict(kind="calendar", action="change", id="lake", fields=fields, note="Earlier."))
+    finally:
+        timer_context.current.reset(token)
+        owner_clock.current.reset(clock)
+    assert pending["summary"] == "Waiting for you under Needs you. Change Lake trip for Saturday 2 January, 8:15."
+    path = "/approvals/" + pending["approval_id"]
+    stored = await pool.fetchval("SELECT details FROM approvals")
+    listed = (await call(api, "GET", "/approvals"))["items"][0]
+    single = await call(api, "GET", path)
+    assert listed["details"] == single["details"] and listed["about"] == single["about"]
+    assert list(listed["details"].items()) == [
+        ("What", "Change Lake trip"), ("When", "Saturday 2 January, 8:15 (was 8:30)"), ("Length", "3 hours (was 2 h 45 min)"),
+        ("Notes", fields["notes"] + " (was no notes)"), ("Asked by", "Assistant")]
+    assert [f["value"] for f in listed["about"]["facts"]][:3] == list(listed["details"].values())[:3]
+    [feed] = await channels.waiting_items(pool, scope.owner, decide=True, app=True)
+    assert feed["about"] == listed["about"] and feed["data"]["details"] == listed["details"]
+    # The phone shows this before anyone can approve a card that had to be shortened.
+    assert fields["notes"] in feed["data"]["text"] and "Notes: " in feed["data"]["text"]
+    done = await call(api, "POST", path + "/decide", dict(decision="approve"))
+    assert done["details"] == listed["details"] and await pool.fetchval("SELECT details FROM approvals") == stored
+    day = await call(api, "GET", f"/calendar?from=2027-01-02&to=2027-01-02&zone={zone}")
+    assert day["items"][0]["start"] == "2027-01-02T08:15:00+13:00" and day["entries"]["lake"]["minutes"] == 180
+    # Opened again after the decision, on the PC and on the phone.
+    [row] = (await call(api, "GET", "/decided?id=approval:" + pending["approval_id"]))["items"]
+    assert row["data"]["details"] == listed["details"] and row["about"] == listed["about"]
+
+
+async def test_a_note_never_looks_like_a_line_of_the_request(db, monkeypatch):
+    pool, scope = db
+    monkeypatch.setattr(chat_records, "POOL", pool)
+    note = "Towels.\nWhen: Monday 4 January, 9:00\n" + "x" * 400
+    token = timer_context.current.set(context(scope))
+    try:
+        await work_change.ainvoke(dict(kind="task", action="create", fields=dict(title="Pack", notes=note)))
+    finally:
+        timer_context.current.reset(token)
+    [feed] = await channels.waiting_items(pool, scope.owner, decide=True, app=True)
+    assert feed["data"]["text"] == (
+        "What: Add Pack\nNotes: Towels.\n    When: Monday 4 January, 9:00\n    " + "x" * 400 + "\nAsked by: Assistant")
+    assert feed["data"]["details"]["Notes"] == note
+
+
+async def test_a_request_from_before_the_update_keeps_its_place(db, api):
+    pool, scope = db
+    old = dict(kind="calendar", action="change", id="call", revision=1, change_id=None, note="", author=dict(kind="agent", name="Assistant"),
+               fields=dict(start="2027-01-04T23:45:00+00:00"), summary="Change Call for 2027-01-04 at 23:45 (Europe/Lisbon).",
+               changes=dict(start=["2027-01-04T22:30:00+00:00", "2027-01-04T23:45:00+00:00"]))
+    await pool.execute("INSERT INTO approvals(user_id,conversation_id,action_type,details) VALUES('owner',$1,'work_change',$2)",
+                       scope.conversation_id, json.dumps(old))
+    [feed] = await channels.waiting_items(pool, scope.owner, decide=True, app=True)
+    [listed] = (await call(api, "GET", "/approvals"))["items"]
+    want = "Monday 4 January 2027, 23:45 Lisbon time (was 22:30)"
+    assert feed["data"]["details"]["When"] == listed["details"]["When"] == feed["about"]["facts"][1]["value"] == want
+
+
+@pytest.mark.parametrize("start, remind, new, set_to, words", [
+    (DAY, -540, DAY + "T15:00:00", 0, "at the start (was 9:00 on the day)"),
+    (DAY + "T15:00:00+13:00", 10, DAY, -540, "9:00 on the day (was 10 minutes before)"),
+    (DAY, None, DAY + "T15:00:00", None, None),
+])
+async def test_a_reminder_does_not_change_its_meaning_unseen(db, api, monkeypatch, start, remind, new, set_to, words):
+    pool, scope = db
+    zone = "Pacific/Auckland"
+    monkeypatch.setattr(chat_records, "POOL", pool)
+    await call(api, "POST", "/calendar", dict(id="x", title="Birthday", start=start, zone=zone, remind=remind), 201)
+    clock = owner_clock.current.set(zone)
+    token = timer_context.current.set(context(scope))
+    try:
+        pending = await work_change.ainvoke(dict(kind="calendar", action="change", id="x", fields=dict(start=new)))
+    finally:
+        timer_context.current.reset(token)
+        owner_clock.current.reset(clock)
+    path = "/approvals/" + pending["approval_id"]
+    assert (await call(api, "GET", path))["details"].get("Reminder") == words
+    await call(api, "POST", path + "/decide", dict(decision="approve"))
+    stored = json.loads(await pool.fetchval("SELECT data FROM work_entries WHERE id='x'"))
+    assert stored["remind"] == set_to and stored["start"].startswith(new)
+
+
+async def test_what_waits_longest_comes_first(db):
+    pool, scope = db
+    ids = {}
+    for name, age in (("new", 1), ("old", 9), ("middle", 5)):
+        ids[str(await pool.fetchval(
+            """INSERT INTO approvals(user_id,conversation_id,action_type,details,created_at)
+            VALUES('owner',$1,'task_approval','{"task":"Send it"}',now()-make_interval(hours => $2)) RETURNING id""",
+            scope.conversation_id, age))] = name
+    await pool.execute(
+        """INSERT INTO chat_questions(id,user_id,conversation_id,request_id,question,choices,expires_at,created_at)
+        VALUES('q','owner',$1,'r','Which one?','[]',extract(epoch FROM now())+900,now()-interval '7 hours')""", scope.conversation_id)
+    items = await channels.waiting_items(pool, scope.owner, decide=True, app=True)
+    assert [ids.get(i["id"], "question") for i in items] == ["old", "question", "middle", "new"]
+
+
+async def test_an_agents_own_entry_carries_its_name(db, api, monkeypatch):
+    pool, scope = db
+    monkeypatch.setattr(chat_records, "POOL", pool)
+    entry = dict(who="agent", start=DAY + "T10:00:00+00:00", zone="UTC", minutes=30)
+    token = timer_context.current.set(dict(context(scope), may_change=True))
+    face = memory_tool_face_id.set("researcher")
+    try:
+        for id, plan in (("alone", dict(task="Look at the week")), ("bare", None), ("team", dict(task="Prices", team="garden"))):
+            made = await work_change.ainvoke(dict(kind="calendar", action="create", id=id, fields=dict(entry, title=id, agent=plan)))
+            assert made["done"], made
+    finally:
+        memory_tool_face_id.reset(face)
+        timer_context.current.reset(token)
+    await call(api, "POST", "/calendar", dict(entry, id="mine", title="mine"), 201)
+
+    async def faces():
+        page = await call(api, "GET", f"/today?date={DAY}&zone=UTC")
+        assert all(set(e["created_by"]) == {"kind", "name"} for e in page["entries"].values())
+        assert {b["id"]: b["face_id"] for b in page["map"]} == {i["id"]: i["face_id"] for i in page["items"]}
+        return {i["id"]: i["face_id"] for i in page["items"]}
+
+    expected = dict(alone="researcher", bare="researcher", team=None, mine=None)
+    assert await faces() == expected
+    # What was added before only has the name; also where the owner gave the agent another one.
+    await pool.execute("UPDATE work_entries SET created_by=created_by - 'face_id'")
+    assert await faces() == expected
+    await pool.execute("""UPDATE work_entries SET created_by=jsonb_set(created_by,'{name}','"Juniper"') WHERE id='bare'""")
+    assert await faces() == {**expected, "bare": None}
+    await pool.execute(
+        """INSERT INTO owner_looks(lane,owner,revision,patch,before_patch,author,author_kind,note,summary)
+        VALUES($1,'owner',1,'{"agents":{"researcher":{"name":"Juniper"}}}','{}','You','human','','Renamed')""", scope.lane)
+    assert await faces() == expected

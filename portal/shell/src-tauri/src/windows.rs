@@ -204,6 +204,16 @@ fn set_webview_folder(dir:&Path){
  let folder=webview_profile(dir,std::env::var_os("LOCALAPPDATA"),std::env::var_os("WEBVIEW2_USER_DATA_FOLDER"));
  let _=append_log(dir,"startup.log",&format!("webview user-data folder: {}",folder.display()));
  std::env::set_var("WEBVIEW2_USER_DATA_FOLDER",&folder);
+ let _=WEBVIEW_FOLDER.set(folder);
+}
+static WEBVIEW_FOLDER:std::sync::OnceLock<std::path::PathBuf>=std::sync::OnceLock::new();
+/// Bob's own profile, for his other windows.
+pub(crate) fn webview_folder()->std::path::PathBuf{WEBVIEW_FOLDER.get().cloned().unwrap_or_default()}
+/// Bob's own page runs by now. WebView2 lets this variable win over every other folder, so with it a website
+/// would land in Bob's profile, and a program he starts would take it along.
+fn own_profile_only(){
+ static ONCE:std::sync::Once=std::sync::Once::new();
+ ONCE.call_once(||std::env::remove_var("WEBVIEW2_USER_DATA_FOLDER"));
 }
 /// A fatal startup fault lands in logs/startup-error.log and on screen, then exits with
 /// code 3. A GUI build with panic=abort otherwise dies as 0xc0000409 with no message at
@@ -245,7 +255,7 @@ fn begin_shutdown(app:&tauri::AppHandle){
  let portal=app.state::<Arc<portal::PortalState>>().inner().clone();
  std::thread::spawn(move||{
   let pending=bounded_shutdown(vec![
-   ("pc-queue-and-actions",Box::new(crate::pc::revoke_all)),
+   ("pc-queue-and-actions",Box::new(||{crate::pc_link::close();crate::pc::revoke_all()})),
    ("model-sign-in-close",Box::new(runtime::close_model_login_on_exit)),
    ("wsl-host-close",Box::new(move||proxy.shutdown())),
    ("portal-broker-close",Box::new(move||portal.close())),
@@ -272,6 +282,7 @@ pub fn run(){
    ide::ide_list_dir,
    ide::ide_read_file,
    ide::ide_write_file,
+   ide::ide_files_changed,
    ide::ide_git_status,
    ide::ide_git_head,
    ide::ide_term_open,
@@ -282,6 +293,7 @@ pub fn run(){
    local_store::store_save,
    local_store::library_launch,
    local_store::calendar_notify,
+   local_store::menu_colors,
    local_store::local_auth_status,
    runtime::runtime_status,
    runtime::runtime_upgrade_status,
@@ -294,6 +306,9 @@ pub fn run(){
    crate::pc::pc_decide,
    crate::pc::pc_set_mode,
    crate::pc::pc_revoke,
+   crate::pc_link::pc_link_get,
+   crate::pc_link::pc_link_set,
+   crate::pc_link::pc_undo,
    runtime::runtime_install,
    runtime::runtime_add_lane,
                 runtime::runtime_model_openai_models,
@@ -342,30 +357,40 @@ pub fn run(){
                 crate::local_install::local_engine_download_page,
                 crate::local_card::local_model_card,
                 crate::local_card::local_model_page,
-                crate::local_linked::local_opendeck_scan
+                crate::local_linked::local_opendeck_scan,
+                crate::site::site_open,
+                crate::site::site_place,
+                crate::site::site_go,
+                crate::site::site_close,
+                crate::site::site_forget,
+                crate::page::page_open,
+                crate::page::page_stamp,
+                crate::page::page_close,
+                crate::page::page_link,
+                crate::page::page_window,
+                crate::page::page_answer,
+                crate::page::page_info,
+                crate::page::page_save
   ];
   move |invoke:tauri::ipc::Invoke|{
   let command=invoke.message.command().to_owned();
-  if command == "app_developer_mode" {
-   if invoke.message.webview_ref().label() != "main" { invoke.resolver.reject("only the main webview may inspect developer mode"); }
-   else { invoke.resolver.resolve(portal::developer_mode()); }
-   return true
-  }
+  if !crate::page::may_call(invoke.message.webview_ref().label(),&command){invoke.resolver.reject("only Bob's own window may do this");return true}
+  own_profile_only();
+  if command == "app_developer_mode" { invoke.resolver.resolve(portal::developer_mode()); return true }
   if LOCAL_COMMANDS.contains(&command.as_str()){return local_handler(invoke)}
   // Portal commands are served natively by portal.rs; they never reach the WSL host.
   if command.starts_with("portal_"){
-   if invoke.message.webview_ref().label()!="main"{invoke.resolver.reject("only the candidate main webview may invoke portal commands");return true}
    let args=match invoke.message.payload(){tauri::ipc::InvokeBody::Json(v)=>v.clone(),_=>{invoke.resolver.reject("binary IPC unsupported");return true}};
    let(app,state)={let webview=invoke.message.webview();(webview.app_handle().clone(),webview.state::<Arc<portal::PortalState>>().inner().clone())};
    std::thread::spawn(move||{let reply=portal::dispatch(&state,&app,&command,args);match reply{Ok(v)=>invoke.resolver.resolve(v),Err(e)=>invoke.resolver.reject(e)}});
    return true
   }
   if !COMMANDS.contains(&command.as_str()){return false}
-  if invoke.message.webview_ref().label()!="main"{invoke.resolver.reject("only the candidate main webview may invoke workbench commands");return true}
   let args=match invoke.message.payload(){tauri::ipc::InvokeBody::Json(v)=>v.clone(),_=>{invoke.resolver.reject("binary IPC unsupported");return true}};
   let state=invoke.message.webview().state::<Arc<LazyProxy>>().inner().clone();
   std::thread::spawn(move||{let reply=state.get().and_then(|p|p.call(&command,args));match reply{Ok(v)=>invoke.resolver.resolve(v),Err(e)=>invoke.resolver.reject(e)}});true
- }}).setup(move |app|{
+ }}).plugin(crate::page::plugin()).register_asynchronous_uri_scheme_protocol(crate::page::SCHEME,crate::page::serve).on_page_load(crate::page::loaded).setup(move |app|{
+  crate::page::ready(app.handle());
   instance.listen(app.handle().clone());
   crate::pc::start_background_poll(app.state::<Arc<portal::PortalState>>().inner().clone(), &CLOSING);
   // Bob's link to the model engines on this PC, when the owner turned it on (LT3).
@@ -374,7 +399,7 @@ pub fn run(){
  }).on_window_event(|window,event|{
   if window.label()!="main"{return}
   match event{
-   tauri::WindowEvent::CloseRequested{api,..}=>{api.prevent_close();begin_shutdown(window.app_handle());let _=window.hide();},
+   tauri::WindowEvent::CloseRequested{api,..}=>{api.prevent_close();crate::site::end_all(window.app_handle());begin_shutdown(window.app_handle());let _=window.hide();},
    tauri::WindowEvent::Destroyed=>begin_shutdown(window.app_handle()),
    _=>{}
   }

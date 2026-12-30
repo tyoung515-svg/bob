@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -22,6 +23,7 @@ import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import java.time.*
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 import android.app.AlarmManager
 import android.app.NotificationManager
@@ -114,13 +116,18 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
     }
 }
 
+// Weeks start on Monday here too, whatever the region of the device says.
+private fun dates(language: Locale, day: Long) =
+    DatePickerState(Locale.Builder().setLocale(language).setUnicodeLocaleKeyword("fw","mon").build(),day)
+
 @Composable private fun Picker(day: LocalDate, time: LocalTime?, is24: Boolean, close: () -> Unit, pick: (String) -> Unit) {
     val s = style
     val density = LocalDensity.current
     Dialog(close,properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.padding(8.dp).widthIn(max = 400.dp).wrapContentHeight(),shape = MaterialTheme.shapes.large,
             color = s.color("panel"),contentColor = s.ink) {
-            val dateState = rememberDatePickerState(day.toEpochDay()*86400000L)
+            val language = LocalConfiguration.current.locales[0]
+            val dateState = rememberSaveable(saver = Saver({ it.selectedDateMillis },{ dates(language,it) })) { dates(language,day.toEpochDay()*86400000L) }
             val timeState = rememberTimePickerState(time?.hour ?: 0,time?.minute ?: 0,is24)
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Column(Modifier.weight(1f,false).verticalScroll(rememberScrollState()).padding(vertical = 8.dp)) {
@@ -155,6 +162,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
     val kind = form.str("type")
     val calendar = kind=="calendar"
     val project = kind=="projects"
+    val library = kind=="library"
     val old = form.obj("original")
     val fresh = old.isEmpty()
     val name = if (project) "project" else if (calendar) "entry" else "task"
@@ -190,10 +198,10 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
     @Composable fun error(id: String) { errors[id]?.let { Small(it,color = s.color("danger")) } }
     @Composable fun field(id: String,label: String,lines: Int = 1,numeric: Boolean = false) {
         val single = lines==1
-        val box = id in listOf("title","notes")
+        val box = id in listOf("title","notes","url")
         val editor = remember(id) { FieldEditor() }
         val mod = editor.keep(Modifier.fillMaxWidth().padding(vertical = 4.dp)).then(if (id=="title") Modifier.focusRequester(focus) else Modifier)
-        val options = KeyboardOptions(keyboardType = if (numeric) KeyboardType.Number else KeyboardType.Text,
+        val options = KeyboardOptions(keyboardType = if (numeric) KeyboardType.Number else if (id=="url") KeyboardType.Uri else KeyboardType.Text,
             imeAction = if (single) ImeAction.Next else ImeAction.Default)
         val change: (String) -> Unit = {
             if (!numeric || it.all(Char::isDigit)) update(id to if (single) it.oneLine() else it)
@@ -212,6 +220,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
         !role -> f.str("title")
         fresh -> "Add $name"
         project -> "Rename project"
+        library -> "Edit app"
         else -> "Edit $name"
     }
     val occurrence = form.str("occurrence").takeIf { it.isNotEmpty() }?.let(LocalDate::parse)
@@ -227,7 +236,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
             if (role && work.pending.isEmpty()) {
                 val enabled = write && !form.flag("loading") && !form.flag("failed") && !work.busy
                 Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
-                    if (!fresh && !project) TextButton({ work.saveForm(form,f,true) },enabled = enabled) { Text("Delete",color = s.color("danger")) }
+                    if (!fresh && !project && !library) TextButton({ work.saveForm(form,f,true) },enabled = enabled) { Text("Delete",color = s.color("danger")) }
                     if (fresh && !project && !more) LinkButton("More") { more = true }
                     Spacer(Modifier.weight(1f))
                     Button({
@@ -248,12 +257,19 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
             Small("Your unsaved text is back.",Modifier.weight(1f))
             LinkButton("Clear") { work.startOver(form); restored = false; checked = false }
         }
-        field("title",if (project) "Name" else "Title")
+        field("title",if (project || library) "Name" else "Title")
         var opened by rememberSaveable { mutableStateOf(false) }
         if (fresh && !opened && !restored) LaunchedEffect(Unit) {
             delay(250)
             if (picker.isBlank()) { focus.requestFocus(); keyboard?.show() }
             opened = true
+        }
+        if (library) {
+            field("url","Web address")
+            Small(if (old.obj("page").isNotEmpty()) "With a web address the app opens that website instead of its page. Undo brings the page back."
+                else "With a web address the app opens that website.")
+            field("notes","About",4)
+            return@Sheet
         }
         if (project) {
             if (fresh) Options("board","Stage",f.str("stage"),s.look.stages().map { it to s.word("board.$it") }) { update("stage" to it) }
@@ -347,7 +363,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
                         field("team","Other team")
                     }
                     field("task","What to do",8)
-                    field("calls","Maximum calls",numeric = true)
+                    field("calls","Maximum steps",numeric = true)
                     Small("Waits for you to tap Run now.")
                 }
             }
@@ -373,7 +389,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 @Composable fun RunSheet(work: WorkStore, e: RowData) {
     val plan = e.obj("agent")
     val workflow = plan.obj("workflow").str("name")
-    val team = plan.str("team").replace('-',' ').replaceFirstChar(Char::uppercase)
+    val team = teamName(plan.str("team"))
     Sheet(e.str("title"),{ work.run = null },footer = {
         WorkStatus(work)
         if (work.canWrite() && !work.busy && work.pending.isEmpty()) Button({
@@ -382,7 +398,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
     }) {
         Text(workflow.ifBlank { team.ifBlank { "Agent" } })
         Text(plan.str("task"))
-        Small("Up to ${plan.num("max_calls",50)} calls")
+        Small("Up to ${plan.num("max_calls",50)} steps")
         if (workflow.isNotBlank()) Small("You’ll review the request before it runs.")
     }
 }

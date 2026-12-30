@@ -16,6 +16,7 @@ import pytest_asyncio
 from core.execution import live_progress
 from core.execution.models import Authority, ExecutionError
 from core.execution.store import Store
+from core.guide import TOPICS
 from core.handoff_status import HandoffStatus, NOT_FOUND
 from core.nodes import execute
 from core.tools.handoffs import handoff_status
@@ -50,7 +51,7 @@ def test_researcher_is_offered_only_when_installed(lane, monkeypatch, face):
     registry = FaceRegistry()
     handoff = _card(registry, monkeypatch, face)['action_suggestions']['handoff']
     assert handoff['fields']['agent'] == ['builder', 'fixer', 'orchestrator', 'researcher']
-    assert 'Builder, Fixer, Orchestrator or Researcher' in handoff['report_shape']
+    assert 'Agent is Builder, Fixer, Orchestrator or Researcher.' in (TOPICS / 'agents.md').read_text()
     assert 'The Builder works' not in handoff['wording'] and '<Agent>' in handoff['wording']
     assert "deep research is the Researcher's" in registry.get_system_prompt(face)
     # The Builder's workspace rule stays Builder-only.

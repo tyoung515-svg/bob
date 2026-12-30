@@ -74,7 +74,8 @@ async def test_workspace_tools_durably_request_approval_in_every_mode(mode, oper
     auth = Authority('lane','owner','owner',{},'portal')
     row = dict(project_id=uuid.uuid4(), conversation_id=uuid.uuid4(), session_id='session',
                session_until=time.time()+7200, expires_at=time.time()+7200, mode=mode)
-    pool = SimpleNamespace(execute=AsyncMock(), fetchrow=AsyncMock(return_value={'id':uuid.uuid4(),'name':'Mounted'}))
+    pool = SimpleNamespace(execute=AsyncMock(), fetchval=AsyncMock(return_value=''), fetch=AsyncMock(return_value=[]), fetchrow=AsyncMock(  # No project has the new name yet.
+        return_value={'id':uuid.uuid4(),'name':'Mounted'} if operation == 'workspace_mount' else None))
     builder = Builder(pool)
     monkeypatch.setattr(builder,'workspace',lambda *_: tmp_path)
     builder.store.mode = AsyncMock(return_value=row)
@@ -110,16 +111,19 @@ async def test_workspace_tools_durably_request_approval_in_every_mode(mode, oper
         assert result['status'] == 'proposed'
 
 
-async def test_mount_refuses_unknown_foreign_and_unregistered_projects(tmp_path, monkeypatch):
+async def test_mount_refuses_unknown_projects_and_offers_a_folder_for_an_own_one(tmp_path, monkeypatch):
     builder = Builder(SimpleNamespace(fetchrow=AsyncMock(return_value=None)))
     auth = Authority('this-lane','owner','owner',{},'portal')
     row = {'project_id':uuid.uuid4()}
     with pytest.raises(ExecutionError,match='project_not_found'):
         await proposal(builder,auth,row,'workspace_mount',{'project_id':str(uuid.uuid4())})
-    builder.pool.fetchrow.return_value = {'id':uuid.uuid4(),'name':'Same UUID in another lane'}
+    builder.pool.fetchrow.return_value = {'id':uuid.uuid4(),'name':'Own, without a folder'}
     monkeypatch.setattr(builder,'workspace',lambda *_: None)
+    _, detail = await proposal(builder,auth,row,'workspace_mount',{'project_id':str(uuid.uuid4())})
+    assert detail['new_folder']
+    from core.builder.workspace import browse as browse_project
     with pytest.raises(ExecutionError,match='workspace_unavailable'):
-        await proposal(builder,auth,row,'workspace_mount',{'project_id':str(uuid.uuid4())})
+        await browse_project(builder,auth,{'project_id':str(uuid.uuid4())})
 
 
 @pytest.mark.parametrize('decision', ['allow_project'])

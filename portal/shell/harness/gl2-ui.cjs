@@ -8,9 +8,10 @@ require.cache[eventModule] = {id:eventModule, filename:eventModule, loaded:true,
 const React = require('react'), {act} = React, {createRoot} = require('react-dom/client');
 const {ExperienceContext} = require('../src/portal/experience.ts');
 const {PortalMarkdown} = require('../src/portal/PortalMarkdown.tsx');
-const {BuilderPreview,hasPreviewScripts,STATIC_IN_APP_PREVIEW_CSP} = require('../src/portal/BuilderPreview.tsx');
+const {BuilderPreview} = require('../src/portal/BuilderPreview.tsx');
 const {BuilderApprovalCard,BuilderApprovalCards} = require('../src/portal/BuilderApprovalCard.tsx');
 const {BuilderFinishStrip} = require('../src/portal/SaveToLibrary.tsx');
+const {PageWindowContext} = require('../src/portal/page-window.ts');
 const {WorkspaceFileProvider,WorkspaceFilePreview} = require('../src/portal/WorkspaceFileLinks.tsx');
 const {WorkspaceBrowser} = require('../src/portal/WorkspaceBrowser.tsx');
 const {ModelSetup} = require('../src/portal/ModelSetup.tsx');
@@ -19,7 +20,8 @@ const providers = require('./model-provider-fixture.cjs');
 const root = createRoot(document.getElementById('root'));
 const flush = () => new Promise(r=>setTimeout(r,0));
 let key=0;
-async function render(node,experience='simple') { await act(async()=>{root.render(React.createElement(ExperienceContext.Provider,{value:experience,key:++key},node));await flush();}); }
+const windowed=[];
+async function render(node,experience='simple') { await act(async()=>{root.render(React.createElement(PageWindowContext.Provider,{value:{open:target=>windowed.push(target)}},React.createElement(ExperienceContext.Provider,{value:experience,key:++key},node)));await flush();}); }
 const el=(C,p)=>React.createElement(C,p);
 const button=text=>[...document.querySelectorAll('button')].find(b=>b.textContent===text);
 async function click(text) { assert.ok(button(text),text); await act(async()=>{button(text).click();await flush();}); }
@@ -35,25 +37,18 @@ const client={builderModeGet:async()=>mode,builderApprovalGet:async id=>records.
 const store={apps:async()=>apps,saveApps:async rows=>{apps=rows;}};
 const cardProps={client,catalog:null,conversationId:'c',scope:'gl2',refreshKey:'ready'};
 (async()=>{
-  // A2: parse HTML, not script-like text in comments; static sandbox stays empty.
-  for(const html of ['<SCRIPT>1</SCRIPT>','<button ONCLICK="run()">Go</button>','<svg onload="run()"></svg>','<template><script>1</script></template>']) assert.equal(hasPreviewScripts(html),true,html);
-  for(const html of ['<p>Static</p>','<!-- <script>not code</script> -->','<p data-onclick="plain">Text</p>']) assert.equal(hasPreviewScripts(html),false,html);
+  // A2: a page opens in the working window; it is never drawn here.
   await render(el(BuilderPreview,{client,conversationId:'c',initialPath:'index.html',autoLoad:true}));
-  assert.match(document.querySelector('[role="note"]').textContent,/Open on this PC/);
-  assert.equal(document.querySelector('iframe').getAttribute('sandbox'),'');
-  assert.ok(STATIC_IN_APP_PREVIEW_CSP.includes("script-src 'none'"));
-  assert.ok(!document.querySelector('iframe').getAttribute('srcdoc').includes('<script>'));
-  const staticClient={...client,builderPreview:async()=>({path:'index.html',mime:'text/html',size:9,bytes_b64:Buffer.from('<p>Hi</p>').toString('base64'),truncated:false})};
-  await render(el(BuilderPreview,{client:staticClient,conversationId:'c',initialPath:'index.html',autoLoad:true}));
-  assert.equal(document.querySelector('[role="note"]'),null);
+  assert.deepEqual(windowed,[{kind:'project',conversation:'c',path:'index.html'}]);
+  assert.equal(previews,0);assert.equal(document.querySelector('iframe'),null);
   // A4: decided cards are compact and contain zero decision or save controls.
   await render(el(BuilderApprovalCard,{...cardProps,approvalId:'a'}));
-  assert.equal(document.querySelector('.builder-step-line > span').textContent,'Ran a command · passed');
+  assert.equal(document.querySelector('.builder-step-line > span').textContent,'Ran a command');
   assert.equal(document.querySelector('.builder-step-line > details').open,false);
   assert.equal(button('Approve'),undefined);assert.equal(button('Deny'),undefined);assert.equal(button('Save to Library'),undefined);
   assert.ok(button('Refresh').closest('details'));
   await render(el(BuilderApprovalCards,{...cardProps,content:records.map(r=>block(r.approval_id)).join('\n')}));
-  assert.equal(document.querySelector('.builder-steps > summary').textContent,'3 steps · 1 did not pass');
+  assert.equal(document.querySelector('.builder-steps > summary').textContent,'3 steps · 1 ended with an error');
   assert.equal(document.querySelectorAll('.builder-step').length,3);
   // Pending Pro retains expanded command, safety text and all decision buttons.
   const pending={...base,state:'pending',execution_state:undefined,result:undefined};
@@ -81,7 +76,7 @@ const cardProps={client,catalog:null,conversationId:'c',scope:'gl2',refreshKey:'
   await render(el(WorkspaceFileProvider,{projectId:'p',children:React.createElement(React.Fragment,null,el(WorkspaceBrowser,{client,projectId:'p'}),el(PortalMarkdown,{text:answer}),el(WorkspaceFilePreview,{client,conversationId:'c'}))}));
   assert.equal(document.querySelectorAll('.workspace-file-link').length,1);assert.equal(document.querySelector('.workspace-file-link').textContent,'index.html');
   const reads=browses,opens=previews;await act(async()=>{document.querySelector('.workspace-file-link').click();await flush();});
-  assert.equal(browses,reads,'linking must never probe');assert.equal(previews,opens+1);assert.ok(document.querySelector('iframe'));
+  assert.equal(browses,reads,'linking must never probe');assert.equal(previews,opens);assert.equal(windowed.length,2);assert.equal(document.querySelector('.transcript-file-preview'),null,'nothing is left over the page');
   // A1: server labels + conditional copy, shared status re-read after either save route.
   const operations=Object.fromEntries(['secrets.set','settings.status','owner.status','owner.begin','owner.confirm'].map(op=>[op,{contract_versions:[op==='settings.status'?1:2],implemented:true,available:true}]));
   const cap={storage_only:true,enrolls_backend:true,providers:['glm','kimi','qwen'],provider_display:[{id:'glm',label:'GLM (Z.ai)'},{id:'kimi',label:'Kimi (Moonshot)'},{id:'qwen',label:'Qwen (Alibaba Model Studio)'}]};
@@ -104,5 +99,5 @@ const cardProps={client,catalog:null,conversationId:'c',scope:'gl2',refreshKey:'
   window.removeEventListener('bob-model-changed',changed);
   const oldCatalog=structuredClone(catalog);delete oldCatalog.capabilities.operations['secrets.set'].enrolls_backend;delete oldCatalog.capabilities.operations['secrets.set'].provider_display;
   await render(el(ProviderKeys,{client:keyClient,catalog:oldCatalog,owner:true,scope:'old'}));assert.match(document.body.textContent,/Storage does not enroll/);assert.equal(document.querySelector('.key-row strong').textContent,'glm');
-  console.log('GL2 UI: PASS (A1 labels, both save routes/status refresh, capability copy; A2 notices/static sandbox; A4 compact/grouped/pending Pro/finish/save; A5 folded code and confirmed file preview without probes)');
+  console.log('GL2 UI: PASS (A1 labels, both save routes/status refresh, capability copy; A2 pages open in the window; A4 compact/grouped/pending Pro/finish/save; A5 folded code and confirmed file preview without probes)');
 })().catch(error=>{console.error(error);process.exitCode=1;}).finally(async()=>{await act(async()=>root.unmount());});

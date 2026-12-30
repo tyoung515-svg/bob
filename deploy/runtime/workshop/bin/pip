@@ -1,0 +1,20 @@
+#!/bin/sh
+# Packages belong to the project. The first install makes its .venv; from then on `python` and `pytest` are the project's.
+own=/opt/bob/.venv/workshop/python/bin/python
+target=$VIRTUAL_ENV
+for folder in "$PWD" "$BOB_PROJECT"; do
+    for name in .venv venv; do
+        if [ -z "$target" ] && [ -n "$folder" ] && [ -x "$folder/$name/bin/python" ]; then target=$folder/$name; fi
+    done
+done
+if [ -z "$target" ] && [ "$1" = install ]; then
+    target=${BOB_PROJECT:-$PWD}/.venv
+    echo "Packages go into this project's own folder .venv, made now." >&2
+    "$own" -m venv --without-pip "$target" || exit
+    # pytest and ruff of the workshop stay usable; what the project installs itself comes first.
+    for site in "$target"/lib/python3*/site-packages; do
+        echo /opt/bob/.venv/workshop/python/lib/"$(basename "$(dirname "$site")")"/site-packages > "$site/bob-workshop.pth"
+    done
+fi
+if [ -n "$target" ]; then exec "$own" -m pip --python "$target/bin/python" "$@"; fi
+exec "$own" -m pip "$@"

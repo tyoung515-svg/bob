@@ -1,6 +1,5 @@
 """Authenticated app routes for the owner's shared work."""
 
-import asyncio
 import base64
 import json
 import logging
@@ -12,6 +11,7 @@ from channel_auth import is_app, refusal
 from conversation_turns import TURN_RUNTIME
 from core import owner_clock
 from core.execution.api import lane_id
+from core.work.pages import packed
 from core.work.rules import BAD_TEXT
 from core.work.run import run_now
 from core.work.store import SCOPE, Work, decode, transaction
@@ -54,16 +54,15 @@ async def views(request, *, full=False):
 
 
 async def project_files(request, id):
-    from core.portal_resources import ResourceError, browse_file, load_folders
+    from core.portal_resources import ResourceError
 
-    from .portal_resources import authority
+    from .portal_resources import folders
 
     try:
-        owner, lane, scope = authority(request)
-        folders = await asyncio.to_thread(load_folders, lane)
-        folder = next((r for r in folders if r["owner"] == owner and r["project_id"] == id), None)
+        roots = (await folders(request, "files.roots", {}))["items"]
+        folder = next((r for r in roots if r["project_id"] == id), None)
         if folder:
-            items = await asyncio.to_thread(browse_file, lane, folder, scope, listing=True)
+            items = (await folders(request, "files.list", {"attachment_id": folder["attachment_id"]}))["items"]
             items.sort(key=lambda i: i["modified_at"], reverse=True)
             return dict(attachment_id=folder["attachment_id"], items=items[:20], more=len(items) > 20)
     except (OSError, ResourceError):
@@ -160,6 +159,14 @@ async def endpoint(request):
             else:
                 answer = await view.listed(kind, request.query)
             return stamped(request, answer)
+        if kind == "app" and "page" in body:
+            invalid("page", "Bob keeps the pages himself.")
+        if kind == "app" and request.method == "PATCH" and "saved" in body:
+            if len(body) > 1:
+                invalid("saved", "Send what was typed on its own.")
+            # Core alone has the files of a page. This is no change of the app, so nothing of it is in the history.
+            args = dict(library_id=id, saved=packed(body["saved"]))
+            return await proxy(request, "builder.app_saved", args, calendar=True)
         client = claims.get("channel_account_stated") if phone else claims.get("jti")
         async with transaction(pool, *key, client=client) as store:
             if route == "/work/import":
@@ -168,6 +175,8 @@ async def endpoint(request):
                 r = await store.write(None, "undo", change_id=body.get("change_id"))
             elif route.endswith("/board"):
                 r = await store.write("project", "move", id, body)
+            elif route.endswith("/merge"):
+                r = await store.write("project", "merge", id, body)
             else:
                 action = {"POST": "create", "PATCH": "change", "DELETE": "delete"}[request.method]
                 if action == "create":
@@ -180,10 +189,10 @@ async def endpoint(request):
         if request.method == "DELETE":
             return web.json_response(dict(deleted=True, id=id, change_id=r["change_id"]))
         view = await views(request)
-        if r["kind"] == "project":
-            item = (await view.project(r["id"]))[0]
-        elif r.get("deleted"):
+        if r.get("deleted"):
             item = None
+        elif r["kind"] == "project":
+            item = (await view.project(r["id"]))[0]
         else:
             rows = await view.items(r["kind"], r["id"])
             if not rows:
@@ -194,6 +203,8 @@ async def endpoint(request):
         result = dict(item=item, change_id=r["change_id"])
         if route == "/work/undo":
             result.update(kind=r["kind"], left=r["left"])
+        if "note" in r:
+            result["note"] = r["note"]
         return web.json_response(result, status=201 if r["created"] else 200)
     except Problem as exc:
         if "fields" in exc.body:
@@ -204,6 +215,10 @@ async def endpoint(request):
         return web.json_response(exc.body, status=exc.status)
     except asyncpg.DataError:
         return problem(422, "invalid_args", BAD_TEXT, field="body")
+    except web.HTTPRequestEntityTooLarge:
+        if kind != "app" or request.method != "PATCH":
+            raise
+        return problem(413, "saved_too_large", "This app has no room left for more data.")
     except (TypeError, ValueError, OverflowError, RecursionError) as exc:
         logger.warning("Work request failed (%s)", type(exc).__name__)
         return problem(422, "invalid_args", "Check these values and try again.", field="body")
@@ -219,6 +234,7 @@ for collection in COLLECTIONS:
     for method in ("PATCH", "DELETE"):
         router.route(method, "/" + collection + "/{id}")(endpoint)
 router.patch("/projects/{project_id}/board")(endpoint)
+router.post("/projects/{project_id}/merge")(endpoint)
 router.get("/today")(endpoint)
 router.get("/decided")(endpoint)
 router.post("/calendar/{id}/run")(endpoint)

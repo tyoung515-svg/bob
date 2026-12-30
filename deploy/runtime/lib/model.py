@@ -25,6 +25,7 @@ import unicodedata
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "bobclaw-core"))
 from core.worker import mode as execution_mode
 from core.worker.contract import WorkerUnavailable
+from core import model_lists
 from core.lane_config import (read_lane, provider_setup, normalize_backend, BACKEND_FIELDS,
                               read_codex_auth, codex_signin)
 
@@ -33,6 +34,9 @@ from common import (ensure_codex_home, private_replace, read_env, render_env,
 from lane import FAMILY, validate_name
 
 CODEX = '/usr/local/bin/codex'
+PYTHON = '/opt/bob/.venv/bin/python'
+NOGROUP = 65534
+MODEL_READ_SECONDS = 120  # Only a backstop: the reading has its own, shorter limits.
 LOGIN_TIMEOUT = 15 * 60
 MODEL_LOCK = '/run/bob-model-{}.lock'
 SIGNIN_LOCK = '/run/bob-signin-{}.lock'
@@ -321,9 +325,50 @@ def chatgpt_status(lane) -> dict:
             'last_refresh': refreshed, 'model_selection_required': codex_signin(auth) and not selected}
 
 
+def model_list_child():
+    result = asyncio.run(model_lists.refresh(programs=False))
+    print(json.dumps(result.get('chatgpt') or {}))
+
+
+def read_as_core(root):
+    """Only the lane's service user renews its sign-in: same lock, same code as a chat turn."""
+    from worker import load_identity
+    ids = load_identity(root.parent.name)
+    values = read_env(root / 'core.env')
+    code = ("import sys; sys.path[:0]=['/usr/local/lib/bob_runtime','/opt/bob/bobclaw-core']; "
+            "from model import model_list_child; model_list_child()")
+    result = subprocess.run([PYTHON, '-I', '-B', '-c', code], stdin=subprocess.DEVNULL, text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=MODEL_READ_SECONDS, cwd=root,
+        env={'PATH': '/usr/local/bin:/usr/bin:/bin', 'BOB_LANE_ROOT': str(root),
+             'BOB_EXECUTION_BOUNDARY': 'worker', 'BOB_SERVICE_ROLE': 'core',
+             **{k: values[k] for k in ('BOB_SETTINGS_ID',) if values.get(k)}},
+        user=ids['service_uid'], group=ids['service_gid'], extra_groups=[ids['worker_gid']], umask=0o077)
+    return json.loads(result.stdout)
+
+
 def visible_openai_models(root: Path, *, lane=None) -> list[dict]:
     from core.backends.openai_codex import OpenAICodexClient
-    return asyncio.run(OpenAICodexClient(lane=lane or read_lane(root)).model_catalog())
+    from core.backends.openai_codex_auth import CodexProviderError
+    if lane is not None:  # A sign-in being set up: fresh, and not the lane's own yet.
+        return asyncio.run(OpenAICodexClient(lane=lane).model_catalog())
+    if execution_mode() == 'legacy':
+        state = asyncio.run(model_lists.refresh(read_lane(root), programs=False)).get('chatgpt') or {}
+    else:
+        state = read_as_core(root)
+    if state.get('problem') or not state.get('checked_at'):
+        raise CodexProviderError('model list not readable')
+    return model_lists.openai(root, read_env(root / 'lane.env'))['models']
+
+
+def list_age(root):
+    """When the stored list was read, what changed, and why the last reading failed."""
+    state = model_lists.summary(read_lane(root)).get('chatgpt') or {}
+    return {key: state.get(key) for key in ('read_at', 'checked_at', 'problem', 'change')}
+
+
+def account_rows(rows, selected):
+    return [{**row, 'account_default': i == 0, 'selected': row['slug'] == selected}
+            for i, row in enumerate(rows)]
 
 
 def openai_models(name: str, *, lane=None) -> dict:
@@ -337,13 +382,19 @@ def openai_models(name: str, *, lane=None) -> dict:
     from core.backends.openai_codex_auth import CodexProviderError
     try:
         models = visible_openai_models(root, lane=lane) if lane is not None else visible_openai_models(root)
-    except (CodexProviderError, OSError, ValueError, ImportError):
-        result['error'] = {'code': 'chatgpt_models_unavailable',
-                           'detail': 'Cannot read ChatGPT models. Retry, or sign in again if the session expired.'}
+    except (CodexProviderError, OSError, ValueError, ImportError, subprocess.SubprocessError):
+        age = {}
+        if lane is None:  # The old list stays, with its date and the reason.
+            old, age = model_lists.openai(root, read_env(root / 'lane.env'))['models'], list_age(root)
+            result.update(age, account_default=old[0]['slug'] if old else None,
+                          models=account_rows(old, state['selected_model']))
+        result['error'] = {'code': 'chatgpt_models_unavailable', 'detail': age.get('problem') or
+                           'Cannot read ChatGPT models. Retry, or sign in again if the session expired.'}
         return result
-    result.update(ok=True, account_default=models[0]['slug'], models=[
-        {**row, 'account_default': i == 0, 'selected': row['slug'] == state['selected_model']}
-        for i, row in enumerate(models)])
+    age = list_age(root) if lane is None else {'read_at': model_lists.now()}
+    # Reading can renew the sign-in, so its date is read again.
+    result.update(chatgpt_status(lane or read_lane(root)), **age, ok=True, account_default=models[0]['slug'],
+                  models=account_rows(models, state['selected_model']))
     return result
 
 
@@ -353,6 +404,7 @@ def save_openai_models(root: Path, listing: dict, selected: str) -> None:
     values['OPENAI_CODEX_MODEL'] = selected
     models = enrolled_models([row['slug'] for row in listing['models']], selected)
     values['OPENAI_CODEX_MODELS'] = json.dumps(models, separators=(',', ':'))
+    values['OPENAI_CODEX_MODELS_READ_AT'] = listing.get('read_at') or model_lists.now()
     efforts = {row['slug']: row['reasoning_efforts'] for row in listing['models']
                if row['slug'] in models and 'reasoning_efforts' in row}
     if efforts:
@@ -362,9 +414,16 @@ def save_openai_models(root: Path, listing: dict, selected: str) -> None:
     save_env(root / 'lane.env', values)
 
 
+def signed_account(root):
+    # Reading the list can renew the tokens; the same account is still the same sign-in.
+    auth = read_codex_auth(read_lane(root))
+    tokens = auth.get('tokens')
+    return (tokens.get('account_id') if isinstance(tokens, dict) else None) or auth
+
+
 def set_openai_model(name: str, slug: str) -> dict:
     with model_locked(name):
-        initial = read_codex_auth(read_lane(lane_root(name)))
+        initial = signed_account(lane_root(name))
     listing = openai_models(name)
     if not listing['ok']:
         return listing
@@ -373,7 +432,7 @@ def set_openai_model(name: str, slug: str) -> dict:
                 'detail': 'Choose a model from the signed-in account model list.'}}
     with model_locked(name):
         root = lane_root(name)
-        if read_codex_auth(read_lane(root)) != initial:
+        if signed_account(root) != initial:
             return {**listing, 'ok': False, 'error': {'code': 'chatgpt_models_unavailable',
                     'detail': 'Cannot read ChatGPT models. Retry, or sign in again if the session expired.'}}
         save_openai_models(root, listing, slug)
@@ -641,9 +700,13 @@ def openai_login(name: str) -> bool:
 
 # Claude subscription setup deliberately never imports the legacy turn backend.
 from core.worker.claude import (EXECUTABLE as CLAUDE, CREDENTIAL as CLAUDE_CREDENTIAL,
-    MODELS as CLAUDE_MODELS, environment as claude_environment, status_json as claude_status_json,
+    environment as claude_environment, status_json as claude_status_json,
     signin_url as claude_signin_url, code_line as claude_code_line,
     code_rejected as claude_code_rejected, MAX_CODE as CLAUDE_MAX_CODE)
+
+from core.worker.programs import claude_choices, claude_names
+# Desktop apps up to 0.99.2 accept exactly these four rows, and no other chosen name.
+FIRST_CLAUDE_NAMES = ('default', 'fable', 'opus', 'sonnet')
 
 
 def claude_error(code):
@@ -700,7 +763,9 @@ def claude_setup_options(root, config, deadline):
     # Verify its guardian at every setup launch; there is no direct fallback.
     with setup_cli_env(installed, deadline, 'claude') as proxy:
         options = claude_options(root, config, installed)
-        yield {**options, 'env': {**options['env'], **proxy}}
+        # The sign-in waits on a local port. Another group than the worker's keeps the commands
+        # of the same account away from it (worker.local_port_rules).
+        yield {**options, 'group': NOGROUP, 'env': {**options['env'], **proxy}}
 
 
 def stop_claude(process):
@@ -757,31 +822,42 @@ def claude_auth_status(root, config, *, deadline=None):
     return state
 
 
+def claude_selection(selected):
+    return dict(selected_model=selected if selected in FIRST_CLAUDE_NAMES else None, selected=selected)
+
+
+def claude_reported(root, values):
+    """This lane's sign-in state and the exact names real answers reported."""
+    from core.backends.claude_state import load
+    from core.lane_config import reported_models
+    observation = load(root, values.get('CLAUDE_AUTH_GENERATION', ''))
+    return observation.get('status') == 'unknown', reported_models(observation)
+
+
 def claude_status(root):
     values = read_env(root / 'lane.env')
-    selected = values.get('CLAUDE_CODE_MODEL')
-    selected = selected if selected in CLAUDE_MODELS else None
+    chosen = values.get('CLAUDE_CODE_MODEL')
+    chosen = chosen if chosen in claude_names() else None
+    selection = claude_selection(chosen)
     try:
         if not claude_config(root).exists():
-            return dict(signed_in=False, selected_model=selected, last_checked=None,
+            return dict(signed_in=False, **selection, last_checked=None,
                         model_selection_required=False)
         state = claude_auth_status(root, claude_config(root))
         checked = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
     except (OSError, ValueError, KeyError, TypeError, ImportError, WorkerUnavailable,
             subprocess.SubprocessError):
         # Unknown is never represented as an authenticated account.
-        return dict(signed_in=False, selected_model=selected, last_checked=None,
+        return dict(signed_in=False, **selection, last_checked=None,
                     model_selection_required=False)
-    from core.backends.claude_state import load as claude_observations
     try:
-        observation = claude_observations(root, values.get('CLAUDE_AUTH_GENERATION', ''))
+        unknown, reported = claude_reported(root, values)
     except (OSError, ValueError):
-        observation = {'status': 'unknown'}
-    unknown = observation.get('status') == 'unknown'
-    return dict(signed_in=state['signed_in'] and not unknown, selected_model=selected, last_checked=checked,
+        unknown, reported = True, {}
+    return dict(signed_in=state['signed_in'] and not unknown, **selection, last_checked=checked,
                 status='unknown' if unknown else 'signed_in' if state['signed_in'] else 'signed_out',
-                provider_reported_model=observation.get('models', {}).get(selected),
-                model_selection_required=state['signed_in'] and not selected)
+                provider_reported_model=reported.get(chosen),
+                model_selection_required=state['signed_in'] and not chosen)
 
 
 def save_claude_state(root, signed, selected=None):
@@ -808,16 +884,26 @@ def save_claude_state(root, signed, selected=None):
 
 
 def claude_models(name):
-    state = claude_status(lane_root(name))
+    root = lane_root(name)
+    state = claude_status(root)
+    try:
+        _, reported = claude_reported(root, read_env(root / 'lane.env'))
+    except (OSError, ValueError):
+        reported = {}
+    rows = [dict(slug=row['model'], label=row['label'], exact=row.get('exact'),
+                 account_default=row['model'] == 'default', selected=row['model'] == state['selected'])
+            for row in claude_choices(observed=reported)]
+    known = {row['slug']: row for row in rows}
+    gone = dict(exact=None, account_default=False, selected=False)
     return dict(ok=True, lane=name, backend='claude_code', **state,
-                account_default='default', list_source='declared_cli_options', models=[
-        dict(slug=slug, label='Account default' if slug == 'default' else slug,
-             account_default=slug == 'default', selected=state['selected_model'] == slug)
-        for slug in CLAUDE_MODELS])
+                account_default='default', list_source='declared_cli_options',
+                models=[known.get(slug) or dict(gone, slug=slug, label=slug.capitalize() + ' (no longer offered)')
+                        for slug in FIRST_CLAUDE_NAMES],
+                choices=rows, program=model_lists.summary(read_lane(root))['claude'])
 
 
 def set_claude_model(name, slug):
-    if slug not in CLAUDE_MODELS:
+    if slug not in claude_names():
         return dict(ok=False, error=dict(code='claude_model_not_declared',
                     detail='Choose a model from the declared Claude model list.'))
     with signin_locked(name) as available:
@@ -833,7 +919,7 @@ def set_claude_model(name, slug):
             root = signin_root(name)
             save_claude_state(root, True, slug)
         systemctl('restart', f'bob-core@{name}.service')
-    return dict(ok=True, lane=name, backend='claude_code', **{**state, 'selected_model': slug,
+    return dict(ok=True, lane=name, backend='claude_code', **{**state, **claude_selection(slug),
                 'model_selection_required': False})
 
 

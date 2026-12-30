@@ -7,11 +7,13 @@ global.IS_REACT_ACT_ENVIRONMENT=true;
 const React=require('react'),{act}=React,{createRoot}=require('react-dom/client');
 const {SaveToLibrary,LibraryResult}=require('../src/portal/SaveToLibrary.tsx');
 const {PcCard,PcAccess,PcModeRow}=require('../src/portal/PcAccess.tsx');
+const {PageWindowContext}=require('../src/portal/page-window.ts');
 const {SelfRepair}=require('../src/portal/SelfRepair.tsx');
 const {BuilderModeBar}=require('../src/portal/BuilderModeBar.tsx');
 let root;
+const windowed=[];
 async function flush(fn){await act(async()=>{if(fn)await fn();await Promise.resolve();});}
-async function mount(component,props){root=createRoot(document.getElementById('root'));await flush(()=>root.render(React.createElement(component,props)));}
+async function mount(component,props){root=createRoot(document.getElementById('root'));await flush(()=>root.render(React.createElement(PageWindowContext.Provider,{value:{open:target=>windowed.push(target)}},React.createElement(component,props))));}
 async function unmount(){await flush(()=>root.unmount());}
 async function click(text){const button=[...document.querySelectorAll('button')].find(b=>b.textContent===text);assert.ok(button,text);await flush(()=>button.dispatchEvent(new MouseEvent('click',{bubbles:true})));}
 (async()=>{
@@ -24,8 +26,8 @@ async function click(text){const button=[...document.querySelectorAll('button')]
   assert.ok([...document.querySelectorAll('button')].some(b=>b.textContent==='Saved to Library'&&b.disabled));await unmount();
   apps[0].status='retired';await mount(SaveToLibrary,{client,store,projectId:'project'});await click('Save to Library');assert.equal(apps.length,1,'same project updates its entry');await unmount();
   latest='app/latest.html';await mount(LibraryResult,{client,projectId:'project'});await click('Open result');
-  assert.equal(previews.at(-1).path,latest,'Open result resolves the latest successful project HTML');
-  const iframe=document.querySelector('iframe');assert.ok(iframe);assert.equal(iframe.getAttribute('sandbox'),'');assert.match(iframe.getAttribute('srcdoc'),/latest/);await unmount();
+  assert.deepEqual(windowed,[{kind:'project',conversation:'conversation',path:latest}],'Open result opens the latest successful project page in the working window');
+  assert.equal(previews.length,0);await unmount();
   const yoloClient={...client,builderModeGet:async()=>({conversation_id:'conversation',project_id:'project',result_path:latest,mode:'yolo',revision:1,
     expires_at:Date.now()/1000+600,session_until:Date.now()/1000+600,network:{allowlist:[],project_extra:[]},approvals:[],approval_records:[]})};
   await mount(BuilderModeBar,{client:yoloClient,catalog:null,conversationId:'conversation',scope:'c7-yolo-library',libraryStore:store});

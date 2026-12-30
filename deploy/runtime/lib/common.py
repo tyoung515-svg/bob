@@ -15,6 +15,7 @@ DATA = Path('/var/lib/bob')
 SOURCE = Path('/opt/bob')
 MIGRATIONS = Path('/var/lib/bob-worker-migrations')
 SYSTEMD = Path('/etc/systemd/system')
+CODEX_CONFIG = 'cli_auth_credentials_store = "file"\n\n[profiles.gpt]\nmodel_provider = "openai"\n\n'
 
 
 def require_root() -> None:
@@ -128,8 +129,7 @@ def ensure_codex_home(root: Path, *, allow_pending=False) -> Path:
         os.chown(home, account.pw_uid, account.pw_gid)
         config = home / 'config.toml'
         if not config.exists():
-            private_write(config, 'cli_auth_credentials_store = "file"\n\n'
-                          '[profiles.gpt]\nmodel_provider = "openai"\n\n', account.pw_uid, account.pw_gid)
+            private_write(config, CODEX_CONFIG, account.pw_uid, account.pw_gid)
         return home
     from worker import load_identity
     ids = load_identity(root.parent.name)
@@ -147,6 +147,5 @@ def ensure_codex_home(root: Path, *, allow_pending=False) -> Path:
     # It cannot create/replace entries; atomic publication runs as the worker.
     config = home / 'config.toml'
     if not config.exists() and not config.is_symlink():
-        private_write(config, 'cli_auth_credentials_store = "file"\n\n'
-                      '[profiles.gpt]\nmodel_provider = "openai"\n\n', ids['worker_uid'], ids['worker_gid'], mode=0o640)
+        private_write(config, CODEX_CONFIG, ids['worker_uid'], ids['worker_gid'], mode=0o640)
     return home

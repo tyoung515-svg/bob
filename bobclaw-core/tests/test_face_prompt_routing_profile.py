@@ -19,14 +19,14 @@ from core.faces.registry import FaceRegistry, get_default_registry
 from core.nodes import execute, route, decompose, dispatch
 from core.tools.registry import NATIVE_TOOLS, PIPE_OPERATIONS, PipeCallArgs, skill_view, get_server_time, _skill_face_id
 from test_configured_catalog import lane, configure
-from core.tools.pc_tools import PC_TOOL_NAMES
+from core.tools.pc_tools import PC_TOOL_NAMES, WINDOW_TOOL_NAMES
 
 from core.tools.workflows import WORKFLOW_TOOLS
 from core.tools.inspection import INSPECTION_TOOLS
 from core.agent_models import TOOL_NAMES as MODEL_TOOL_NAMES
 UNIVERSAL = {"result_read", "calc", "units", "datetime_calc", "count"}
-EXPECTED_TOOLS = {t.name for t in WORKFLOW_TOOLS} | set(PC_TOOL_NAMES) | {
-    "bob_guide", "memory_save", "memory_recall", "web_search", "web_fetch", "pipe_call", "ask_operator", "result_read", "skill_manage", "delegate", "calc", "units", "datetime_calc", "count",
+EXPECTED_TOOLS = {t.name for t in WORKFLOW_TOOLS} | set(PC_TOOL_NAMES) | set(WINDOW_TOOL_NAMES) | {
+    "bob_guide", "memory_save", "memory_recall", "memory_notebook", "web_search", "web_fetch", "pipe_call", "ask_operator", "result_read", "skill_manage", "delegate", "calc", "units", "datetime_calc", "count",
     "list_backends", "create_project", "create_team", "skill_list", "skill_view", "get_server_time",
     "conv_search", "conv_expand", "conversations_find", "conversations_read", "memory_retire", "memory_correct",
     "handoff_status",
@@ -100,9 +100,9 @@ def card_from(contents):
 @pytest.mark.parametrize('face', ['assistant', 'planner'])
 async def test_native_prompt_once_each_call_and_never_persisted(configured, monkeypatch, face):
     captures, bound = [], []
-    expected_tools = EXPECTED_TOOLS - ({"memory_retire", "memory_correct"} | set(MODEL_TOOL_NAMES)
+    expected_tools = EXPECTED_TOOLS - ({"memory_retire", "memory_correct"} | set(MODEL_TOOL_NAMES) | set(WINDOW_TOOL_NAMES)
                                        if face == "planner" else set())
-    core = set(get_default_registry().get_face(face).core_tools)
+    core = set(get_default_registry().get_face(face).core_tools) | {"memory_notebook"}
     helpers = {"bob_tool_call", "bob_tool_definitions"}
 
     class Transport:

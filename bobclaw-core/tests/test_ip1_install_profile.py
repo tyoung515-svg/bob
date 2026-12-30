@@ -156,7 +156,7 @@ async def test_chat_and_signed_wake_send_invocation_only_block(runtime, phone_li
     assert reply.status == 200
     block = captured[-1]
     assert block.startswith('Install profile:') and sum(s.startswith('Install profile:') for s in captured) == 1
-    assert block.endswith('Windows app: connected (recent broker poll).')
+    assert block.endswith('PC app: connected (recent broker poll).')
     assert owner not in block and 'Install profile:' not in str(execute._append_agent_turn_event.call_args)
 
 
@@ -200,11 +200,11 @@ def test_block_text_and_size_in_claude_and_codex(runtime, phone_links, monkeypat
     topology = 'PC (Windows/WSL)' if kind == 'pc' else 'server (Linux)'
     app = 'connected (recent broker poll)' if connected else 'not connected (no recent broker poll)'
     if kind == 'server':
-        app = 'remote chat status unknown; PC broker ' + app
+        app = 'agents cannot reach the PC now (see the last line)'
     assert block == (f'Install profile: {topology}; host {host}; build 0.99.2.\n'
                      'Messenger links: Telegram enrolled, 1 paired; Discord not enrolled.\nBob phone app: 1 phone linked.\n'
                      'Agent models: Assistant, Builder, Fixer, Orchestrator, Planner, Researcher, Reviewer use lane-deepseek-model.\n'
-                     f'Windows app: {app}.')
+                     f'PC app: {app}.')
     count = len(tiktoken.get_encoding('cl100k_base').encode(block))
     assert count < 200
     print(f'PROMPT {kind} {connected} {count} tokens\n{block}')

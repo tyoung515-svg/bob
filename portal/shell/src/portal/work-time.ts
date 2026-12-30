@@ -1,4 +1,5 @@
 import type { CalendarItem, Entry, Task, Today } from './work-protocol';
+import { faceLabel } from './workflow-library';
 
 const DAY = 86400000, MINUTE = 60000;
 const clocks = new Map<string, Intl.DateTimeFormat>();
@@ -123,6 +124,16 @@ export function todayAtMinute(today: Today, zone: string, now: number): Today {
     return item ? { ...bar, state: item.state } : bar;
   });
   return { ...today, items, map };
+}
+
+/** The agent behind a line of the calendar, or null for a person or a team. A server from before 29 December 2026 only
+ * keeps the name of the agent that added an entry, not which agent it was. */
+export function agentOf(item: { id: string; kind: string; face_id: string | null }, entries: Record<string, Entry> | undefined,
+  agents: Record<string, { name?: string } | undefined>): string | null {
+  const entry = item.kind === 'entry' ? entries?.[item.id] : undefined;
+  if (item.face_id || !entry || entry.agent?.team || entry.agent?.workflow || entry.created_by?.kind !== 'agent') return item.face_id;
+  const name = entry.created_by.name, id = name.toLowerCase();
+  return Object.keys(agents).find(key => agents[key]?.name === name) ?? (faceLabel(id) === name ? id : name || null);
 }
 
 // Round-trip the entry's own civil time, including the offset of a saved fold.

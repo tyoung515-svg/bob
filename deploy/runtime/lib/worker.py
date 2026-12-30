@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import stat
 import subprocess
 
@@ -16,6 +17,7 @@ IDENTITIES = Path('/etc/bob/lane-identities')
 RUN = Path('/run/bob-workers')
 SERVICE_ENVS = Path('/etc/bob/service-env')
 GATEWAY_STATE = Path('/var/lib/bob-gateway')
+MEMORY = '2G'  # The same as in bob-worker@.service.
 
 
 def unused_uid():
@@ -397,7 +399,7 @@ def service_environments(root, *, models_only=False):
         lane['BOB_SETTINGS_ID'] = ids['lane_id']
         lane['BOB_GATEWAY_UID'] = str(ids['gateway_uid'])
     core = {**storage, **{k: v for k, v in lane.items() if k not in
-                        {'BOBCLAW_PASSWORD', 'TOTP_SECRET', 'JWT_SECRET', 'BOB_OWNER_WORK_APPROVAL',
+                        {'BOBCLAW_PASSWORD', 'TOTP_SECRET', 'JWT_SECRET',
                          'BOB_OWNER_SESSION_SECONDS'}}}
     # Desktop defaults only; explicit shared and per-lane settings win.
     from core.execution.limits import value as limit_value
@@ -463,6 +465,42 @@ def nft_rules(config, resolver=None):
 '''
 
 
+# Bob's own addresses: refused at once and not only by the rule about who answers. Lanes get their
+# ports from 7835 and 8902 upward (lane.py), their internet filters lie between 21000 and 25000.
+CLOSED_PORTS = ('5432', '6353', '6354', '6379', '7835-7999', '8902-8999', '21000-25000', '58081')
+
+
+def local_port_rules(config, taken=()):
+    """Local TCP ports between processes of one command, checked at both ends.
+
+    A connection of this worker to 127.0.0.1 or ::1 carries the worker's mark. Every answer in it must
+    come from a socket of the same account and group, so nothing else on this machine can be reached,
+    whichever port it listens on. An answer without a known sender counts as foreign: under load the
+    kernel sends the first one without naming the socket. The worker runs one command at a time and
+    ends everything it started; model turns, which share the account, may not listen
+    (bob-claude-turn@.service), and a sign-in runs with another group (model.py).
+    nft_rules stays the whole policy for everything else.
+    """
+    uid, gid, table = config['worker_uid'], config['worker_gid'], 'bob_w_' + config['lane_id']
+    closed = ', '.join([*CLOSED_PORTS, *(str(port) for port in sorted(set(taken))
+                                       if not any(int(low) <= port <= int(high or low) for low, _, high in
+                                                  (row.partition('-') for row in CLOSED_PORTS)))])
+    own = f'meta skuid {uid} meta skgid {gid}'
+    first = f'tcp flags & (fin | syn | rst | ack) == syn tcp dport 1024-65535 tcp dport != {{ {closed} }} ct mark set {uid} accept'
+    return f'''table inet {table} {{
+ chain local {{
+  ct mark {uid} {own} accept
+  ct mark {uid} tcp flags & (syn | ack) == (syn | ack) reject with tcp reset
+  ct mark {uid} meta skuid != {uid} reject with tcp reset
+  ct mark {uid} meta skgid != {gid} reject with tcp reset
+  {own} ip daddr 127.0.0.1 {first}
+  {own} ip6 daddr ::1 {first}
+ }}
+}}
+insert rule inet {table} output oifname "lo" meta l4proto tcp jump local
+'''
+
+
 def policy(lane_id, stop=False):
     require_root()
     config = json.loads((CONFIG / (lane_id + '.json')).read_text())
@@ -475,11 +513,45 @@ def policy(lane_id, stop=False):
         return
     exists = subprocess.run(['nft', 'list', 'table', 'inet', table], capture_output=True).returncode == 0
     rules = ('delete table inet ' + table + '\n' if exists else '') + nft_rules(config)
+    from lane import reserved_ports
+    try:
+        taken = reserved_ports()
+    except (OSError, ValueError, KeyError):
+        taken = ()  # A damaged settings file of one person closes no firewall; the ranges above still hold.
     # nft batch commit is atomic. Failure never creates a readiness receipt.
-    subprocess.run(['nft', '-f', '-'], input=rules, text=True, check=True)
+    local = subprocess.run(['nft', '-f', '-'], input=rules + local_port_rules(config, taken), text=True, capture_output=True)
+    if local.returncode:
+        # A kernel without connection marks: everything as before, only no local ports.
+        print('local ports stay closed for commands: ' + local.stderr.strip()[:300], flush=True)
+        subprocess.run(['nft', '-f', '-'], input=rules, text=True, check=True)
     subprocess.run(['nft', 'list', 'table', 'inet', table], check=True, stdout=subprocess.DEVNULL)
-    private_replace(marker, json.dumps({'mode': 'nft-uid', 'worker_uid': config['worker_uid']}) + '\n', 0, 0)
+    memory_limit(config)
+    private_replace(marker, json.dumps({'mode': 'nft-uid', 'worker_uid': config['worker_uid'],
+                                        'local_ports': not local.returncode}) + '\n', 0, 0)
     os.chmod(marker, 0o644)
+
+
+def memory_size(value):
+    """'4G' or '1500M', between 512 MB and 1 TB."""
+    match = re.fullmatch(r'([1-9]\d{0,6})([MG])', value.strip().upper())
+    size = int(match[1]) * (1 if match[2] == 'M' else 1024) if match else 0
+    if not 512 <= size <= 1024 * 1024:
+        raise ValueError('give the memory as 4G or 1500M, at least 512M')
+    return match[0]
+
+
+def memory_limit(config):
+    """How much memory a command may use: BOB_WORKSHOP_MEMORY in lane.env, set with `bob-lane workshop-memory`."""
+    from common import DATA, read_env
+    path = DATA / 'family' / config['lane'] / 'bob-memory/lane.env'
+    try:
+        size = memory_size(read_env(path).get('BOB_WORKSHOP_MEMORY') or MEMORY)
+    except (OSError, ValueError):
+        size = MEMORY
+    # Not a reason to leave the worker without its firewall.
+    subprocess.run(['systemctl', 'set-property', '--runtime', f'bob-worker@{config["lane_id"]}.service',
+                    'MemoryMax=' + size], check=False)
+    return size
 
 
 def runtime_directory(lane_id):
@@ -514,6 +586,10 @@ def provision_claude(ids, root):
 def provision_claude_turn(ids, root, config):
     """Claude's (and since FB F4 Codex's) model loop must not hold the queue used by its Bob tool jobs."""
     key = ids['lane_id']
+    # Python stops at these two public files when it may see but not read them: `python -m venv`,
+    # `python -m http.server`, pip. Set here because a new lane and an update both come through here.
+    config.setdefault('readonly_inputs', {})['projects'] = [
+        name for name in ('/etc/mime.types', '/etc/debian_version') if Path(name).is_file()]
     config['claude_turn_socket'] = f'/run/bob-workers/{key}/claude-turn.sock'
     # FB F4: Codex turns run in the same supervisor and need the lane's Codex home.
     codex_home = config.get('codex_home') or str(root / 'codex-home')

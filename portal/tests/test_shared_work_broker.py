@@ -38,11 +38,11 @@ def test_work_routes(broker_module, route):
         args['id'] = url.path.split('/')[2]
     args.update(route['body'] or {})
     answer = call(broker, op, **args)
-    assert calls == [(route['method'], url.path, query, route['body'])]
-    if op in ('projects.create', 'projects.update'):
+    assert calls == [(route['method'], url.path, query, {} if op == 'projects.restore' else route['body'])]
+    if op in ('projects.create', 'projects.update', 'projects.restore'):
         answer = answer['project']
     if op == 'projects.delete':
-        assert answer == {'deleted': True}
+        assert answer == {'deleted': True, 'change_id': route['answer']['change_id']}
     else:
         assert {k: answer[k] for k in route['answer']} == route['answer']
 

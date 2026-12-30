@@ -18,7 +18,7 @@ A tour with pictures is in [docs/APPS.md](../docs/APPS.md).
 
 **There is no ready-made download yet.** You build the app yourself, as described here.
 
-The app has a version number of its own. In this release Android shows **0.5.6** for it. It
+The app has a version number of its own. In this release Android shows **0.6.1** for it. It
 belongs to BoB 0.99.2.
 
 ## Build it

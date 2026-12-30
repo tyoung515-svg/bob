@@ -13,3 +13,4 @@ tests/test_gl9_turn_budget.py::test_question_and_approval_waits_do_not_double_co
 tests/test_gl9_turn_budget.py::test_question_pauses_clock_and_result_resumes_it
 tests/test_gl9_turn_budget.py::test_resumed_question_uses_remaining_active_budget
 tests/test_work_memory.py::test_work_scope_can_write_and_read_back
+tests/test_phone_link.py::test_manual_phone

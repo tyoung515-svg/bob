@@ -29,16 +29,17 @@ def public_address(value):
                 or ip.ipv4_mapped or ip.sixtofour or ip.teredo)))
 
 
-def network_decide(mode, host, method, project_extra=(), session=False):
+def network_decide(mode, host, method, project_extra=(), session=False, offline=False):
+    """`offline`: Auto ran this command without a card, as one without internet. Only what the person opened himself is open."""
     host = domain(host)
     if mode not in {'suggest', 'approve', 'auto', 'yolo'}:
         return 'deny'
     if mode == 'yolo' or session:
         return 'allow'
-    if host in {*DEFAULTS['allowlist'], *project_extra} and (
+    if host in {*(() if offline else DEFAULTS['allowlist']), *project_extra} and (
             method in READ_METHODS or host in DEFAULTS['upload_hosts']):
         return 'allow'
-    return 'ask'
+    return 'deny' if offline else 'ask'
 
 
 def network_key(host, method):

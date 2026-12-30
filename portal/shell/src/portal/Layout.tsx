@@ -4,6 +4,36 @@ import type { PanelCollapse } from './panel-collapse';
 import { useDesktop, type PanelName } from './look/desktop';
 import { useLook } from './look/store';
 
+const PAGE = 360;
+const widthKey = (owner:string) => 'bob:page-width:'+owner;
+/** Beside a page the chat keeps a width of its own and the page gets the rest. */
+export function usePageRoom() {
+  const {look,owner,width} = useLook();
+  const {available,size} = useDesktop();
+  const base = look.wide.window.chat;
+  const [drawn,draw] = useState<{owner:string;base:number;px:number}>();
+  let mine = drawn?.owner === owner ? drawn : undefined;
+  if (!mine) try { mine = JSON.parse(localStorage.getItem(widthKey(owner)) ?? 'null') ?? undefined; } catch { /* Optional storage */ }
+  const fit = (px:number) => Math.round(Math.max(PAGE,Math.min(900,available-PAGE,px)));
+  const chat = fit(mine?.base === base && Number.isFinite(mine.px) ? mine.px : base);
+  return {chat, covers:width < 900, keepsList:available-size('list')-chat >= 800, resize(px:number) {
+    const next = {owner,base,px:fit(px)};
+    draw(next);
+    try { localStorage.setItem(widthKey(owner),JSON.stringify(next)); } catch { /* Keep in memory */ }
+  }};
+}
+function PageEdge({room}: {room:ReturnType<typeof usePageRoom>}) {
+  const {look,zoom} = useLook();
+  const right = look.wide.window.side === 'right';
+  return <div className={'resize-edge edge-'+(right?'left':'right')} data-page="" style={{gridArea:'main'}} title="Resize the chat beside the page"
+    onPointerDown={event => {
+      const edge = event.currentTarget, x = event.clientX, start = room.chat;
+      edge.setPointerCapture(event.pointerId);
+      edge.onpointermove = e => room.resize(start+(right?1:-1)*(e.clientX-x)/zoom);
+      edge.onlostpointercapture = () => { edge.onpointermove = null; };
+    }} />;
+}
+
 const panelLabels = {list:'Agent list',inspector:'Activity',sideChat:'Side chat'};
 function Edge({id,area,other=0}: {id:PanelName; area:string;other?:number}) {
   const {look,zoom} = useLook();
@@ -19,12 +49,16 @@ function Edge({id,area,other=0}: {id:PanelName; area:string;other?:number}) {
     }} />;
 }
 
-export function Layout({ view, panel, collapsed, children, reveal, activityState }: {
+export function Layout({ view, panel, collapsed, children, reveal, activityState, page = false }: {
   view: View; panel: Panel; collapsed: PanelCollapse; children: ReactNode; reveal: number; activityState:string;
+  /** A website or page is shown: beside the chat, over it in a small window, or over the Library. */
+  page?: boolean;
 }) {
   const {look,owner,width,overlay} = useLook();
   const {available,size} = useDesktop();
   const {list,inspector,sideChat} = look.wide;
+  const room = usePageRoom();
+  const beside = page && view === 'chat' && !room.covers;
   const split = ['tasks','projects','memory','library','workspace'].includes(view);
   const mode = view === 'chat' ? [
     'panels-resizable', collapsed.left && 'left-collapsed', collapsed.right && !panel && 'right-collapsed',
@@ -48,12 +82,18 @@ export function Layout({ view, panel, collapsed, children, reveal, activityState
     if (side === 'left') columns.unshift(column);
     else columns.push(column);
   }
-  const listDrawer = overlay || available-size('list') < 640;
-  const activity = !panel && !collapsed.right;
+  const listDrawer = overlay || available-size('list') < 640 || beside && !room.keepsList;
+  const activity = !panel && !collapsed.right && !beside;
   const inspectorWidth = activity ? Math.min(size('inspector'),Math.floor(available*.42)) : size('inspector');
-  const inspectorDrawer = !activity && (overlay || available-inspectorWidth -
+  const inspectorDrawer = beside || !activity && (overlay || available-inspectorWidth -
     (listDrawer || collapsed.left ? 0 : size('list')) < 640);
   const hideList = activity && available-inspectorWidth-size('list')<480;
+  if (beside) {
+    columns[0].track = room.chat+'px';
+    const column = {area:'window',track:'minmax(0,1fr)'};
+    if (look.wide.window.side === 'left') columns.unshift(column);
+    else columns.push(column);
+  }
   if (view === 'chat') {
     place('list',list.side,collapsed.left || listDrawer || hideList ? 0 : size('list'));
     place('inspector',inspector.side,(collapsed.right && !panel) || inspectorDrawer ? 0 : inspectorWidth);
@@ -66,8 +106,9 @@ export function Layout({ view, panel, collapsed, children, reveal, activityState
     '--list-width':size('list')+'px','--inspector-width':size('inspector')+'px','--side-width':size('sideChat')+'px',
   };
   return <div style={style} data-list={list.side} data-inspector={inspector.side} data-side={sideChat.side}
-    className={['portal-body', ...mode, hideList && 'hide-list', activity && 'dock-activity', panel && 'with-panel', listDrawer && 'float-list', inspectorDrawer && 'float-inspector', split && (drawer ? 'side-overlay' : !open && 'side-closed')].filter(Boolean).join(' ')}>
+    className={['portal-body', ...mode, hideList && 'hide-list', activity && 'dock-activity', panel && 'with-panel', listDrawer && 'float-list', inspectorDrawer && 'float-inspector', split && (drawer ? 'side-overlay' : !open && 'side-closed'), page && (beside ? 'page-beside' : 'page-over')].filter(Boolean).join(' ')}>
     {children}
+    {beside && <PageEdge room={room} />}
     {view==='chat' && !listDrawer && !hideList && !collapsed.left && <Edge area="list" id="list" other={!inspectorDrawer && (!collapsed.right || panel)?size("inspector"):0} />}
     {view==='chat' && !inspectorDrawer && (!collapsed.right || panel) && <Edge area="inspector" id="inspector" other={!listDrawer && !collapsed.left?size("list"):0} />}
     {split && open && !drawer && <Edge area="side" id="sideChat" />}

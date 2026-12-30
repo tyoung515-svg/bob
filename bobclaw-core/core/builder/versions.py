@@ -619,7 +619,7 @@ class Versions(History):
         return sum(image(old.get(p)) != image(new.get(p)) for p in old.keys() | new.keys()
                    if old.get(p, {}).get('kind') == 'file' or new.get(p, {}).get('kind') == 'file')
 
-    def preview(self, root, ref, *, changed_paths=None):
+    def preview(self, root, ref, *, changed_paths=None, plans=None):
         with self.exclusive():
             target = self.target(ref)
             prior = self.previous()
@@ -630,6 +630,8 @@ class Versions(History):
         plan = Plan(current, target)
         if changed_paths is not None:
             changed_paths.update(plan.changes)
+        if plans is not None:
+            plans.append(plan)
         return plan.summary()
 
     def target(self, ref):
@@ -816,6 +818,16 @@ class Plan:
             self.changes[path] = (old, new)
             if new and new['kind']=='file':
                 self.needed.add(new['sha256'])
+
+    def leave(self, paths):
+        """Leave these files as they are, with the folders they are in."""
+        paths = set(paths)
+        around = {str(p) for path in paths for p in Path(path).parents}
+        for path, (old, new) in list(self.changes.items()):
+            if (path in paths or path in around and old and (not new or new['kind'] != 'directory')
+                    or any(str(p) in paths for p in Path(path).parents)):
+                del self.changes[path]
+                self.moves.pop(path, None)
 
     def summary(self):
         groups = {'change': [], 'appear': [], 'disappear': []}
@@ -1029,7 +1041,17 @@ def not_kept(root, target, uncovered):
     return any('/'.join(target[:end]) in uncovered for end in range(1, len(target)+1))
 
 
-def command_warning(root, command, cwd):
+def only_guessed(command):
+    """The command removes nothing by its words and writes to a name that only the shell knows ("> $f")."""
+    try:
+        text = as_read(command)
+        return not REMOVAL.search(text) and all(name is None for _, name, _ in destructive_operands(text))
+    except ValueError:
+        return False
+
+
+def command_warning(root, command, cwd, *, private=None):
+    """What the command may remove for good. `private`: the place of the protected copies, which hold what a version leaves out."""
     import fnmatch
     try:
         found = []
@@ -1102,6 +1124,10 @@ def command_warning(root, command, cwd):
                        (not name.startswith('.') or pattern.startswith('.')) and fnmatch.fnmatchcase(name, pattern)
                        for name, pattern in zip(components, target)):
                     names[path] = label(path)
+        if private and names:
+            kept = private.expected(root, private.units(inventory))
+            names = {path:name for path, name in names.items() if not any(
+                '/'.join(path.split('/')[:end]) in kept for end in range(1, path.count('/') + 2))}
         if names:
             end = 'If this deletes it, it is gone.' if len(names)==1 else 'If this deletes them, they are gone.'
             return 'No copy of ' + listed(list(names.values())[:5], total=len(names)) + ' is kept. ' + end

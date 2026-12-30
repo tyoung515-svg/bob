@@ -149,7 +149,14 @@ cannot inherit a session allowance, although Auto/YOLO policy can authorize
 mutations and an approved shell program can itself delete files. No mode is a
 proof that a command is harmless.
 
-Windows PC access always needs a separate native grant or approval in the app.
+Access to a PC always needs a separate native grant or approval in the app. Work on a PC over a
+server connection is off until its owner switches it on in Settings, This PC. In Ask every change
+and command waits for a yes; Auto works freely inside the folders you chose; Yolo also works
+outside them, except for a short list (wiping disks, deleting backups, boot settings, shutting
+down) and the stores of keys, passwords and browser profiles. New Builder chats start in Auto:
+commands in the project's isolated worker run without a card and without internet. A phone,
+Telegram or Discord account that you gave the right to decide can answer these cards and continue
+stopped work; one without it cannot.
 The native PC modes can authorize later actions within that grant's task/folder
 and lifetime; a fresh click is not required for every action. Protected path and
 command checks can still force approval, including in PC YOLO. Command screening

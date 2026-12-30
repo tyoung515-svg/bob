@@ -1,0 +1,11 @@
+# What git finds in a Builder command. The project's own settings win.
+# Another account of Bob made the project folder, so git would refuse it. The fence lets a command see this one project only.
+[safe]
+	directory = *
+[user]
+	name = Bob
+	email = bob@localhost
+[init]
+	defaultBranch = main
+[advice]
+	detachedHead = false

@@ -9,7 +9,7 @@ class Args(BaseModel):
 
 class ListArgs(Args):
     offset: StrictInt = 0
-    limit: StrictInt = 20
+    limit: StrictInt = 100
 
 
 class ProjectArgs(Args):
@@ -69,9 +69,27 @@ async def call(operation, args):
 
 
 @tool(args_schema=ListArgs)
-async def projects_list(offset: int = 0, limit: int = 20) -> dict:
-    """List this owner's projects, workspace registration, attached conversations and last activity. Follow next_offset."""
-    return await call('projects_list', dict(offset=offset, limit=limit))
+async def projects_list(offset: int = 0, limit: int = 100) -> dict:
+    """List this owner's projects, highest priority first, with board column, workspace and newest conversations. If the answer has more, the list is not whole: follow next_offset. The notebook holds others."""
+    result = await call('projects_list', dict(offset=offset, limit=limit))
+    if 'error' not in result and (hint := await _notebook_hint()):
+        result = {**result, 'notebook': hint}
+    return result
+
+
+async def _notebook_hint():
+    """Where the owner's other projects are. This list alone reads as if it were everything."""
+    import asyncio
+    from core import notebook
+    from core.tools.memory_tools import memory_tool_user_id
+    from core.tools.surface import current_surface
+    surface = current_surface.get()
+    if surface is None or 'memory_notebook' not in surface.permitted:
+        return None
+    try:
+        return await asyncio.to_thread(notebook.projects_hint, memory_tool_user_id.get())
+    except Exception:
+        return None
 
 
 @tool(args_schema=ProjectArgs)
@@ -106,7 +124,7 @@ async def project_git(project_id: str) -> dict:
 
 @tool(args_schema=Args)
 async def bob_installation() -> dict:
-    """Read the install profile, agents/models, skills, tool binding, workflows, PC status and phone links."""
+    """Read what this Bob holds (counts and dates of notebook, chats, projects, tasks, calendar, Library), the install profile, agents/models, skills, tool binding, workflows, PC status and phone links."""
     from core.tools.surface import current_surface
     result = await call('bob_installation', {})
     surface = current_surface.get()
@@ -117,7 +135,7 @@ async def bob_installation() -> dict:
 
 @tool(args_schema=SourcePath)
 async def bob_source_list(component: str, path: str = '') -> dict:
-    """List installed source in bobclaw-core, bobclaw-gateway, portal-broker, deploy-runtime or runtime-library. No Windows app source is installed."""
+    """List installed source in bobclaw-core, bobclaw-gateway, portal-broker, deploy-runtime or runtime-library. No PC app source is installed."""
     return await call('bob_source_list', dict(component=component,path=path))
 
 

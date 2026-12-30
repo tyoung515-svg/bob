@@ -100,12 +100,35 @@ def granted_hosts() -> set[str]:
 _TEXT_TYPES = ("text/", "application/json", "application/xml", "application/xhtml",
                "application/rss+xml", "application/atom+xml")
 
-_TAG = re.compile(r"<(script|style)\b.*?</\1>", re.IGNORECASE | re.DOTALL)
+_OPENING = re.compile(r"<(script|style)\b", re.IGNORECASE)
+_CLOSING = {name: re.compile(f"</{name}>", re.IGNORECASE) for name in ("script", "style")}
 _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _BLOCK = re.compile(r"</(?:p|div|section|article|li|tr|h[1-6]|br)\s*>", re.IGNORECASE)
 _ANY_TAG = re.compile(r"<[^>]+>")
 _WS = re.compile(r"[ \t\r\f\v]+")
 _NL = re.compile(r"\n{3,}")
+
+
+# A page is somebody else's text. Thousands of openings that never close must not make the patterns
+# start over at each one: a 200 KB page of "<!--" held the whole core for 17 seconds.
+def _without_code(text: str) -> str:
+    kept, at, start, never_closed = [], 0, 0, set()
+    while opening := _OPENING.search(text, start):
+        name = opening[1].lower()
+        closing = None if name in never_closed else _CLOSING[name].search(text, opening.end())
+        if closing is None:
+            never_closed.add(name)
+            start = opening.end()
+            continue
+        kept += (text[at:opening.start()], " ")
+        at = start = closing.end()
+    return "".join(kept) + text[at:]
+
+
+def _up_to_last(pattern: re.Pattern, closing: str, text: str) -> str:
+    """The pattern replaced by a space, tried only where a closing still follows."""
+    end = text.rfind(closing) + len(closing) if closing in text else 0
+    return pattern.sub(" ", text[:end]) + text[end:]
 
 
 class FetchRefused(ValueError):
@@ -213,10 +236,10 @@ def to_text(body: bytes, content_type: str) -> str:
     except Exception:  # noqa: BLE001 - a decode fault must not fail the tool
         text = body.decode("latin-1", "replace")
     if "html" in content_type or text.lstrip().startswith("<"):
-        text = _TAG.sub(" ", text)
-        text = _COMMENT.sub(" ", text)
+        text = _without_code(text)
+        text = _up_to_last(_COMMENT, "-->", text)
         text = _BLOCK.sub("\n", text)
-        text = _ANY_TAG.sub(" ", text)
+        text = _up_to_last(_ANY_TAG, ">", text)
         text = (
             text.replace("&nbsp;", " ")
             .replace("&amp;", "&")
@@ -288,7 +311,7 @@ _LINK_TEXT = re.compile(r"class=['\"]link-text['\"][^>]*>(?P<body>.*?)</span>", 
 
 
 def _clean(fragment: str) -> str:
-    text = _ANY_TAG.sub(" ", fragment)
+    text = _up_to_last(_ANY_TAG, ">", fragment)
     text = _html.unescape(text.replace("&nbsp;", " "))
     return _WS.sub(" ", text).strip()
 

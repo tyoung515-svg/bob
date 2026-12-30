@@ -15,13 +15,13 @@ NAME = 'claude-runtime.json'
 _lock = threading.Lock()
 
 
-def load(root, generation):
+def load(root, generation, *, name=NAME):
     if os.name == 'nt':
-        if not (Path(root) / NAME).exists():
+        if not (Path(root) / name).exists():
             return {}
         raise ValueError('Claude runtime evidence requires Linux inode checks')
     try:
-        fd = os.open(Path(root) / NAME, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(Path(root) / name, os.O_RDONLY | os.O_NOFOLLOW)
         with os.fdopen(fd, 'r') as source:
             info = os.fstat(source.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mode & 0o077 or info.st_size > 2 * 1024 * 1024:
@@ -32,10 +32,10 @@ def load(root, generation):
         return {}
 
 
-def update(root, generation, change):
+def update(root, generation, change, *, name=NAME):
     root = Path(root)
     with _lock:
-        fd = os.open(root / (NAME + '.lock'), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        fd = os.open(root / (name + '.lock'), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         try:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid() or info.st_mode & 0o077:
@@ -43,7 +43,7 @@ def update(root, generation, change):
             if os.name != 'nt':
                 import fcntl
                 fcntl.flock(fd, fcntl.LOCK_EX)
-            value = load(root, generation) or {'generation': generation, 'models': {}, 'turns': []}
+            value = load(root, generation, name=name) or {'generation': generation}
             change(value)
             data = json.dumps(value, ensure_ascii=False).encode("utf-8", "backslashreplace")
             if len(data) > 2 * 1024 * 1024:
@@ -55,7 +55,7 @@ def update(root, generation, change):
                     stream.write(data)
                     stream.flush()
                     os.fsync(stream.fileno())
-                os.replace(temporary, root / NAME)
+                os.replace(temporary, root / name)
                 sync_directory(root)
             finally:
                 temporary.unlink(missing_ok=True)
@@ -104,6 +104,10 @@ def record(turn, kind, payload):
     sync_directory(lane.root)
     def change(value):
         if kind == 'model':
+            from core.worker.programs import installed
+            program = installed('claude')['version']
+            if value.get('program') != program:
+                value.update(program=program, models={})  # A short name can mean a newer model now.
             value.setdefault('models', {}).setdefault(payload['selection'], payload['reported'])
         if kind == 'signed_out':
             value['status'] = 'unknown'

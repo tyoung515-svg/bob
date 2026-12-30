@@ -49,7 +49,7 @@ async function unit(){
   await choose('test-choice','astra');assert.deepEqual(pin,{backend:'gpt',model:'astra'});
   await choose('test-choice','made-up',true);assert.deepEqual(pin,{backend:'gpt',model:'astra'},'unknown model is never invented');
   await choose('test','claude');assert.deepEqual(pin,{backend:'claude',model:'opus'});
-  assert.equal(modelName(pin,catalog),'Claude subscription / opus · claude-opus-5-5');
+  assert.equal(modelName(pin,catalog),'Claude subscription / opus · Opus 5.5');
   await choose('test','ds');assert.deepEqual(pin,{backend:'ds',model:'flash'});assert.ok(byId('test-choice').disabled);assert.equal(byId('test-choice').value,'flash');
   assert.equal(providerName(catalog.models[2]),'DeepSeek','legacy trailing model is stripped');
   assert.equal(providerName({...catalog.models[2],label:null}),'ds');

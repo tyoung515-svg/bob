@@ -6,7 +6,58 @@ All notable changes to BoB are documented here. This project adheres to
 ## [0.99.2]
 
 A source release. The ready-made Windows installer on the Releases page is still 0.99.1, and
-there is no ready-made phone app yet. The Windows version of 0.99.2 has not been tested.
+there is no ready-made phone app yet. The Windows installer of 0.99.2 has not been tested.
+
+### Update of 31 December 2026
+
+**New**
+
+- **What a reply changed.** Under a Builder reply stands "3 files changed", with **See
+  changes**, **Undo** and **Bring it back**, and "Go back, keep my files" for the chat. Undo
+  takes back what that reply changed, also what a script moved or deleted, and leaves what
+  you changed since. It works on the PC app and on a phone that may approve.
+- **Fewer questions in Auto.** Commands that stay inside the project and use no internet run
+  without a card. New Builder chats start in Auto; Settings, Approvals changes that to "Ask
+  first". Old chats keep their mode. The commits of one reply ask at most once; commands that destroy
+  history ask every time.
+- **Better tools for code.** Edits answer with new syntax errors, or with the nearest lines when
+  the text was not found; one step can hold several edits, replace all, or move a file. The
+  Builder's workspace has Python, pytest, ruff, Node, npm, the TypeScript compiler, ripgrep and
+  a C compiler. An `AGENTS.md` in a project is read with every reply.
+- **Work on your PC over a server connection**, on Linux and Windows. Off until you switch it
+  on in Settings, This PC. You choose a start folder, further folders, and Ask, Auto or Yolo.
+  A phone that may approve can answer for the PC.
+- **Pages, small apps and websites open in Bob**, on the PC and on the phone. Programs on the
+  PC can be opened by name, and files moved or put in the Recycle Bin with one approval.
+- **An outside agent's door with a map.** `bob_map` is the first call: who you are, what you
+  may do, what runs, what waits. Fewer, clearer tools for runs; the old names still answer.
+- **Model lists that stay current.** Bob reads which Claude and GPT models your sign-ins offer,
+  and newer Claude Code or Codex programs can be installed without a new Bob.
+- **Notebook and priorities.** Agents list, search and correct notes by category and date, and
+  projects have a priority.
+- **Bob can prepare changes to his own program.** The guide and the approval card for it are in this
+  tree. The workshop program for it (`bob-self`) is still tied to one installation and is
+  not included.
+
+**Repaired**
+
+- Several lanes starting at once no longer block each other in the database.
+- Phones can answer the Builder's cards. Renaming a file on the PC renames it, instead of
+  making a folder with the new name.
+- Answers from PC tools reach the model without their signed envelope, which saves room in
+  long chats. The stored record keeps everything.
+
+**Known limits of this update**
+
+- A link that a command makes or deletes is not in the list of changes.
+- "Bring it back" is not offered for changes in folders on a PC, and what a command changed there is only
+  named.
+- Seen once in random play: after Undo, a partial "Bring it back" and Undo again, one of Bob's own
+  lines stayed in a file.
+- The update was not built or tried on Windows.
+- An update of the packaged runtime can cut off a reply that starts in its last minute.
+
+### First source release of 29 December 2026
 
 **New**
 
@@ -46,7 +97,7 @@ there is no ready-made phone app yet. The Windows version of 0.99.2 has not been
   exact tools for sums, units and dates, and long chats that keep working when they
   outgrow the model's window.
 - **PC access** has search, edits shown as a before-and-after card, and reading of long
-  files in pages. Windows only.
+  files in pages.
 - **A linked BoB server** (`bob-link`): lets the agents of one lane use chosen tools of
   another BoB.
 
@@ -59,7 +110,7 @@ there is no ready-made phone app yet. The Windows version of 0.99.2 has not been
   minutes. `BOB_OWNER_SESSION_SECONDS` sets another time. Lock and Log out end it at once.
 - The default limits for replies and tool use are higher, and each one is listed with
   its current value.
-- The database has 15 new migrations. See `UPGRADE.md`.
+- The database has 17 new migrations. See `UPGRADE.md`.
 
 **Known limits**
 

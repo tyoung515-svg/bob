@@ -1,18 +1,42 @@
 # Builder bounded network
 
 Provisioning adds a retained per-lane egress UID and `bob-egress-proxy@<id>`.
-The worker firewall permits **only TCP 127.0.0.1:<egress_port>**; it permits no
-direct DNS, HTTPS, IPv6 or LAN egress. Codex/MCP use their own job leases through
+The worker firewall permits **only TCP 127.0.0.1:<egress_port>** and local ports
+between processes of one command (below); it permits no direct DNS, HTTPS or LAN
+egress, and no IPv6 except `::1` for those local ports. Codex/MCP use their own job leases through
 the same proxy, with fixed policies and no network approvals. Provider calls in
 core are unaffected. Offline profiles retain seccomp's connect denial.
 
 Builder shell jobs and Codex/MCP receive HTTP(S)_PROXY (upper/lower case),
-ALL_PROXY and empty NO_PROXY, via random short-lived job credentials. Programs
+ALL_PROXY, via random short-lived job credentials. Builder shell
+jobs also get NO_PROXY for `localhost`, `127.0.0.1` and `::1`. Programs
 which ignore proxy variables fail closed. npm audit is disabled. There are no
 automatic upload hosts: ordinary package downloads use GET; publishing/audit
 uploads need an explicit method approval. One shipped data file is authoritative:
 `core/builder/network_allowlist.json`. Project owner extras add exact hosts, with
 optimistic revision and mutation-ledger replay; wildcards are not supported.
+
+## Local ports of one command
+
+A command may start a server and talk to it, over TCP on 127.0.0.1 or ::1, ports 1024 and up.
+`deploy/runtime/lib/worker.py:local_port_rules` adds the chain `local` beside the chain
+`worker`, which stays exactly the policy that the update checks (`upgrade_hooks.c5_egress`).
+Both ends are checked:
+
+- A new connection must come from the worker's account and group. It gets a mark. Bob's own
+  ports are refused at once: PostgreSQL, Redis, Qdrant, the embedder, every person's core,
+  gateway and bridge, and the internet filters.
+- Every answer in a marked connection must come from the same account and group. A listener of
+  the system, of Bob or of another person is therefore never reached, whatever its port. It
+  gets the first packet of a connection and nothing after it; the command sees a timeout.
+
+One account runs one command at a time and everything it started ends with it. Two other
+programs share that account: a model turn may not listen (`SystemCallFilter=~listen` in
+`bob-claude-turn@.service`), and `claude auth login`, which waits on a local port, runs with
+the group `nogroup`. On a kernel without connection marks only the local ports are missing;
+`policy.json` then says `"local_ports": false`. Proof: `deploy/runtime/tests/workshop_acceptance.py`.
+
+## Codex, MCP and sign-in
 
 `profiles.codex` separately permits only HTTPS CONNECT to `api.openai.com`,
 `chatgpt.com` and `auth.openai.com`. The packaged native `gpt` profile is created
@@ -44,7 +68,7 @@ they do not inherit the worker network restriction. The core HTTP transport's
 refresh runs as the service account, while a CLI job's refresh uses its normal
 Codex job lease. These paths are unchanged.
 
-Codex 0.166.0 device-login support for authenticated HTTPS_PROXY remains a live
+Codex 0.180.0 device-login support for authenticated HTTPS_PROXY remains a live
 runtime check. Run `bob-model openai-login setupwin` as Linux root after copying
 the changes and restarting the proxy. The real sign-in completion has not been
 run in the Windows sandbox. A separate root-only Linux boundary check without

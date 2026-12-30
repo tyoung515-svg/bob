@@ -33,6 +33,16 @@ def mock_redis():
         yield client
 
 
+@pytest.fixture(autouse=True)
+def pc_app_on_this_machine(monkeypatch):
+    """The older PC tests cover Bob and the PC app on one machine. Tests of the server connection undo this."""
+    from core.execution import pc_link
+    monkeypatch.setattr(pc_link, 'server_install', lambda: False)
+    pc_link.LIVE.clear()
+    yield
+    pc_link.LIVE.clear()
+
+
 def pytest_collection_modifyitems(config, items):
     """Skip ``@pytest.mark.integration`` tests unless ``-m integration`` is passed.
 

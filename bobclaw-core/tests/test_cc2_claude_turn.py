@@ -235,6 +235,12 @@ async def test_late_and_repeated_requests_are_refused(rig):
     assert rig.links[0].responses[-1]['error']['message'] == 'turn_ended'
     assert any(kind == 'bridge_refused' for _, kind, _ in rig.records)
     assert not rig.effects
+    # What a newer CLI asks and Bob does not have stays between the two: no failed step in the chat.
+    seen = []
+    turn.emit = seen.append
+    await turn.refuse('new', 'unknown_method')
+    assert rig.links[0].responses[-1]['error'] == {'code': -32601, 'message': 'unknown_method'}
+    assert seen == []
 
 
 @pytest.mark.asyncio

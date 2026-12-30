@@ -395,7 +395,7 @@ def guide_text(face_registry, visible):
     names = ['workflow.controllers','workflow.turn_seconds','workflow.tool_rounds',
              'workflow.parallelism','worker.slots.effective','question.chars','question.wait',
              'approval.live_wait','approval.unparked_wait',
-             'workflow.proposal_ttl','workflow.child_depth','workflow.wait_capacity','builder.approval_wait','builder.command_default','builder.command_max',
+             'workflow.proposal_ttl','workflow.child_depth','workflow.wait_capacity','builder.approval_wait','builder.command_default','builder.command_max','builder.output',
              'worker.queue_principal','worker.queue_lane','chat.rounds.default', *observations]
     entries = {e['name']:e for group in groups.values() for e in group}
     # A value this process cannot read is left out, never printed as a guess.

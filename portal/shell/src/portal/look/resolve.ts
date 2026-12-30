@@ -260,21 +260,6 @@ export function agentMark(look: Look, id: string, name: string) {
   const letters = a.letters?.trim() || initials(a.name || name);
   return {letters:look.shape.disc === 'one' ? [...letters][0] : letters};
 }
-// Rotate the accent in sixths of a turn. A channel cycle is 120 degrees,
-// and reflecting all channels about their midpoint adds 180 degrees.
-export function initialStyle(action: string, hue: number) {
-  let channels = rgb(action);
-  if (Math.max(...channels)-Math.min(...channels) < 48) {
-    channels = rgb(mix(action,recommended.colors.light.action,65));
-  }
-  const sum = Math.max(...channels)+Math.min(...channels);
-  const fill = '#' + channels.map((_,i) => {
-    const channel = channels[(i+hue)%3];
-    return (hue%2 ? sum-channel : channel).toString(16).padStart(2,'0');
-  }).join('');
-  return {backgroundColor:fill,color:ink_for(fill)};
-}
-
 const words = ['ink/canvas','ink/raised','muted/canvas','link/canvas','actionInk/action','attentionInk/attentionFill','dangerInk/danger',
   'ink/panel','faint/canvas','suggest/panel','attention/canvas','good/canvas','warning/canvas','danger/canvas','ink/attentionTint','muted/actionTint',
   'userBubbleInk/userBubble','markInk/mark','highlightInk/highlight','liveInk/live','failInk/fail'];

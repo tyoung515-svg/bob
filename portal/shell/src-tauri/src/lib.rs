@@ -25,6 +25,15 @@ mod pc_sign;
 mod pc_policy;
 mod pc_execute;
 mod pc_text;
+mod pc_screen;
+mod pc_link;
+mod pc_apps;
+mod pc_files;
+mod pc_changed;
+mod page;
+mod site;
+#[cfg(not(windows))]
+mod pc_unix;
 #[cfg(unix)]
 mod portal_unix;
 #[cfg(not(windows))]
@@ -42,6 +51,7 @@ pub const LOCAL_COMMANDS: &[&str] = &[
     "ide_list_dir",
     "ide_read_file",
     "ide_write_file",
+    "ide_files_changed",
     "ide_git_status",
     "ide_git_head",
     "ide_term_open",
@@ -52,6 +62,7 @@ pub const LOCAL_COMMANDS: &[&str] = &[
     "store_save",
     "library_launch",
     "calendar_notify",
+    "menu_colors",
     "local_auth_status",
     "runtime_status",
     "runtime_upgrade_status",
@@ -64,6 +75,9 @@ pub const LOCAL_COMMANDS: &[&str] = &[
     "pc_decide",
     "pc_set_mode",
     "pc_revoke",
+    "pc_link_get",
+    "pc_link_set",
+    "pc_undo",
     "runtime_install",
     "runtime_add_lane",
     "runtime_embedder_status",
@@ -113,6 +127,19 @@ pub const LOCAL_COMMANDS: &[&str] = &[
     "local_model_card",
     "local_model_page",
     "local_opendeck_scan",
+    "site_open",
+    "site_place",
+    "site_go",
+    "site_close",
+    "site_forget",
+    "page_open",
+    "page_stamp",
+    "page_close",
+    "page_link",
+    "page_window",
+    "page_answer",
+    "page_info",
+    "page_save",
 ];
 
 #[cfg(not(windows))]
@@ -197,6 +224,14 @@ fn slice_shutdown(window: tauri::WebviewWindow, state: State<ShellState>) -> Res
     Ok(())
 }
 
+/// For open-bob.sh: this program works. Written at the first call that comes from the drawn page, so its window is
+/// there and shows something. A new version that never gets this far is taken back.
+#[cfg(not(windows))]
+fn opened() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| { let _ = std::fs::write(portal::data_root().join("opened"), std::process::id().to_string()); });
+}
+
 #[cfg(not(windows))]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -204,11 +239,17 @@ pub fn run() {
     let Some(instance) = instance::Instance::acquire(&portal::data_root())
         .expect("Could not open Bob’s data folder.") else { return };
     tauri::Builder::default()
-        .setup(move |_app| {
+        .setup(move |app| {
             #[cfg(target_os = "linux")]
-            instance.listen(_app.handle().clone());
+            instance.listen(app.handle().clone());
+            static CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            page::ready(app.handle());
+            pc::start_background_poll(app.state::<std::sync::Arc<portal::PortalState>>().inner().clone(), &CLOSING);
             Ok(())
         })
+        .plugin(page::plugin())
+        .register_asynchronous_uri_scheme_protocol(page::SCHEME, page::serve)
+        .on_page_load(page::loaded)
         .manage(std::sync::Arc::new(portal::PortalState::default()))
         .manage(Mutex::new(None::<bridge::SliceStdin>) as ShellState)
         .manage(functional::AppState::default())
@@ -247,6 +288,7 @@ pub fn run() {
                 ide::ide_list_dir,
                 ide::ide_read_file,
                 ide::ide_write_file,
+                ide::ide_files_changed,
                 ide::ide_git_status,
                 ide::ide_git_head,
                 ide::ide_term_open,
@@ -257,6 +299,7 @@ pub fn run() {
                 local_store::store_save,
                 local_store::library_launch,
                 local_store::calendar_notify,
+                local_store::menu_colors,
                 local_store::local_auth_status,
                 runtime::runtime_status,
                 runtime::runtime_upgrade_status,
@@ -269,6 +312,9 @@ pub fn run() {
                 pc::pc_decide,
                 pc::pc_set_mode,
                 pc::pc_revoke,
+                pc_link::pc_link_get,
+                pc_link::pc_link_set,
+                pc_link::pc_undo,
                 runtime::runtime_install,
                 runtime::runtime_add_lane,
                 runtime::runtime_embedder_status,
@@ -317,18 +363,31 @@ pub fn run() {
                 local_install::local_engine_download_page,
                 local_card::local_model_card,
                 local_card::local_model_page,
-                local_linked::local_opendeck_scan
+                local_linked::local_opendeck_scan,
+                site::site_open,
+                site::site_place,
+                site::site_go,
+                site::site_close,
+                site::site_forget,
+                page::page_open,
+                page::page_stamp,
+                page::page_close,
+                page::page_link,
+                page::page_window,
+                page::page_answer,
+                page::page_info,
+                page::page_save
             ];
             move |invoke: tauri::ipc::Invoke| {
                 let command = invoke.message.command().to_owned();
+                if !page::may_call(invoke.message.webview_ref().label(), &command) {
+                    invoke.resolver.reject("only Bob's own window may do this");
+                    return true;
+                }
+                // main.tsx makes these two before anything is drawn.
+                if invoke.message.webview_ref().label() == "main" && !matches!(command.as_str(), "menu_colors" | "app_developer_mode") { opened(); }
                 if !portal::PORTAL_COMMANDS.contains(&command.as_str()) {
                     return local_handler(invoke);
-                }
-                if invoke.message.webview_ref().label() != "main" {
-                    invoke
-                        .resolver
-                        .reject("only the main webview may invoke portal commands");
-                    return true;
                 }
                 let args = match invoke.message.payload() {
                     tauri::ipc::InvokeBody::Json(value) => value.clone(),
@@ -358,7 +417,10 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                // One left open would keep Bob running with no window.
+                site::end_all(window.app_handle());
                 runtime::cancel_model_login();
+                pc_link::close();
                 window
                     .state::<std::sync::Arc<portal::PortalState>>()
                     .inner()
@@ -383,7 +445,7 @@ mod local_command_tests {
         source.split(concat!("tauri::", "generate_handler![")).skip(1)
             .flat_map(|handler| handler.split_once(']').expect("handler list must close").0.split(','))
             .map(str::trim)
-            .filter(|entry| entry.starts_with("ide::") || entry.starts_with("local_store::") || entry.starts_with("local_engines::") || entry.starts_with("crate::local_engines::") || entry.starts_with("local_run::") || entry.starts_with("crate::local_run::") || entry.starts_with("local_relay::") || entry.starts_with("crate::local_relay::") || entry.starts_with("local_bench::") || entry.starts_with("crate::local_bench::") || entry.starts_with("local_install::") || entry.starts_with("crate::local_install::") || entry.starts_with("local_linked::") || entry.starts_with("crate::local_linked::") || entry.starts_with("local_card::") || entry.starts_with("crate::local_card::") || entry.starts_with("runtime::") || entry.starts_with("self_repair::") || entry.starts_with("crate::self_repair::") || entry.starts_with("pc::") || entry.starts_with("crate::pc::"))
+            .filter(|entry| entry.starts_with("ide::") || entry.starts_with("local_store::") || entry.starts_with("local_engines::") || entry.starts_with("crate::local_engines::") || entry.starts_with("local_run::") || entry.starts_with("crate::local_run::") || entry.starts_with("local_relay::") || entry.starts_with("crate::local_relay::") || entry.starts_with("local_bench::") || entry.starts_with("crate::local_bench::") || entry.starts_with("local_install::") || entry.starts_with("crate::local_install::") || entry.starts_with("local_linked::") || entry.starts_with("crate::local_linked::") || entry.starts_with("local_card::") || entry.starts_with("crate::local_card::") || entry.starts_with("runtime::") || entry.starts_with("self_repair::") || entry.starts_with("crate::self_repair::") || entry.starts_with("pc::") || entry.starts_with("crate::pc::") || entry.starts_with("pc_link::") || entry.starts_with("crate::pc_link::") || entry.contains("site::") || entry.contains("page::"))
             .map(|entry| entry.rsplit("::").next().unwrap())
             .collect()
     }
@@ -400,13 +462,31 @@ mod local_command_tests {
     }
 
     #[test]
+    fn websites_and_pages_check_the_window_before_anything_else() {
+        for source in [include_str!("site.rs"), include_str!("page.rs")] {
+            for command in source.split(concat!("#[tauri::", "command]")).skip(1) {
+                let (signature, body) = command.split_once("fn ").unwrap().1.split_once(" {\n").unwrap();
+                let name = signature.split('(').next().unwrap();
+                let check = if matches!(name, "page_info" | "page_save" | "page_link" | "page_close") { format!("allowed(&window, \"{name}\")?;") } else { "crate::runtime::main_window(&window)?;".into() };
+                assert!(signature.contains("window: WebviewWindow"), "{name}");
+                assert!(body.trim_start().starts_with(&check), "{name}");
+            }
+        }
+        for (source, shell) in [(include_str!("lib.rs"), "Linux"), (include_str!("windows.rs"), "Windows")] {
+            let handler = source.split_once("let command").unwrap().1.split_once(';').unwrap().1.trim_start();
+            assert!(handler.starts_with("if !page::may_call(") || handler.starts_with("if !crate::page::may_call("), "{shell}: {}", &handler[..60]);
+        }
+        assert_eq!(serde_json::from_str::<serde_json::Value>(include_str!("../capabilities/default.json")).unwrap()["windows"], serde_json::json!(["main"]));
+    }
+
+    #[test]
     fn every_local_command_is_registered_on_linux_and_windows() {
         let expected: BTreeSet<_> = LOCAL_COMMANDS.iter().copied().collect();
         assert_eq!(expected.len(), LOCAL_COMMANDS.len(), "duplicate local command");
         assert_eq!(handler_commands(include_str!("lib.rs")), expected, "Linux handlers");
         assert_eq!(handler_commands(include_str!("windows.rs")), expected, "Windows handlers");
 
-        let declared: BTreeSet<_> = [include_str!("ide.rs"), include_str!("local_store.rs"), include_str!("runtime.rs"), include_str!("self_repair.rs"), include_str!("pc.rs"), include_str!("local_engines.rs"), include_str!("local_run.rs"), include_str!("local_relay.rs"), include_str!("local_bench.rs"), include_str!("local_install.rs"), include_str!("local_linked.rs"), include_str!("local_card.rs")]
+        let declared: BTreeSet<_> = [include_str!("ide.rs"), include_str!("local_store.rs"), include_str!("runtime.rs"), include_str!("self_repair.rs"), include_str!("pc.rs"), include_str!("pc_link.rs"), include_str!("local_engines.rs"), include_str!("local_run.rs"), include_str!("local_relay.rs"), include_str!("local_bench.rs"), include_str!("local_install.rs"), include_str!("local_linked.rs"), include_str!("local_card.rs"), include_str!("site.rs"), include_str!("page.rs")]
             .into_iter()
             .flat_map(|source| source.split("#[tauri::command").skip(1))
             .map(|command| {
@@ -433,7 +513,7 @@ mod local_command_tests {
         let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         let policy = config["app"]["security"]["csp"].as_str().unwrap();
         let directives: BTreeSet<_> = policy.split(';').map(str::trim).collect();
-        for rule in ["default-src 'none'", "script-src 'self'", "connect-src ipc: http://ipc.localhost", "worker-src 'self'", "frame-src 'self'", "object-src 'none'", "base-uri 'none'", "form-action 'none'"] {
+        for rule in ["default-src 'none'", "script-src 'self'", "connect-src ipc: http://ipc.localhost", "worker-src 'self'", "frame-src 'self' bobpage: http://bobpage.localhost", "object-src 'none'", "base-uri 'none'", "form-action 'none'"] {
             assert!(directives.contains(rule), "missing {rule}");
         }
         assert!(!policy.contains("unsafe-eval") && !policy.contains("https:") && !policy.contains("ws:"));

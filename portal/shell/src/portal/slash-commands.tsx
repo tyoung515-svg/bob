@@ -24,6 +24,10 @@ export type CommandNotice = {
   choices?: CommandChoice[];
   chosen?: boolean;
   details?: string;
+  /** When it was typed, and after which message or during which reply. */
+  at: number;
+  after?: string;
+  request?: string;
 };
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -126,7 +130,7 @@ export function SlashCommandNotice({ notice, pro, busy, onChoice }: {
 }) {
   return <section className="slash-command-notice" aria-label="Command">
     <div role="status">
-      <small>Command</small>
+      <small className="sr-only">Command</small>
       <code>{notice.text}</code>
       <p>{notice.reply}</p>
     </div>

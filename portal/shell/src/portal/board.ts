@@ -47,7 +47,7 @@ export function shiftColumn(column: Column, by: number): Column | null {
 export function boardSummary(board: Board, projects: Project[]): string {
   return COLUMNS.map((column) => {
     const cards = cardsIn(board, projects, column.id);
-    const lines = cards.map((project) => `- ${project.name}${project.description ? `: ${project.description.split('\n')[0].slice(0, 140)}` : ''}`);
+    const lines = cards.map((project) => `- ${project.name}${project.priority ? ` (${project.priority} priority)` : ''}${project.description ? `: ${project.description.split('\n')[0].slice(0, 140)}` : ''}`);
     return `## ${column.label}\n${lines.length ? lines.join('\n') : '- (empty)'}`;
   }).join('\n');
 }

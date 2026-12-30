@@ -1,5 +1,5 @@
 // GL12: real PortalApp, shared approvals/questions, one sequential stream.
-const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const assert=require('node:assert/strict');
 const {JSDOM}=require('jsdom');
 const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost',pretendToBeVisual:true});
 for(const k of ['window','document','HTMLElement','Event','MouseEvent','KeyboardEvent','CustomEvent','localStorage'])global[k]=dom.window[k];
@@ -186,10 +186,5 @@ async function finish(c,request,text='Builder tool results:\nfs_write: exit code
   localStorage.setItem(managedKey('scope'),JSON.stringify([{...sample,report:'sending',reportDispatched:false}]));assert.equal(readManaged('scope')[0].report,'pending','closing before report dispatch preserves the manual send');
   reset('simple');await mount();const same=await start();const sameText=`Builder report: Build Dayline\nsession: ${same}\noutcome: finished\nsteps: 0 (0 failed)\n--- report ---\nBuilder tool results:\nfs_write: exit code 0`;
   history.a.push(row('earlier-identical','user',sameText));await finish(same,'r1');assert.equal(sends().length,2,'an identical report from an older run does not suppress this dispatch');await unmount();
-  // Execute the exact native shim before unguarded document code in an opaque origin.
-  const native=fs.readFileSync(path.join(__dirname,'../src-tauri/src/portal.rs'),'utf8');
-  const shim=/const PREVIEW_STORAGE_SHIM: &str = r#"([\s\S]*?)"#;/.exec(native)[1];
-  const page=new JSDOM('<!doctype html>'+shim+`<script>localStorage.setItem('key',12);sessionStorage.x='yes';window.result=[localStorage.getItem('key'),localStorage.length,localStorage.key(0),sessionStorage.x];</script>`,{runScripts:'dangerously'});
-  assert.deepEqual([...page.window.result],['12',1,'key','yes']);assert.equal(page.window.localStorage.getItem('absent'),null);page.window.localStorage.clear();assert.equal(page.window.localStorage.length,0);page.window.close();
-  console.log('GL12 UI: PASS (Assistant/Planner Simple/Pro managed dispatch/navigation and invalid-origin refusal, shared decisions, report contract/dedup/reload/interruption, follow-up, manual mode, pre-question text, single final, opaque-origin storage)');
+  console.log('GL12 UI: PASS (Assistant/Planner Simple/Pro managed dispatch/navigation and invalid-origin refusal, shared decisions, report contract/dedup/reload/interruption, follow-up, manual mode, pre-question text, single final)');
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{if(root)await unmount();global.setTimeout=originalTimeout;global.clearTimeout=originalClear;dom.window.close();});

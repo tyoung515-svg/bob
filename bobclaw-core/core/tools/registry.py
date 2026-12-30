@@ -20,13 +20,13 @@ from langchain_core.tools import BaseTool, tool
 from core import owner_clock
 from core.mcp.client import get_mcp_tools as _get_mcp_tools
 from core.tools.conv_tools import conv_expand, conv_search, conversations_find, conversations_read
-from core.tools.memory_tools import memory_recall, memory_save, memory_retire, memory_correct
+from core.tools.memory_tools import memory_recall, memory_notebook, memory_save, memory_retire, memory_correct
 from core.tools.projects import create_project
 from core.tools.teams_tool import create_team, list_backends
 from core.tools.work import work_catalog, work_recipe_save, work_prepare, work_start, work_status, work_cancel, work_team_save, work_team_start, work_run_status, work_run_cancel
 from core.tools.ask import ask_operator
 from core.tools.builder_tools import BUILDER_TOOLS
-from core.tools.pc_tools import PC_TOOLS
+from core.tools.pc_tools import PC_TOOLS, pc_open_app
 from core.tools.web import web_fetch, web_search
 from core.tools.workflows import WORKFLOW_TOOLS
 from core.tools.wakes import WAKE_TOOLS
@@ -197,6 +197,7 @@ NATIVE_TOOLS: dict[str, Callable] = {
     "create_team": create_team,
     "memory_save": memory_save,
     "memory_recall": memory_recall,
+    "memory_notebook": memory_notebook,
     "memory_retire": memory_retire,
     "memory_correct": memory_correct,
     "conv_expand": conv_expand,
@@ -222,7 +223,9 @@ def get_tools(allowed: list[str]) -> list[Callable]:
     Unknown IDs are silently ignored — they may belong to MCP servers (P1)
     or future native tools that are not loaded in this process.
     """
-    return [t for name, t in NATIVE_TOOLS.items() if name in allowed]
+    # Who may show things in Bob's window also opens programs by name.
+    own = {"pc_open": pc_open_app} if "pc_window" in allowed else {}
+    return [own.get(name, t) for name, t in NATIVE_TOOLS.items() if name in allowed]
 
 
 def registered_tool_names() -> set[str]:

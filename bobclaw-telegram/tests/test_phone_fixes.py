@@ -104,6 +104,17 @@ async def test_builder_result_updates_original_card_without_second_announcement(
 
 
 @pytest.mark.asyncio
+async def test_a_step_that_nobody_was_asked_about_sends_nothing(state):
+    send=AsyncMock(return_value=NS(message_id=42))
+    announcer=Announcer(state,NS(),send,'decide')
+    for name,execution in (('shell_run','running'),('shell_run','completed'),('changes_undo','running'),('changes_undo','completed')):
+        await announcer.deliver(1,{'kind':'builder','id':name,'data':{'summary':name,'status':'allowed','execution_state':execution}})
+    assert send.await_count==0
+    await announcer.deliver(1,{'kind':'builder','id':'asks','data':{'summary':'Run the checks.','status':'pending'}})
+    assert send.await_count==1
+
+
+@pytest.mark.asyncio
 async def test_workflow_reply_preview_edits_silently_and_announces_completion_once(state):
     send=AsyncMock(return_value=NS(message_id=42))
     announcer=Announcer(state,NS(),send,'decide')

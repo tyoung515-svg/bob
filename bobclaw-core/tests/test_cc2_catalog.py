@@ -19,7 +19,8 @@ async def test_unknown_auth_status_fences_next_turn_and_catalog(lane, monkeypatc
 @pytest.mark.asyncio
 async def test_reported_model_and_subscription_metadata_are_shown(lane, monkeypatch):
     configure(lane, BOB_LANE_BACKENDS='claude_code', CLAUDE_SIGNED_IN='true', CLAUDE_CODE_MODEL='sonnet')
-    monkeypatch.setattr(lc, 'claude_observations', lambda lane: {'models': {'sonnet': 'claude-sonnet-full'}})
+    monkeypatch.setattr(lc, 'claude_observations', lambda lane: {
+        'program': '2.1.358', 'models': {'sonnet': 'claude-sonnet-full'}})
     rows = await lc.catalog(SimpleNamespace(discover=AsyncMock(return_value=[])))
     row = rows[0]
     assert row['provider_reported_model'] == 'claude-sonnet-full'

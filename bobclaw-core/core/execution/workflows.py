@@ -385,7 +385,9 @@ class WorkflowService:
             return {'limits_registry':limits_catalog()}
         await self.seed(c, auth)
         return {'templates':[self.eligibility(await self.definition(c,auth,k,1)) for k in PREMADES],
-                'bindings':await self.runtime.bindings(auth), 'limits':await self.limits(auth),
+                # A service that is switched off is not offered; one that waits for setup is, with its reason.
+                'bindings':[b for b in await self.runtime.bindings(auth) if 'entitlement_lapsed' not in b['reasons']],
+                'limits':await self.limits(auth),
                 'review_policy': {'explanation': "The platform checks the review policy when a proposal is made. An unmet policy needs the owner's explicit same-model review choice, which is recorded."},
                 'available':self.runner_available, 'reasons':[] if self.runner_available else [UNAVAILABLE]}
 

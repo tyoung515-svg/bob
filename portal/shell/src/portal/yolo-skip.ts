@@ -1,7 +1,8 @@
 // "Don't show this again" for the yolo risk dialogs.
 // This only skips the app's own warning dialogs. The server still needs an active owner
 // session and the yolo acknowledgement, yolo still expires, and protected actions still ask.
-export type YoloKind = 'builder' | 'pc';
+// 'pc-bar' is the line at the top while Yolo is on: the owner may hide it. The mode beside the message box still says Yolo.
+export type YoloKind = 'builder' | 'pc' | 'pc-bar';
 
 const key = (kind: YoloKind, scope: string) => `bob:yolo-skip:v1:${kind}:${scope}`;
 

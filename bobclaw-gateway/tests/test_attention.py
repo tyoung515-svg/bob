@@ -49,7 +49,7 @@ async def test_waiting_only_adds_about(monkeypatch):
     assert cards['question']['says'] == 'ทำต่อไหม'
     expected = [
         dict(kind='pc', id='p', status='pending', summary='Read the hardware summary', conversation_id='c', at=5,
-             data=dict(summary='Read the hardware summary', details='Processor, graphics, memory, disk space and Windows version.',
+             data=dict(summary='Read the hardware summary', details='Processor, graphics, memory, disk space and operating system version.',
                        status='pending', agent='assistant', host='the enrolled Windows PC for this Bob lane',
                        expires_at=9999999999, app_only=False, needs_folder_scope=False, decidable=True, decision_channel=None)),
         dict(kind='approval', id='a', status='pending', conversation_id=None,
@@ -70,6 +70,8 @@ async def test_waiting_only_adds_about(monkeypatch):
              data=dict(files=files, proposal_digest='d', status='pending'), at=8.0),
         dict(kind='gate', id='g', summary='Continue?', status='pending', data=dict(wait, run_id='r', revision=2), at=3.0),
     ]
+    expected.sort(key=lambda item: item['at'])  # what has waited longest comes first
+    assert [item['id'] for item in items] == ['a', 'q', 'r', 'g', 'f', 'p', 'b', 'w', 'j']
     assert json.dumps(items).encode() == json.dumps(expected).encode()
 
 
@@ -107,7 +109,8 @@ async def test_look_approval_summary_does_not_quote_the_patch(phone_pc):
     assert card['about']['facts'] == [{'label': 'Changes', 'value': 'colours, custom styles'}]
     assert card['about']['says'] == details['note']
     assert 'private' not in json.dumps(card['about'])
-    assert card['data']['details'] == details
+    assert card['data']['details'] == {'Changes': 'colours, custom styles', 'Custom styles': 'private styles',
+                                       'Accent': 'private colour'}
 
 
 async def test_native_mode_decision_keeps_strict_desktop_fields(phone_pc):

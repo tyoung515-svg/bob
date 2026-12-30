@@ -32,13 +32,13 @@ ASSISTANT_TOOLS = frozenset("""
     workflow_run_report workflow_run_message workflow_run_stop workflow_run_notifications
     wake_timer_set wake_timer_list wake_timer_cancel pc_run pc_read pc_write pc_list pc_open
     pc_info pc_local pc_task_finish pipe_call bob_guide skill_list skill_view get_server_time
-    create_project list_backends create_team memory_save memory_recall memory_retire
+    create_project list_backends create_team memory_save memory_recall memory_notebook memory_retire
     memory_correct conv_expand conv_search conversations_find conversations_read web_fetch
-    web_search ask_operator result_read skill_manage pc_search pc_edit delegate
+    web_search ask_operator result_read skill_manage pc_search pc_edit delegate pc_window pc_files pc_close
     calc units datetime_calc count handoff_status
 """.split())
 ASSISTANT_CORE = frozenset("""
-    memory_save memory_recall memory_retire memory_correct bob_guide conv_search conv_expand
+    memory_save memory_recall memory_notebook memory_retire memory_correct bob_guide conv_search conv_expand
     ask_operator get_server_time skill_list skill_view bob_installation agents_models result_read
     delegate calc units datetime_calc count
 """.split())
@@ -180,6 +180,7 @@ async def test_all_52_tools_keep_arguments_and_outcome_in_both_modes(configured,
         return {'status': 'fixture_receipt', 'tool': name}
 
     monkeypatch.setitem(NATIVE_TOOLS, name, original.model_copy(update={'coroutine': receipt}))
+    monkeypatch.setattr('core.tools.registry.pc_open_app', NATIVE_TOOLS['pc_open'])
     token = timer_context.current.set({'fixture': True})
     try:
         results = []
@@ -248,7 +249,7 @@ async def test_dispatch_read_definition_validation_and_refusals(configured, monk
     assert ast.literal_eval(definitions) == {'project_read': tool_definition(NATIVE_TOOLS['project_read']),
                                              'fs_delete': denied}
     assert 'project_read: [catalog]' in guide and 'bob_tool_definitions' in guide
-    assert ast.literal_eval(install)['tool_surface']['catalog_count'] == 41
+    assert ast.literal_eval(install)['tool_surface']['catalog_count'] == 44
     assert [c.args for c in inspect.await_args_list] == [('project_read', {'project_id': 'fixture'}),
                                                         ('bob_installation', {})]
 
@@ -309,9 +310,10 @@ async def test_claude_exact_advertised_set_and_real_pc_wait(configured, monkeypa
                      timeout_s=5, request_key='tc1')
 
     def factory(**kwargs):
-        names = {'mcp__bob__' + name for name in ASSISTANT_CORE | HELPERS}
+        # The catalogued tools are advertised by name too; anything else is a different surface.
+        names = {'mcp__bob__' + name for name in ASSISTANT_TOOLS - WAKE_TOOL_NAMES | HELPERS}
         if mismatch:
-            names.add('mcp__bob__pc_run')
+            names.add('mcp__bob__shell_run')
         operations = [
             {'raw': {'type': 'system', 'subtype': 'init', 'tools': sorted(names)}},
             {'tools': [call('pc_run', arguments, dispatched=True)]},
@@ -335,7 +337,11 @@ async def test_claude_exact_advertised_set_and_real_pc_wait(configured, monkeypa
             MESSAGES, 'claude_code', 'assistant', events.append, model_override='sonnet')
     finally:
         pc_context.current.reset(token)
-    assert {t['name'] for t in links[0].value['tools']} == ASSISTANT_CORE | HELPERS
+    sent = {t['name']: t for t in links[0].value['tools']}
+    assert set(sent) == ASSISTANT_TOOLS - WAKE_TOOL_NAMES | HELPERS
+    listed = [t for name, t in sent.items() if name not in ASSISTANT_CORE | HELPERS]
+    assert all(t['description'] == 'See the catalog.' and t['inputSchema'] == {'type': 'object'} for t in listed)
+    assert len(json.dumps(listed)) < 6000
     assert links[0].responses[1]['result']['tools'] == links[0].value['tools']
     assert 'mcp__bob__bob_tool_call' in links[0].value['system']
     if mismatch:
@@ -378,3 +384,27 @@ async def test_dispatched_exception_still_stores_reply(configured, monkeypatch, 
     assert peer.results == ["Error executing 'project_read': fixture fault"]
     saved = [event.body async for event in log.replay()]
     assert len(saved) == 1 and saved[0]['assistant_response'] == 'Finished.'
+
+
+@pytest.mark.parametrize('backend', ['claude_code', 'openai_codex'])
+async def test_a_catalogued_tool_called_by_its_own_name_runs(configured, monkeypatch, backend):
+    """On 2026-12-29 the Claude command line answered three such calls itself with "No such tool available"."""
+    inspect = AsyncMock(return_value={'items': []})
+    monkeypatch.setattr('core.tools.inspection.call', inspect)
+    calls = [call('projects_list', {'limit': 5}), call('project_read', {}), call('fs_delete', {'path': 'x'})]
+    events = []
+    if backend == 'claude_code':
+        monkeypatch.setenv('BOB_EXECUTION_BOUNDARY', 'worker')
+        link = FakeLink([{'tools': [c]} for c in calls[:2]] + [{'text': 'Finished.'}])
+        monkeypatch.setattr('core.backends.claude_turn.ClaudeTurn', lambda **kwargs: ClaudeTurn(
+            **kwargs, connector=link.connect, recorder=lambda *a: None))
+    else:
+        peer = CodexPeer(monkeypatch, calls)
+    assert await execute._run_tool_loop(MESSAGES, backend, 'assistant', events.append, **(
+        {'model_override': 'sonnet'} if backend == 'claude_code' else {})) == 'Finished.'
+    inspect.assert_awaited_once_with('projects_list', {'offset': 0, 'limit': 5})
+    results = [e for e in events if e['type'] == 'tool_activity' and e['phase'] == 'result']
+    assert [(e['tool'], e['ok']) for e in results][:2] == [('projects_list', True), ('project_read', False)]
+    if backend == 'openai_codex':
+        assert 'Tool definition: ' in peer.results[1]  # a wrong argument gets the schema, as through the dispatcher
+        assert peer.results[2] == "Error: tool 'fs_delete' is not available"

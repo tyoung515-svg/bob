@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import uuid
 
+from core.schema import START_LOCK, installed
 from .models import Authority, ExecutionError, LOOP_TOPOLOGY, ROLES, TERMINAL, canonical, digest
 from .budgets import Budgets
 from .loop_store import LoopStore
@@ -38,7 +39,8 @@ EXECUTION_MIGRATIONS = ("2026-11-03_agent_runs.sql", "2026-11-03_agent_runs_loop
                           "2026-11-26_workflow_wakes.sql", "2026-11-30_pc_conversation_modes.sql",
                           "2026-12-13_parked_waits.sql", "2026-12-27_owner_looks.sql",
                           "2026-12-27_phone_link.sql", "2026-12-27_phone_retry.sql",
-                          "2026-12-27_work_1.sql", "2026-12-27_work_2.sql")
+                          "2026-12-27_work_1.sql", "2026-12-27_work_2.sql",
+                          "2026-12-29_pc_steps.sql", "2026-12-29_project_priority.sql")
 
 
 def decoded(value):
@@ -78,9 +80,11 @@ class Store(Budgets, LoopStore, Grants, Policies, FailureStore, WorkflowStore):
 
     async def initialize(self):
         async with self.transaction(exclusive_grants=True) as conn:
-            await conn.execute("SELECT pg_advisory_xact_lock($1::bigint)", 0x424F42534348454D)
-            for name in EXECUTION_MIGRATIONS:
-                await conn.execute(MIGRATION.with_name(name).read_text(encoding="utf-8"))
+            await conn.execute("SELECT pg_advisory_xact_lock($1::bigint)", START_LOCK)
+            files = [MIGRATION.with_name(name) for name in EXECUTION_MIGRATIONS]
+            if not await installed(conn, *files):
+                for path in files:
+                    await conn.execute(path.read_text(encoding="utf-8"))
             await self.wf_recover_leases(conn)
 
     async def available(self):

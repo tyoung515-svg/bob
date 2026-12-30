@@ -1,6 +1,7 @@
 """Vouched core commands and production lifecycle wiring."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import os
@@ -16,10 +17,43 @@ from .store import Store
 from .workbench import capabilities as work_capabilities
 
 SERVICE_KEY = web.AppKey("durable_execution", Admission)
-EXECUTOR_KEY = web.AppKey("durable_executor", Executor)
-RETENTION_KEY = web.AppKey("builder_versions", object)
-PARKING_KEY = web.AppKey("parked_waits_sweep", object)
+STARTUP_KEY = web.AppKey("startup", object)
 router = web.RouteTableDef()
+log = logging.getLogger(__name__)
+PAUSE, LONGEST = 2, 15  # An update waits 120 s for a new version before it goes back.
+
+
+class Startup:
+    """The parts that are not open yet, in order, and what runs once they are."""
+
+    def __init__(self, **parts):
+        self.waiting, self.tasks, self.executor = parts, [], None
+
+    async def open(self):
+        """Open part after part; stop at the first that fails, because the next ones need it."""
+        while self.waiting:
+            name = next(iter(self.waiting))
+            try:
+                await self.waiting[name]()
+            except Exception:
+                log.exception("The %s could not be opened; it is tried again until it works", name)
+                return False
+            del self.waiting[name]
+        return True
+
+    async def keep_opening(self):
+        pause = PAUSE
+        while True:
+            await asyncio.sleep(pause)
+            if await self.open():
+                log.info("Everything is open now")
+                return
+            pause = min(pause * 2, LONGEST)
+
+
+def not_open(app):
+    startup = app.get(STARTUP_KEY)
+    return list(startup.waiting) if startup else []
 
 
 def lane_id():
@@ -132,19 +166,31 @@ async def command(request):
             result = await WorkflowService(service).command(auth, op, args)
         elif op.startswith('pc.'):
             from .pc import PC
-            if op == 'pc.pending' and not (set(args) - {'mode_sync'}) and auth.token_type == 'portal' and auth.actor == auth.owner and not auth.channel_principal:
+            if op == 'pc.pending' and not (set(args) - {'mode_sync', 'link', 'wait_s', 'cursor'}) and auth.token_type == 'portal' and auth.actor == auth.owner and not auth.channel_principal:
                 from core.install_profile import record_pc_poll
                 record_pc_poll(auth.lane, auth.owner)
             result = await PC(service.store.pool).command(auth, op, args)
         elif op.startswith("builder.") or op == 'workspace.browse':
             if not owner_mapping(auth.owner):
                 raise ExecutionError('not_found',404)
+            if 'storage' in not_open(request.app):
+                # Opening it marks what was cut off by the last stop; nothing new may run before that.
+                raise ExecutionError('execution_storage_unavailable',503)
             from core.builder.service import Builder
             from core.portal_resources import ResourceError
             try:
                 result = await Builder(service.store.pool).command(auth, op, args)
             except ResourceError as exc:
                 raise ExecutionError(exc.code,exc.status) from None
+        elif op.startswith('files.'):
+            from core.portal_resources import ResourceError, project_folders
+            from core.tool_jobs.service import lane_root
+            if auth.token_type != 'portal':  # The gateway lets only the person's own apps in.
+                raise ExecutionError('not_found', 404)
+            try:
+                result = await project_folders(service.store.pool, lane_root(), auth.owner, auth.scope, op, args)
+            except ResourceError as exc:
+                raise ExecutionError(exc.code, exc.status) from None
         elif op.startswith("work."):
             if not owner_mapping(auth.owner):
                 raise ExecutionError("not_found",404)
@@ -290,7 +336,10 @@ async def command(request):
             only(resource, {"project_id", "grant_id", "conversation_id", "approval_id", "requested_mode"})
             if 'requested_mode' in resource and args['operation'] != 'builder.mode.set':
                 raise ExecutionError('invalid_args')
-            await check_resources(service.store.pool, auth, {k:v for k,v in resource.items() if k != 'requested_mode'})
+            from core.builder.store import NEW_CHATS
+            new_chats = args['operation'] == 'builder.mode.set' and resource.get('conversation_id') == NEW_CHATS
+            await check_resources(service.store.pool, auth, {k:v for k,v in resource.items() if k != 'requested_mode'
+                                                             and not (new_chats and k == 'conversation_id')})
             if args['operation'] == 'builder.network.set':
                 from core.builder.service import Builder
                 only(resource,{'project_id'})
@@ -305,7 +354,7 @@ async def command(request):
                 result = await builder.command(auth,read_op,{k:v for k,v in resource.items() if k != 'requested_mode'})
                 if read_op == 'builder.mode.get':
                     result['requested_mode'] = resource.get('requested_mode')
-                    result['display'] = mode_display(result['mode'],resource.get('requested_mode'))
+                    result['display'] = mode_display(result['mode'],resource.get('requested_mode'),new_chats=new_chats)
             elif "grant_id" in resource:
                 result = await service.store.get_grant(auth, resource["grant_id"])
             elif args['operation']=='work.workspace.create':
@@ -343,7 +392,7 @@ async def command(request):
         if request.match_info['operation'].startswith('agents.models.'):
             from core.agent_models import SENTENCES
             return web.json_response({'error':{'code':'agent_models_unavailable','detail':SENTENCES['agent_models_unavailable']}},status=503)
-        logging.getLogger(__name__).exception("Durable command unavailable")
+        log.exception("Durable command unavailable")
         return web.json_response({"error": {"code": "execution_storage_unavailable"}}, status=503)
 
 
@@ -362,15 +411,6 @@ async def initialize(app, pool, local_router):
     service = Admission(store, models)
     service.enabled = False
     app[SERVICE_KEY] = service
-    try:
-        await store.initialize()
-        from core.builder.restore import recover_interrupted
-        await recover_interrupted(pool, lane_id())
-        from . import chat_records
-        chat_records.POOL = pool
-    except Exception:
-        logging.getLogger(__name__).exception("Durable storage unavailable; start/resume disabled")
-        return
 
     # Model and resource authority is rechecked on recovery and every dispatch.
     original_revalidate = service.revalidate
@@ -386,39 +426,46 @@ async def initialize(app, pool, local_router):
         await original_revalidate(row)
 
     service.revalidate = revalidate
-    executor = Executor(store, service, Dispatcher())
-    app[EXECUTOR_KEY] = executor
-    executor.start()
+    from core.worker import mode
+    parts = {"storage": lambda: open_storage(pool, service, startup)}
+    if mode() == "worker":
+        parts["worker queue"] = open_queue
+    app[STARTUP_KEY] = startup = Startup(**parts)
+    if not await startup.open():
+        startup.tasks.append(asyncio.create_task(startup.keep_opening(), name="keep-opening"))
+
+
+async def open_storage(pool, service, startup):
+    from core.builder.restore import recover_interrupted
+    from core.builder.retention import daily
+    from core.worker import mode
+    from . import chat_records, parking, policy as owner_policy
+    # Only these two can fail, so a second try never starts anything twice.
+    await service.store.initialize()
+    await recover_interrupted(pool, service.store.lane)
+    chat_records.POOL = owner_policy.POOL = pool
+    startup.executor = Executor(service.store, service, Dispatcher())
+    startup.executor.start()
     service.enabled = True
     # O1: parked approvals, questions and PC requests: deadlines and owed wakes.
-    import asyncio as _asyncio
-    from . import parking
-    app[PARKING_KEY] = _asyncio.create_task(parking.run_sweeper(pool, lane_id()), name="parked-waits-sweep")
-    from . import policy as owner_policy
-    owner_policy.POOL = pool
-    from core.worker import mode
-    if mode() == 'worker':
-        import asyncio
-        from core.builder.retention import daily
-        app[RETENTION_KEY] = asyncio.create_task(daily(pool, lane_id()), name='builder-versions-cleanup')
-        from core.worker.client import queue_bridge
-        # Reconnect recovery does not depend on a new child execution request.
-        try:
-            bridge = await asyncio.to_thread(queue_bridge)
-            await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(bridge.ready)),timeout=15)
-        except Exception:
-            logging.getLogger(__name__).exception('Worker queue unavailable; child dispatch disabled')
+    startup.tasks.append(asyncio.create_task(parking.run_sweeper(pool, service.store.lane), name="parked-waits-sweep"))
+    if mode() == "worker":
+        startup.tasks.append(asyncio.create_task(daily(pool, service.store.lane), name="builder-versions-cleanup"))
+
+
+async def open_queue():
+    """Reconnect recovery does not depend on a new child execution request."""
+    from core.worker.client import queue_bridge
+    bridge = await asyncio.to_thread(queue_bridge)
+    await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(bridge.ready)), timeout=15)
 
 
 async def cleanup(app):
-    for key in (PARKING_KEY, RETENTION_KEY):
-        sweeper = app.get(key)
-        if sweeper is not None:
-            sweeper.cancel()
-            import asyncio as _asyncio
-            await _asyncio.gather(sweeper, return_exceptions=True)
-    if app.get(EXECUTOR_KEY):
-        await app[EXECUTOR_KEY].close()
-    import asyncio
+    if startup := app.get(STARTUP_KEY):
+        for task in startup.tasks:
+            task.cancel()
+        await asyncio.gather(*startup.tasks, return_exceptions=True)
+        if startup.executor:
+            await startup.executor.close()
     from core.worker.client import close_queues
     await asyncio.to_thread(close_queues)

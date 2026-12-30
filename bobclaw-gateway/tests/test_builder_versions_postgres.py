@@ -38,14 +38,15 @@ async def test_preview_stale_restore_and_legacy_rollback(builder):
     (h.root/'new').touch()
     card = (await tool(h,'checkpoint_restore',checkpoint_id='legacy'))['approval']
     assert card['detail']['restore']['counts'] == {'change':1,'appear':1,'disappear':1}
-    assert {f['value'] for f in card['about']['facts']} == {'1 new file goes away: new','1 file comes back: deleted','1 file changes: file'}
+    assert {f['value'] for f in card['about']['facts']} == {'1 new file goes away: new','1 file comes back: deleted','1 file changes: file',
+        'Not made in that reply, but they change or go away too: file, new'}
     path.write_bytes(b'owner')
     (h.root/'new-after-preview').touch()
     result = await h.service.approve(h.owner,dict(approval_id=card['approval_id'],
                                                 decision='allow_once',request_key='stale'))
     assert result['result']['error']['code'] == 'builder_preimage_changed'
     assert path.read_bytes() == b'owner' and (h.root/'new').exists() and not h.calls
-    await mode(h,'auto')
+    await mode(h,'yolo',yolo_acknowledged=True)
     token = turn_id.set('one')
     try:
         restored = await tool(h,'checkpoint_restore',checkpoint_id='legacy')
@@ -79,8 +80,9 @@ async def test_no_git_keeps_edits_and_requires_command_decision(builder, monkeyp
         assert (await task)['status']=='denied' and len(h.calls)==1
 
 
-async def test_project_fence_and_per_reply_warning(builder):
+async def test_project_fence_and_per_reply_warning(builder,monkeypatch):
     h = builder
+    monkeypatch.setattr('core.builder.private_copies.Private.expected', lambda *a: set())  # As when there is no room for a copy of hidden files.
     await mode(h,'auto')
     from copy import copy
     other = copy(h)
@@ -121,7 +123,7 @@ async def test_expire_only_old_excess_versions_and_collect_deleted_project(build
     assert len(refs) == 20
     for row in refs:
         assert store.load(json.loads(row['snapshot']))['entries']
-    assert len(store.git('for-each-ref').stdout.splitlines()) == 20
+    assert len(store.git('for-each-ref','refs/heads').stdout.splitlines()) == 20
     await tool(h,'fs_write',path='item',content='recent')
     await sweep(h.pg,'lane')
     assert await h.pg.fetchval('SELECT count(*) FROM builder_checkpoints') == 21
@@ -152,6 +154,7 @@ async def test_interrupted_restore_receipt_and_retry(builder, monkeypatch):
     await tool(h,'fs_write',path='added',content='new')
     checkpoint = (await tool(h,'checkpoint_list'))['items'][0]['checkpoint_id']
     (h.root/'file').write_bytes(b'newer')
+    await mode(h,'yolo',yolo_acknowledged=True)  # Auto asks first: Bob did not make the newer file.
     from core.worker import client
     worker = client.execute_async
     count = 0
@@ -183,6 +186,7 @@ async def test_conflicts_and_uncovered_originals_round_trip(builder):
     (root/'src/main.py').write_text('code')
     (root/'api').mkdir()
     (root/'api/main.py').write_text('old')
+    await tool(h,'fs_read',path='other')
     await tool(h,'fs_write',path='other',content='new')
     ref = (await tool(h,'checkpoint_list'))['items'][0]['checkpoint_id']
     os.link(root/'hard',root/'same')
@@ -199,7 +203,7 @@ async def test_conflicts_and_uncovered_originals_round_trip(builder):
         f.truncate(70*1024**2)
     (root/'blocked').unlink()
     (root/'blocked').mkdir()
-    (root/'blocked/.gitignore').touch()
+    (root/'blocked/.env').touch()
     (root/'blocked/sub').write_text('mine')
     await mode(h,'suggest')
     card = (await tool(h,'checkpoint_restore',checkpoint_id=ref))['approval']
@@ -308,10 +312,13 @@ async def test_failed_decision_and_expired_card_leave_needs_you(builder):
 
 async def test_warning_once_per_chat_and_rollback_on_worker_conflict(builder,monkeypatch):
     h=builder
+    monkeypatch.setattr('core.builder.private_copies.Private.expected', lambda *a: set())  # As when there is no room for a copy of hidden files.
     await mode(h,'auto')
     (h.root/'.private.txt').touch()
     (h.root/'a').write_text('old')
     (h.root/'z').write_text('old')
+    for path in 'az':
+        await tool(h,'fs_read',path=path)
     assert '.private.txt' in (await tool(h,'fs_write',path='z',content='new'))['warning']
     checkpoint=(await tool(h,'checkpoint_list'))['items'][0]['checkpoint_id']
     assert 'warning' not in await tool(h,'fs_write',path='a',content='changed')
@@ -322,6 +329,7 @@ async def test_warning_once_per_chat_and_rollback_on_worker_conflict(builder,mon
         (root/'a').write_text('mine')
         return await original(auth,root,operation,args)
     monkeypatch.setattr(h.service,'worker',race)
+    await mode(h,'yolo',yolo_acknowledged=True)  # Auto asks first: a and b came with later replies.
     result=await tool(h,'checkpoint_restore',checkpoint_id=checkpoint)
     assert result['status']=='completed' and not result['restored']
     assert 'Not brought back: a' in result['detail']

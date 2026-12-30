@@ -11,7 +11,7 @@ TOOL_CAPABLE_BACKENDS = frozenset({'deepseek_v4_flash', 'glm_5_3', 'glm_5_3_flas
                                   'qwen_research', 'qwen_cloud', 'openai_codex'})
 SUBSCRIPTIONS = frozenset({'openai_codex', 'claude_code', 'codex_code', 'agy_code', 'kimi_code'})
 CLAUDE_EFFORTS = ('low', 'medium', 'high', 'xhigh')
-# Codex CLI 0.171.0, `codex debug models --bundled`.
+# Codex CLI 0.180.0, `codex debug models --bundled`.
 CODEX_EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max', 'ultra')
 
 
@@ -40,10 +40,13 @@ def with_choices(row, *, observations=None):
     models = list(dict.fromkeys(m for m in models if isinstance(m, str) and m))
     default = selected if selected in models else next(iter(models), None)
     existing = row.get('choices') if observations is None else None
-    observations = observations or {}
-    result.update(provider_label=provider_label(row), choices=existing if isinstance(existing, list) else [{
-        'model': m, 'label': m + (' · ' + observations[m] if observations.get(m) else ''),
-        'default': m == default} for m in models],
+    if not isinstance(existing, list):
+        named = [{'model': m, 'label': m} for m in models]
+        if row.get('backend') == 'claude_code':
+            from core.worker.programs import claude_choices
+            named = claude_choices(models, observations)
+        existing = [{**choice, 'default': choice['model'] == default} for choice in named]
+    result.update(provider_label=provider_label(row), choices=existing,
         tool_capable=bool(row.get('tool_capable', row.get('backend') in TOOL_CAPABLE_BACKENDS)),
         billing=row.get('billing', 'subscription' if row.get('backend') in SUBSCRIPTIONS else
                         None if row.get('backend') in {'local', 'opencode_serve'} else 'api_key'))

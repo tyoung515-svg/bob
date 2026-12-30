@@ -300,7 +300,6 @@ export async function verify({server,windowFor,open,box,btn,iso,at,id,dir,errors
     for(const action of ['Send','Continue','Send again','Try again'])for(const deep of [false,true]){
       if(deep && ['Send','Continue'].includes(action))continue;
       const api=server();
-      api.hello.offers=[...api.hello.offers,'replies.failure'];
       api.messages.push(prompt,...(deep?more.map((m,i)=>({...m,created_at:iso(2+i)})):[]),
         row('cut','assistant','First half.',{request_id:'phone',...(action==='Try again'?{failure}:
           {stopped_reason:action==='Continue'?'tool_round_limit':'restarted'})},90));
@@ -315,7 +314,6 @@ export async function verify({server,windowFor,open,box,btn,iso,at,id,dir,errors
       await p.close();
     }
     const api=server();
-    api.hello.offers=[...api.hello.offers,'replies.failure'];
     api.messages.push(row('failed','assistant',failure.text,{failure}),reply);
     const p=await page(api);
     assert.equal(await p.locator('.reply-failure button').count(),0);
@@ -323,7 +321,6 @@ export async function verify({server,windowFor,open,box,btn,iso,at,id,dir,errors
   };
   checks.phone = async () => { // pages-2, missing prompt when the phone reports a failure
     const api=server();
-    api.hello.offers=[...api.hello.offers,'replies.failure'];
     const p=await page(api);
     await wait(300);
     api.delay.portal_messages_more=900;

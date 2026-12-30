@@ -84,13 +84,13 @@ class SampleWork(private val client: SampleBob) {
     private fun entry(id: String,title: String,start: String,minutes: Int, plan: RowData? = null) =
         row("id" to id,"title" to title,"start" to start,"zone" to zone,"minutes" to minutes,"revision" to 1,
             "agent" to plan,"who" to if (plan == null) "person" else "agent","repeat" to "none","every" to 1)
-    private fun project(id: String,name: String,face: String,column: String = "in_progress") =
-        row("id" to id,"name" to name,"board_column" to column,"faces" to strings(listOf(face)),"default_face_id" to face)
+    private fun project(id: String,name: String,face: String,column: String = "in_progress",priority: String? = null) =
+        row("id" to id,"name" to name,"board_column" to column,"faces" to strings(listOf(face)),"default_face_id" to face,"priority" to priority)
     private val app = row("id" to "recipe","name" to "Recipe box","project_id" to "recipe","kind" to "app","opens" to "anywhere")
     private var lists = mapOf(
         "projects" to listOf(project("garden","Garden planner","builder").with("activity" to row("is" to "needs_you","text" to "Check the files","conversation_id" to "cleanup")),
-            project("recipe","Recipe box","builder").with("activity" to row("is" to "working","text" to "trying it for 10 people")),
-            project("plants","Balcony planters","scout"),project("family","Family call","planner"),
+            project("recipe","Recipe box","builder",priority = "high").with("activity" to row("is" to "working","text" to "trying it for 10 people")),
+            project("plants","Balcony planters","scout"),project("family","Family call","planner",priority = "low"),
             project("guide","Field guide","writer","review"),project("trip","Weekend trip","planner","planned")),
         "tasks" to listOf("Round to spoons and cups","Bigger text while cooking","Shopping list for the week","Write the recipe").mapIndexed { i,title ->
             row("id" to "task$i","revision" to 1,"title" to title,"project_id" to "recipe","conversation_id" to "brief",
@@ -115,7 +115,7 @@ class SampleWork(private val client: SampleBob) {
                 val tasks = list("tasks").filter { it["project_id"] == p["id"] }
                 val open = tasks.filter { it.str("done_at").isBlank() }
                 val chats = client.conversations.value.filter { it.projectId == p.str("id") }
-                p.with("tasks" to row("open" to open.size,"done" to tasks.size-open.size),
+                p.with("priority" to p["priority"],"tasks" to row("open" to open.size,"done" to tasks.size-open.size),
                     "due" to open.mapNotNull { it["due"].string() }.minOrNull(),"task_items" to JsonArray(tasks),
                     "conversation_count" to chats.size,"chats" to JsonArray(chats.map { row("id" to it.id,"title" to it.title,"face_id" to it.agent) }),
                     "files" to row("items" to JsonArray(listOf(row("name" to "Recipe notes.txt","path" to "notes")))),

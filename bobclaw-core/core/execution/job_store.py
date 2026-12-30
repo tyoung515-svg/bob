@@ -23,6 +23,7 @@ from dataclasses import asdict
 from pathlib import Path
 import time
 
+from core.schema import START_LOCK, installed
 from .models import canonical, digest, ExecutionError
 from .job_policy import (Reconciliation, authorize, effective_limit, next_tier, permits_job)
 from core.worker.contract import MAX_TIMEOUT
@@ -55,10 +56,12 @@ class JobStore:
     async def initialize(self):
         async with self.pool.acquire() as c, c.transaction():
             await c.execute('SELECT pg_advisory_xact_lock($1::bigint)',int(digest([self.lane,'grant-fence'])[:15],16))
-            await c.execute('SELECT pg_advisory_xact_lock($1)', 0x424F42534348454D)
-            await c.execute(MIGRATION.with_name('2026-11-03_settings_policy.sql').read_text(encoding='utf-8'))
-            await c.execute(MIGRATION.read_text(encoding='utf-8'))
-            await c.execute(MIGRATION.with_name('2026-11-03_worker_time_ladder.sql').read_text(encoding='utf-8'))
+            await c.execute('SELECT pg_advisory_xact_lock($1)', START_LOCK)
+            files = (MIGRATION.with_name('2026-11-03_settings_policy.sql'), MIGRATION,
+                     MIGRATION.with_name('2026-11-03_worker_time_ladder.sql'))
+            if not await installed(c, *files):
+                for path in files:
+                    await c.execute(path.read_text(encoding='utf-8'))
             await c.execute('INSERT INTO worker_lane_slots(lane) VALUES($1) ON CONFLICT DO NOTHING', self.lane)
 
     @asynccontextmanager

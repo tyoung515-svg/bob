@@ -74,6 +74,15 @@ def _argument_type(schema, root):
     return {"integer": "int", "boolean": "bool", "string": "str"}.get(kind, kind)
 
 
+def listed_name(tool):
+    """A catalogued tool as the Claude command line gets it: callable by name, described only in the catalog.
+
+    That command line refuses a name it was not given ("No such tool available") before Bob sees the call,
+    and models do call catalogued tools by their own name instead of through the dispatcher.
+    """
+    return {"name": tool.name, "description": "See the catalog.", "inputSchema": {"type": "object"}}
+
+
 def catalog_row(tool):
     schema = tool.get_input_schema().model_json_schema()
     required = schema.get("required", ())
@@ -87,19 +96,19 @@ def catalog_row(tool):
 
 # Catalog folders, in display order: (folder, use when, matcher). First match wins.
 FOLDERS = (
-    ("pc", "the owner's Windows PC: its files, commands, apps, local model engines",
+    ("pc", "the owner's PC: its files, commands, apps, local model engines",
      lambda n: n.startswith("pc_")),
     ("workspace", "building or changing files in a Bob project workspace, running checks, checkpoints",
      lambda n: n.startswith(("fs_", "workspace_", "checkpoint_")) or n in {"shell_run", "preview_file", "task_finish"}),
     ("projects", "reading the owner's registered projects and their git state",
      lambda n: n.startswith(("project_", "projects_")) or n == "create_project"),
-    ("calendar", "the owner's shared calendar, tasks, project board and Library: read and change",
+    ("calendar", "the owner's shared projects, board, calendar, tasks and Library: read and change",
      lambda n: n in {"work_read", "work_change"}),
     ("work", "handing a task to another agent or team and following it",
      lambda n: n.startswith("work_") or n in {"list_backends", "create_team", "delegate", "handoff_status"}),
     ("workflows", "multi-stage or unattended runs: propose, start, follow, stop",
      lambda n: n.startswith("workflow")),
-    ("memory", "saved notes and earlier conversations",
+    ("memory", "the owner's notebook, saved notes and earlier conversations",
      lambda n: n.startswith(("memory_", "conv_", "conversations_"))),
     ("web", "searching and reading the web",
      lambda n: n.startswith("web_")),
@@ -157,6 +166,10 @@ class ToolSurface:
                 "bound_count": len(self.bound),
                 "catalog_count": len(self.catalog),
                 "wake_tools": "Direct only with timer context, outside workflows."}
+        if self.backend == "claude_code" and self.bound:
+            # That program refuses any other name itself, so Bob cannot correct it later.
+            info["names"] = (f"Every tool here is called mcp__bob__<name>, for example {self.model_name(self.bound[0].name)}. "
+                             "'No such tool available' means the start was missing: call it again with the full name.")
         if self.catalog:
             info.update(dispatcher=self.model_name(bob_tool_call.name),
                         definitions=self.model_name(bob_tool_definitions.name))
@@ -181,6 +194,8 @@ def tool_surface(registry, face_id, backend, tools, *, workflow=False):
         if core and get_lane().values.get("BOB_SMALL_TOOL_CORE", "1") != "0":
             from core.tools.compute import UNIVERSAL_TOOL_NAMES
             direct = set(core) | WAKE_TOOL_NAMES | set(UNIVERSAL_TOOL_NAMES)
+            if "memory_recall" in direct:
+                direct.add("memory_notebook")
             catalog = {name: item for name, item in permitted.items() if name not in direct}
             if catalog:
                 bound = tuple(item for item in tools if item.name in direct) + (

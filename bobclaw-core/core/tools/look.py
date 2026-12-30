@@ -185,7 +185,7 @@ async def _call(operation, *, section=None, **args):
     context = timer_context.current.get()
     if (
         workflow_stage.get() is not None
-        or not context  # its short expiry covers admission only; the epoch check below covers a long turn
+        or not context  # its expiry is for the timer tools; the epoch check below covers a long turn
         or (operation != "read" and depth.get() > 0)
     ):
         return {"error": "Use this in the owner's own conversation."}

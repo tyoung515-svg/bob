@@ -197,36 +197,50 @@ class LaneCodexAuth:
                 return current
             if not current.refresh:
                 raise CodexProviderError("ChatGPT session expired; sign in again", 401)
+            if execution_mode() == "worker" and self.lane.values.get('BOB_WORKER_ID') and \
+                    worker_client.unavailable_reason('auth-replace'):
+                # A renewal spends the old token: never start one that cannot be saved.
+                raise CodexProviderError("renewed credentials cannot be saved now; retry later")
+            renewal = asyncio.create_task(self._renew(client, current))
             try:
-                async with asyncio.timeout(20):
-                    response = await client.post(TOKEN_URL, json={
-                        "grant_type": "refresh_token", "refresh_token": current.refresh,
-                        "client_id": CLIENT_ID}, timeout=20)
-            except (httpx.HTTPError, TimeoutError) as exc:
-                from .provider_failure import describe_failure
-                error = CodexProviderError("token refresh transport failed; retry later")
-                error.reply_failure = describe_failure(exc)
-                raise error from None
-            if response.status_code == 429:
-                raise CodexProviderError("token endpoint quota exceeded", 429)
-            try:
-                payload = response.json()
-            except ValueError:
-                payload = {}
-            if not isinstance(payload, dict):
-                payload = {}
-            if response.status_code >= 400:
-                error = payload.get("error")
-                code = error.get("code") or error.get("type") if isinstance(error, dict) else error
-                if (isinstance(code, str) and code in {"refresh_token_reused", "invalid_grant", "invalid_token"}) or response.status_code == 401:
-                    peer = self.load()
-                    if peer != current:
-                        return peer
-                    from .provider_failure import ProviderFailure
-                    error = CodexProviderError("ChatGPT session expired; sign in again", response.status_code)
-                    error.reply_failure = ProviderFailure("model_auth_rejected")
-                    raise error
-                raise CodexProviderError("token refresh failed", response.status_code)
-            if not all(isinstance(payload.get(k), str) and payload[k] for k in ("access_token", "refresh_token")):
-                raise CodexProviderError("invalid token refresh response; sign in again")
-            return self._save(payload, current)
+                return await asyncio.shield(renewal)
+            except asyncio.CancelledError:
+                # The old token may be spent already, so the new one must still reach the file.
+                await asyncio.wait({renewal})
+                raise
+
+    async def _renew(self, client: httpx.AsyncClient, current: Credentials) -> Credentials:
+        """One renewal and its save; the caller holds the lock. At most 20 seconds of waiting."""
+        try:
+            async with asyncio.timeout(20):
+                response = await client.post(TOKEN_URL, json={
+                    "grant_type": "refresh_token", "refresh_token": current.refresh,
+                    "client_id": CLIENT_ID}, timeout=20)
+        except (httpx.HTTPError, TimeoutError) as exc:
+            from .provider_failure import describe_failure
+            error = CodexProviderError("token refresh transport failed; retry later")
+            error.reply_failure = describe_failure(exc)
+            raise error from None
+        if response.status_code == 429:
+            raise CodexProviderError("token endpoint quota exceeded", 429)
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = {}
+        if not isinstance(payload, dict):
+            payload = {}
+        if response.status_code >= 400:
+            error = payload.get("error")
+            code = error.get("code") or error.get("type") if isinstance(error, dict) else error
+            if (isinstance(code, str) and code in {"refresh_token_reused", "invalid_grant", "invalid_token"}) or response.status_code == 401:
+                peer = self.load()
+                if peer != current:
+                    return peer
+                from .provider_failure import ProviderFailure
+                error = CodexProviderError("ChatGPT session expired; sign in again", response.status_code)
+                error.reply_failure = ProviderFailure("model_auth_rejected")
+                raise error
+            raise CodexProviderError("token refresh failed", response.status_code)
+        if not all(isinstance(payload.get(k), str) and payload[k] for k in ("access_token", "refresh_token")):
+            raise CodexProviderError("invalid token refresh response; sign in again")
+        return self._save(payload, current)

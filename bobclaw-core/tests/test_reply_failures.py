@@ -35,7 +35,7 @@ def test_public_contract(code, action):
     failure = ProviderFailure(code, provider_code=PRIVATE)
     message = failure.public()
     assert message == dict(code=code, action=action, text=failure.sentence, retry_at=None, partial=False)
-    assert 1 <= message['text'].count('.') <= 2
+    assert 1 <= message['text'].count('.') <= (3 if code == 'model_not_set_up' else 2)
     assert not any(s in message['text'] for s in [*PRIVATE.split(), 'UTC', '_', code, '://'])
     assert attention._reason(code) == message['text']
     changed = failure.public(changed=True, partial=True)

@@ -205,6 +205,22 @@ def _fields(value):
     return result
 
 
+# Who asked, which step and how it was signed: in the stored record and the audit, no help to a model.
+_RECORD_ONLY = frozenset({"request_id", "task_id", "conversation_id", "agent", "operation", "host_execution", "authorization"})
+
+
+def _pc_answer(name: str, content: str) -> str:
+    """What the PC said, without the signed envelope around it (about 1,000 characters per step)."""
+    if not name.startswith("pc_"):
+        return content
+    value = _receipt(content)
+    fields = _fields(value)
+    if fields is value or fields is value.get("result"):
+        return content  # No receipt: a refusal, a waiting card or an answer of Bob himself.
+    short = {k: v for k, v in value.items() if k not in _RECORD_ONLY and k != "result" and v is not None}
+    return json.dumps({**short, "result": {k: v for k, v in fields.items() if k not in _RECORD_ONLY}}, ensure_ascii=False)
+
+
 def _command_text(content: str) -> tuple[str, int]:
     """Readable receipt and the boundary between streams. The handle retains the original."""
     value = _receipt(content)
@@ -214,7 +230,7 @@ def _command_text(content: str) -> tuple[str, int]:
     if not streams:
         return content, 0
     if fields is not value and fields is not value.get("result"):
-        value = {k: value[k] for k in ("status", "ok", "error") if k in value}
+        value = {k: value[k] for k in ("status", "ok", "error", "detail", "earlier_steps", "mode_now") if value.get(k) is not None}
         value.update(fields)
     header = json.dumps(value, ensure_ascii=False)
     text = "\n".join([header, *streams])
@@ -285,8 +301,9 @@ def _preview(text, split, room, command):
 def fit(name: str, content: str, *, can_page: bool, backend: str | None = None,
         pressure: bool = False, ceiling: int | None = None) -> str:
     """Shorten once, so a handle always opens the original, even over budget."""
-    if len(content) <= 2000 or (name in SELF_PAGING and not ceiling):
-        return content
+    plain = _pc_answer(name, content)
+    if len(plain) <= 2000 or (name in SELF_PAGING and not ceiling):
+        return plain
     cap = max(2000, _limit("chat.tool_result.chars", backend))
     if pressure:
         from core.context.prices import provider_class
@@ -294,8 +311,8 @@ def fit(name: str, content: str, *, can_page: bool, backend: str | None = None,
     if ceiling:
         cap = min(cap, ceiling)
     command = name in {"shell_run", "pc_run"}
-    text, split = _command_text(content) if command else (content, 0)
-    if len(content) <= cap and len(text) <= cap and content.count("\n") < _limit("chat.tool_result.lines"):
+    text, split = _command_text(content) if command else (plain, 0)
+    if len(plain) <= cap and len(text) <= cap and content.count("\n") < _limit("chat.tool_result.lines"):
         return text
     handle = None
     if can_page:
@@ -636,6 +653,8 @@ class Ledger:
         # Tools returning a dict (including pipe_call) pass through str(result).
         if not value and (match := re.match(r"\{'ok': (True|False)[,}]", content)):
             value = {"ok": match[1] == "True"}
+        elif not value and re.match(r"\{(?:'done': False, )?'error': (?!None)", content):
+            value = {"error": True}
         if isinstance(value.get("ok"), bool):
             ok = value["ok"]
         elif name.startswith("pc_") or any(tool.name == name for tool in BUILDER_TOOLS):
@@ -646,6 +665,9 @@ class Ledger:
                     ok = False
         elif value.get("error") or content.startswith("Error:"):
             ok = False
+        if name == "shell_run":
+            from core.builder.seen import reached
+            reached(content, model_content)
         self.rows.append((name, args, ok, content, model_content))
 
     def render(self, *, can_page: bool) -> str:
@@ -666,7 +688,7 @@ class Ledger:
             elif name == "checkpoint_restore" and ok:
                 may_have_changed_project = True
             elif ok and isinstance(path, str):
-                if name in ("fs_edit", "fs_write", "fs_delete"):
+                if name in ("fs_edit", "fs_write", "fs_delete", "fs_move"):
                     changed.add(path)
                 elif name == "fs_read" and (path in changed or may_have_changed_project):
                     originals.add(i)
@@ -739,7 +761,7 @@ class Ledger:
                     used += len(line) + 1
                     continue
                 count = counts[call_key(name, args)]
-                found = HANDLE.search(model_content) if model_content != content else None
+                found = HANDLE.search(model_content) if model_content not in (content, _pc_answer(name, content)) else None
                 handle = found[0] if found else None
                 if (handle is None and can_page and name not in excluded
                         and len(content) >= _limit("chat.history.stub_min_chars")):

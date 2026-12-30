@@ -101,7 +101,7 @@ import kotlin.math.*
                 Modifier.padding(horizontal = 16.dp,vertical = 8.dp),style = MaterialTheme.typography.titleMedium)
         }
         if (showMap) item {
-            DayMap(data,agents,now) { target ->
+            DayMap(session,data,agents,now) { target ->
                 val all = past + remaining
                 val index = all.indexOfFirst { it["id"] == target["id"] && it["kind"] == target["kind"] }
                 if (index >= 0) {
@@ -228,15 +228,21 @@ import kotlin.math.*
 }
 @Composable private fun Dot(color: Color) { Spacer(Modifier.size(5.dp).background(color,CircleShape)) }
 
-@Composable private fun DayMap(data: RowData,agents: List<Agent>,now: Instant,jump: (RowData) -> Unit) {
+@Composable private fun DayMap(session: Session,data: RowData,agents: List<Agent>,now: Instant,jump: (RowData) -> Unit) {
     val s = style
     val bars = data.items("map")
-    fun lane(b: RowData) = if (b.str("who") == "person") "You" else b.str("face_id","Teams")
+    val chats by session.client.conversations.collectAsState()
+    val owners = remember(data,agents,chats) {
+        bars.filter { it.str("who") != "person" }.associateWith { bar ->
+            val item = data.items("items").find { it["id"] == bar["id"] && it["kind"] == bar["kind"] } ?: bar
+            item.doer(data.obj("entries").obj(bar.str("id")),chats,agents).let { (id,name) -> id.ifEmpty { name } }
+        }
+    }
+    fun lane(b: RowData) = owners[b] ?: "You"
     val groups = (bars.map(::lane).distinct() - "You").sortedBy { id ->
         agents.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: Int.MAX_VALUE
     }
-    fun laneName(id: String) = agents.find { it.id == id }?.let { s.look.agentName(it) }
-        ?: if (id == "You" || id.startsWith("+")) id else "Teams"
+    fun laneName(id: String) = agents.find { it.id == id }?.let { s.look.agentName(it) } ?: id
     val lanes = listOf("You") + groups.take(5) + if (groups.size>5) listOf("+${groups.size-5}") else emptyList()
     val colors = lanes.map { if (it=="You") s.color("own") else Color(android.graphics.Color.parseColor(agentShades(s.look.agentColor(it),s.colors).bar)) }
     val font = s.text.steps.getValue("tiny").map
@@ -301,13 +307,17 @@ import kotlin.math.*
     val time = item.str("start")
     val own = kind=="entry" && item.str("who")=="person"
     val activity = item.obj("activity")
+    val chats by w.client.conversations.collectAsState()
+    val (face,group) = item.doer(entry,chats,agents)
+    val doer = agents.find { it.id == face } ?: Agent(group,group,"")
     val note = when {
         item.needs() -> "Needs you"
         state == "working" || activity.str("is") == "working" -> "Working"
         state == "due" -> "Due now"
         kind == "task" -> listOf(when(state) { "late" -> "Late"; "done" -> "Done"; else -> "Task" },item.str("project_name")).filter { it.isNotBlank() }.joinToString(if (state == "task" || state == "open") " in " else ", ")
         state in endedStates || state in listOf("paused","ran") -> state.replaceFirstChar { it.uppercase() }
-        kind == "entry" && item.str("who") == "agent" -> if (state=="past") "Past" else "Starts when you say so"
+        kind == "entry" && item.str("who") == "agent" -> listOf(s.look.agentName(doer),
+            if (state=="past") "Past" else "Starts when you say so").filter { it != "Agent" }.joinToString(" · ")
         else -> entry.listNote(item,w.zone)
     }
     val label: @Composable () -> Unit = {
@@ -326,7 +336,7 @@ import kotlin.math.*
                 verticalAlignment = Alignment.CenterVertically) {
                 if (kind=="task") TaskBox(w,item)
                 else if (!own) Box(Modifier.width(40.dp)) {
-                    Disc(agents.find { it.id == item.str("face_id") } ?: Agent("teams","Teams",""),28.dp)
+                    Disc(doer,28.dp)
                 }
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {

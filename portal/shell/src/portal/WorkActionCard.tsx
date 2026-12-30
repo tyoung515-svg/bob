@@ -1,5 +1,6 @@
 import { Protected } from './look/Protected';
-import { ApprovalCard, CHANGED, Decisions, DecisionRow, description, plainDetails } from './ApprovalCard';
+import { ApprovalCard, CHANGED, Decisions, DecisionRow, description } from './ApprovalCard';
+import { RequestDetails } from './RequestDetails';
 import { canonical } from './durable-runs';
 import { useContext, useEffect, useState } from 'react';
 import type { PortalClient } from './portal-client';
@@ -165,7 +166,7 @@ export function WorkActionCard({ content, client, catalog, scope, onContinue, co
       });})}/>
     </>}
     {status && <p>Job {status.id} · {status.status}{status.publication ? ' · Publication: '+status.publication.state : ''}</p>}
-    {receipt!==null && <details><summary>Details · Server receipt</summary><pre>{plainDetails(receipt)}</pre></details>}
+    {receipt!==null && <details><summary>Details · Server receipt</summary><RequestDetails value={receipt} /></details>}
     {error && <p role="alert">{error}</p>}
     {owner.dialog}
   </section></Protected>;

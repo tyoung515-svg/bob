@@ -16,7 +16,7 @@ from aiohttp import web
 from config import config
 from live_replies import LiveReplies, Reply, following, deliver
 from channel_auth import is_app
-from core.execution import chat_cancel, owner, timer_context, wake_context
+from core.execution import chat_cancel, owner, pc_link, timer_context, wake_context
 from core.execution.api import lane_id, policy_epoch
 from core.execution.limits import value
 from core.execution.models import Authority, ExecutionError
@@ -173,6 +173,16 @@ class TurnAdmission:
         auth = Authority(scope.lane, scope.owner, scope.owner, {}, "portal", "",
                          policy_epoch(config.BOBCLAW_SECRET), scope.credential_epoch)
         return {"sub": scope.owner, "exp": int(time.time()) + 600}, auth
+
+    async def wake_pc_authority(self, auth):
+        """What this wake may do on the owner's PC, and when the owner last wrote in this chat."""
+        async with self.runtime.transaction() as conn:
+            origins = await timer_context.wake_origins(conn, self.scope, self.batch["events"])
+            began = await conn.fetchval(
+                """SELECT extract(epoch FROM max(created_at))::float8 FROM messages WHERE conversation_id=$1 AND role='user'
+                    AND metadata->>'sender_kind' IS DISTINCT FROM 'agent' AND metadata->>'pc_voice' IS DISTINCT FROM 'false'""",
+                self.scope.conversation_id)
+            return await timer_context.wake_rights(conn, auth, origins), round(began or 0.0, 3)
 
     async def before_dispatch(self, payload):
         timers = (timer_context.fields(self.scope, self.request_id, payload, config.BOBCLAW_SECRET)
@@ -444,6 +454,9 @@ class TurnRuntime:
     async def _begin_owner(self, conn, scope, frame, caller, request_id, *, retry_user_id=None):
         from routers.chat import _get_conversation_history, _save_message, owner_message
         content, metadata = owner_message(frame, caller)
+        if (caller.get("token_type") == "channel" and await pc_link.stored(conn, scope.lane, scope.owner)
+                and not await timer_context.may_decide(conn, scope.owner, caller)):
+            metadata["pc_voice"] = False  # a phone that may only chat does not end a Stop on the PC
         if not _MANAGED_REPORT.match(content):
             await self.store.mark_owner_activity(conn, scope)
         batch = await self.store.claim_ready(

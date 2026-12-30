@@ -9,11 +9,13 @@ import asyncpg
 
 from core import owner_clock
 
-from . import rules
+from . import rules, words
 from .validation import (
+    ALLOWED,
     DEFAULTS,
     TABLES,
     Problem,
+    canonical,
     column,
     day,
     expand,
@@ -24,6 +26,7 @@ from .validation import (
     moment,
     uuid,
     validate,
+    web_address,
     zone,
 )
 
@@ -57,15 +60,11 @@ async def apply_proposal(store, detail):
 
 
 def check_action(kind, action, fields):
-    if kind not in ("project", "task", "calendar", "app") or action not in (
-        "create",
-        "change",
-        "move",
-        "delete",
-        "undo",
+    if kind not in ALLOWED:
+        invalid("kind")
+    if action not in ("create", "change", "move", "delete", "undo") and not (
+        kind == "project" and action in ("merge", "restore")
     ):
-        invalid("action")
-    if kind == "project" and action not in ("move", "undo"):
         invalid("action")
     if "has_command" in fields or "used_at" in fields:
         invalid("fields")
@@ -102,14 +101,20 @@ class Work:
     async def current(self, kind, id):
         if kind == "project":
             await self.cards()
-            if id not in self.projects:
-                missing()
-            row = self.projects[id]
-            col = row["board_column"]
-            ids = self.columns[col]
-            return dict(
-                place=dict(column=col, before_id=next(iter(ids[ids.index(id) + 1 :]), None) if col else None)
-            ), row["board_revision"]
+            row = await self.conn.fetchrow(
+                f"""SELECT {",".join(DEFAULTS[kind])},is_archived AS deleted,board_column,board_revision
+                FROM projects WHERE user_id=$1 AND id=$2 FOR UPDATE""",
+                self.owner,
+                uuid(id),
+            )
+            if not row:
+                return None, None
+            now = dict(row)
+            col, revision = now.pop("board_column"), now.pop("board_revision")
+            id = canonical(id)
+            ids = self.columns[col] if col and not now["deleted"] else [id]
+            now["place"] = dict(column=col, before_id=next(iter(ids[ids.index(id) + 1 :]), None))
+            return now, revision
         row = await self.conn.fetchrow(
             f"""SELECT data,deleted,revision,position FROM {TABLES[kind]}
             WHERE {SCOPE} AND id=$3""",
@@ -178,7 +183,7 @@ class Work:
         return revision, change_id
 
     async def board(self, id, place):
-        to, before = place["column"], place.get("before_id")
+        to, before = place["column"], place.get("before_id") and canonical(place["before_id"])
         if to is None:
             placed = {c: [x for x in self.columns[c] if x != id] for c in rules.COLUMNS}
         else:
@@ -218,6 +223,252 @@ class Work:
             ids,
         )
         return ids[pos + 1] if pos + 1 < len(ids) else None
+
+    def project_fields(self, fields, now):
+        """The fields as they are kept: "none" is null, and column and before_id are one place."""
+        fields = dict(fields)
+        for f in fields:
+            if f not in (*DEFAULTS["project"], "column", "before_id", "revision"):
+                invalid(f)
+        if isinstance(fields.get("name"), str):
+            fields["name"] = fields["name"].strip()
+        if isinstance(fields.get("priority"), str):
+            fields["priority"] = fields["priority"].strip().lower()
+            if fields["priority"] in ("none", ""):
+                fields["priority"] = None
+        col, before = fields.pop("column", None), fields.pop("before_id", None)
+        if before is not None:
+            identifier(before, "before_id")
+            col = col or now["place"]["column"]
+        if col is not None:
+            column(col)
+            if before or col != now["place"]["column"]:
+                fields["place"] = dict(column=col, before_id=before)
+        return fields
+
+    async def merge(self, folded, id, now, fields):
+        """Everything project `folded` has goes to project `id`: its texts below the others unless the caller wrote them
+        together, its priority if there was none, and its chats, tasks, calendar entries and apps."""
+        from .views import pages
+
+        if await self.conn.fetchval(
+            f"""SELECT 1 FROM agent_runs WHERE {SCOPE} AND request->>'project_id'=$3
+            AND status NOT IN ('completed','cancelled','stopped','expired','failed','blocked','unknown') LIMIT 1""",
+            *self.key,
+            folded["id"],
+        ):
+            raise Problem(
+                409, "busy", f"Work in {folded['name']} is not finished. Stop it or let it finish, then try again."
+            )
+        for key in ("description", "instructions"):
+            text, own = (folded[key] or "").strip(), (now[key] or "").rstrip()
+            if key not in fields and text and f"\n{text}\n" not in f"\n{own}\n":
+                fields[key] = f"{own}\n\nFrom {folded['name']}:\n{text}" if own else text
+        if "priority" not in fields and now["priority"] is None:
+            fields["priority"] = folded["priority"]
+        merged = dict(id=folded["id"], name=folded["name"])
+        rows = await self.conn.fetch(
+            "SELECT id::text FROM conversations WHERE user_id=$1 AND project_id=$2 ORDER BY id",
+            self.owner,
+            uuid(folded["id"]),
+        )
+        merged["chats"] = [r["id"] for r in rows]
+        for kind, table in TABLES.items():
+            rows = await self.conn.fetch(
+                f"SELECT id FROM {table} WHERE {SCOPE} AND data->>'project_id'=$3 ORDER BY id", *self.key, folded["id"]
+            )
+            merged[kind] = [r["id"] for r in rows]
+        if folded["id"] in await pages(self.conn, self.key):
+            # They open a page among the files of the merged project, and files stay in its folder.
+            merged["stay"], merged["app"] = merged["app"], []
+        return dict({k: v for k, v in fields.items() if now[k] != v}, merged=merged)
+
+    async def carry(self, merged, source, to):
+        """Move what a merge moved, there or back. What was given another project meanwhile stays where it is."""
+        ids, a, b = [uuid(i) for i in merged["chats"]], uuid(source), uuid(to)
+        moved = await self.conn.fetch(
+            """UPDATE conversations SET project_id=$3,archived_project_id=NULL WHERE user_id=$1 AND id=ANY($4)
+            AND (project_id=$2 OR project_id IS NULL AND archived_project_id=$2) RETURNING id""",
+            self.owner,
+            a,
+            b,
+            ids,
+        )
+        ids = [r["id"] for r in moved]
+        # Timers and waiting messages belong to the chat, so they go with it.
+        for table in ("conversation_wake_state", "conversation_owner_turn_queue"):
+            await self.conn.execute(
+                f"UPDATE {table} SET project_id=$3 WHERE {SCOPE} AND conversation_id=ANY($4)", *self.key, b, ids
+            )
+        # The Builder starts again with asking first, as after any other change of project.
+        await self.conn.execute(
+            f"""UPDATE builder_modes SET project_id=$4,mode='approve',expires_at=NULL,revision=revision+1,
+            session_id=replace(gen_random_uuid()::text,'-',''),session_until=extract(epoch FROM now())+7200
+            WHERE {SCOPE} AND conversation_id=ANY($5) AND project_id=$3 AND workflow_run_id IS NULL""",
+            *self.key,
+            a,
+            b,
+            ids,
+        )
+        await self.conn.execute(
+            f"""UPDATE builder_approvals SET state='expired' WHERE {SCOPE} AND conversation_id=ANY($4)
+            AND project_id=$3 AND state='pending'""",
+            *self.key,
+            a,
+            ids,
+        )
+        last = await self.conn.fetchval(
+            f"SELECT coalesce(max(position),0) FROM work_tasks WHERE {SCOPE} AND data->>'project_id'=$3", *self.key, to
+        )
+        await self.conn.execute(
+            f"""UPDATE work_tasks SET position=position+$5 WHERE {SCOPE} AND id=ANY($4) AND data->>'project_id'=$3""",
+            *self.key,
+            source,
+            merged["task"],
+            last,
+        )
+        for kind, table in TABLES.items():
+            await self.conn.execute(
+                f"""UPDATE {table} SET data=jsonb_set(data,'{{project_id}}',to_jsonb($4::text))
+                WHERE {SCOPE} AND id=ANY($5) AND data->>'project_id'=$3""",
+                *self.key,
+                source,
+                to,
+                merged[kind],
+            )
+        await self.conn.execute(
+            f"""UPDATE work_tasks t SET position=s.n FROM (SELECT id,row_number() OVER
+                (PARTITION BY data->>'project_id' ORDER BY position,id) AS n FROM work_tasks
+                WHERE {SCOPE} AND data->>'project_id'=ANY($3) AND NOT deleted) s
+            WHERE t.lane=$1 AND t.owner=$2 AND t.id=s.id AND t.position IS DISTINCT FROM s.n""",
+            *self.key,
+            [source, to],
+        )
+
+    def has_folder(self, id):
+        from core.portal_resources import ResourceError, load_folders
+        from core.tool_jobs.service import lane_root
+
+        try:
+            return any(f["owner"] == self.owner and f["project_id"] == id for f in load_folders(lane_root()))
+        except (OSError, ResourceError):
+            return False
+
+    async def shelve(self, id, archived):
+        """The chats of an archived project go on as ordinary chats, remember where they belong and return with it."""
+        if archived:
+            await self.conn.execute(
+                """UPDATE conversations SET project_id=NULL,archived_project_id=$1,updated_at=now()
+                WHERE project_id=$1 AND user_id=$2""",
+                uuid(id),
+                self.owner,
+            )
+        else:  # A chat that was given another project meanwhile stays there.
+            await self.conn.execute(
+                """UPDATE conversations SET project_id=coalesce(project_id,$1),archived_project_id=NULL
+                WHERE archived_project_id=$1 AND user_id=$2""",
+                uuid(id),
+                self.owner,
+            )
+        if self.chat:  # The chat that asked goes on with its reply.
+            await self.conn.execute(
+                f"""UPDATE conversation_wake_state s SET project_id=c.project_id FROM conversations c
+                WHERE {SCOPE} AND s.conversation_id=$3 AND c.id=s.conversation_id""",
+                *self.key,
+                self.chat,
+            )
+
+    async def project(self, action, id, now, updates, receipt):
+        after, uid = {**now, **updates}, uuid(id)
+        kept = [k for k in DEFAULTS["project"] if k in updates]
+        if action == "create" or kept and action != "undo":
+            await validate(self, "project", after, kept)
+        if action == "create":
+            if str(uid) != id:
+                invalid("id", "Leave the id out for a new project.")
+            if not await self.conn.fetchval(
+                "INSERT INTO projects(id,user_id,name) VALUES($1,$2,$3) ON CONFLICT DO NOTHING RETURNING id",
+                uid,
+                self.owner,
+                after["name"],
+            ):
+                missing()
+            await self.cards()
+        elif "deleted" in updates:
+            await self.shelve(id, after["deleted"])
+        if merged := updates.get("merged"):
+            await self.carry(merged, merged["id"], id)
+        elif "merged" in updates:
+            merged = now["merged"]
+            await self.carry(merged, id, merged["id"])
+        pos = None
+        if "place" in updates:
+            after["place"], pos = await self.board(id, after["place"])
+            if action == "move" and after["place"] == now["place"]:
+                return dict(
+                    await self.repeated(receipt), board_column=now["place"]["column"], board_position=pos
+                )
+        name, col = after["name"], after["place"]["column"]
+        if merged:
+            summary = f"Merged {merged['name']} into {name}."
+            if not updates["merged"]:
+                summary = f"Undid the merge of {merged['name']} into {name}."
+        elif action == "create":
+            summary = f"Added {name}."
+        elif "deleted" in updates:
+            summary = f"{'Archived' if after['deleted'] else 'Restored'} {name}."
+        elif set(updates) == {"place"}:
+            summary = f"Moved {name} to {(col or 'backlog').replace('_', ' ').capitalize()}."
+        elif action == "undo":
+            summary = f"Undid the change to {name}."
+        elif set(updates) == {"priority"}:
+            summary = f"Set {name} to {after['priority'] or 'no'} priority."
+        elif set(updates) == {"name"}:
+            summary = f"Renamed {now['name']} to {name}."
+        else:
+            summary = f"Changed {name}."
+        before = dict(after, deleted=True) if action == "create" else now
+        if merged:
+            before = dict(now, merged=None) if updates["merged"] else now
+        revision, change_id = await self.log("project", id, before, after, summary)
+        await self.conn.execute(
+            f"""UPDATE projects SET ({",".join(DEFAULTS["project"])})=($4,$5,$6,$7,$8,$9),is_archived=$10,
+            board_revision=$3,updated_at=clock_timestamp() WHERE id=$1 AND user_id=$2""",
+            uid,
+            self.owner,
+            revision,
+            *(after[k] for k in DEFAULTS["project"]),
+            after["deleted"],
+        )
+        if "place" in updates:
+            await self.conn.execute("UPDATE projects SET board_column=$2,board_position=$3 WHERE id=$1", uid, col, pos)
+        if merged:
+            await self.conn.execute(
+                """UPDATE projects SET is_archived=$3,board_revision=$4,updated_at=clock_timestamp()
+                WHERE id=$1 AND user_id=$2""",
+                uuid(merged["id"]),
+                self.owner,
+                bool(updates["merged"]),
+                revision,
+            )
+            note = []
+            if updates["merged"] and self.has_folder(merged["id"]):
+                note.append(f"The files of {merged['name']} stay in its own folder, with the archived project.")
+            if updates["merged"] and merged.get("stay"):
+                note.append(f"The Library cards of {merged['name']} open a page there, so they stay too. "
+                            "Undo brings them back.")
+            if note:
+                receipt["note"] = " ".join(note)
+        return dict(
+            receipt,
+            revision=revision,
+            change_id=change_id,
+            created=action == "create",
+            deleted=after["deleted"],
+            board_column=col,
+            board_position=pos,
+            summary=summary,
+        )
 
     async def undo_target(self, change_id):
         if type(change_id) is not int:
@@ -289,7 +540,8 @@ class Work:
         self.undoes = change_id if action == "undo" else None
         self.request_hash = None
         if self.client and not imported:
-            payload = json.dumps([self.client, action, fields, self.undoes], sort_keys=True)
+            said = [self.client, action, fields, self.undoes]
+            payload = json.dumps(said + [id] if action == "merge" else said, sort_keys=True)
             self.request_hash = hashlib.sha256(payload.encode()).hexdigest()
         left = []
         if action == "undo":
@@ -298,7 +550,14 @@ class Work:
         identifier(id)
         if kind not in (*TABLES, "project"):
             invalid("kind")
+        if kind == "project":
+            id = canonical(id)
         now, revision = await self.current(kind, id)
+        folded = None
+        if kind == "project" and action == "merge":
+            folded, id = now and dict(now, id=id), canonical(identifier(fields.pop("into", None), "into"))
+            now, other = await self.current(kind, id)
+            revision = max(revision or 0, other or 0)
         if strict and revision != expected:
             raise Problem(
                 409, "changed", "This was changed on another device. Nothing in this request was saved."
@@ -324,6 +583,11 @@ class Work:
         if action == "undo":
             past = decode(target["before_item"])
             changed = decode(target["after_item"])
+            if "merged" in changed:
+                undone = await self.conn.fetchval(
+                    f"SELECT 1 FROM work_changes WHERE {SCOPE} AND undoes=$3 LIMIT 1", *self.key, change_id
+                )
+                now["merged"] = (past if undone else changed)["merged"]
             if "picture" in changed:
                 now["picture"] = decode(
                     await self.conn.fetchval(
@@ -332,6 +596,11 @@ class Work:
                 )
             pick = rules.undo(now, past, changed)
             updates, left = pick["set"], pick["left"]
+            if kind == "app":  # A website that was changed again since stays, and then the page cannot come back.
+                for one, other in (("url", "page"), ("page", "url")):
+                    if updates.get(one) and updates.get(other, now.get(other)):
+                        left.append(one)
+                        del updates[one]
             if not updates and left:
                 raise Problem(
                     409, "nothing_to_undo", "Someone changed this again since. Nothing was put back."
@@ -347,9 +616,22 @@ class Work:
             if now["deleted"]:
                 missing()
             return await self.picture(id, fields, revision, now)
-        elif kind == "project":
-            if action != "move":
-                invalid("action")
+        elif kind == "project" and action == "merge":
+            if not folded or folded["deleted"] or now["deleted"]:
+                if (await self.repeated(receipt))["change_id"]:
+                    return receipt
+                missing()
+            if folded["id"] == id:
+                invalid("into", "Choose another project to put it in.")
+            fields.pop("revision", None)
+            updates = await self.merge(folded, id, now, self.project_fields(fields, now))
+        elif kind == "project" and action == "restore":
+            if not now["deleted"]:
+                return dict(await self.repeated(receipt), deleted=False)
+            updates = {"deleted": False}
+        elif kind == "project" and action == "move":
+            if now["deleted"]:
+                missing()
             if fields.get("before_id") is not None:
                 identifier(fields["before_id"], "before_id")
             column(fields.get("column"))
@@ -361,6 +643,9 @@ class Work:
         elif action in ("create", "change", "move"):
             if now and now["deleted"]:
                 missing()
+            if kind == "project":
+                now = now or dict(DEFAULTS[kind], place=dict(column=None, before_id=None), deleted=True)
+                fields = self.project_fields(fields, now)
             now = now or dict(flatten(DEFAULTS[kind]), deleted=True)
             seen = fields.pop("revision", None)
             if seen is not None and type(seen) is not int:
@@ -387,9 +672,15 @@ class Work:
                     if f in fields and type(fields[f]) is not bool:
                         invalid(f)
                 for f in fields:
-                    if f not in DEFAULTS[kind] and not (kind == "task" and f == "before_id"):
+                    if f not in DEFAULTS[kind] and (kind, f) not in (("task", "before_id"), ("project", "place")):
                         invalid(f)
+            if kind == "app" and "url" in fields:
+                fields["url"] = web_address(fields["url"])
             wanted = flatten(fields)
+            if kind == "app":  # An app is a website or a page. The one clears the other, and undo brings it back.
+                for one, other in (("url", "page"), ("page", "url")):
+                    if wanted.get(one) and wanted[one] != now.get(one):
+                        wanted.setdefault(other, None)
             private_updates = {}
             if not imported and isinstance(fields.get("agent"), dict):
                 agent = fields["agent"]
@@ -440,36 +731,15 @@ class Work:
                 updates["before_id"] = before
             if not updates:
                 return await self.repeated(receipt)
+            if updates.get("url") and now.get("page"):
+                receipt["note"] = "The website replaces the page. Undo brings the page back."
+            elif updates.get("page") and now.get("url"):
+                receipt["note"] = "The page replaces the website. Undo brings the website back."
         else:
             invalid("action")
         after = {**now, **updates}
         if kind == "project":
-            after["place"], pos = await self.board(id, after["place"])
-            if action == "move" and after["place"] == now["place"]:
-                return dict(
-                    await self.repeated(receipt), board_column=now["place"]["column"], board_position=pos
-                )
-            name = self.projects[id]["name"]
-            col = after["place"]["column"]
-            summary = f"Moved {name} to {(col or 'backlog').replace('_', ' ').capitalize()}."
-            revision, change_id = await self.log(kind, id, now, after, summary)
-            await self.conn.execute(
-                """UPDATE projects SET board_column=$2,board_position=$3,board_revision=$4,
-                updated_at=clock_timestamp() WHERE id=$1 AND user_id=$5""",
-                uuid(id),
-                col,
-                pos,
-                revision,
-                self.owner,
-            )
-            return dict(
-                receipt,
-                revision=revision,
-                change_id=change_id,
-                board_column=col,
-                board_position=pos,
-                summary=summary,
-            )
+            return await self.project(action, id, now, updates, dict(receipt, left=left))
         data = {**DEFAULTS[kind], **expand(after)}
         if imported and fields.get("agent") is not None:
             # Preserve the original PC plan including unrecognised fields and explicit nulls.
@@ -509,16 +779,17 @@ class Work:
             "undo": {True: "Removed", False: "Restored"}.get(updates.get("deleted"), "Undid the change to"),
         }[action]
         summary = f"{verb} {title}."
+        here = owner_clock.current.get()
+        today = datetime.now(owner_clock.tz(here) or UTC).date()
         if kind == "task" and "done" in updates and not creating:
             summary = f"Marked {title} as " + ("done." if done else "open.")
         elif kind == "task" and "due" in updates and data["due"]:
-            summary = f"{verb} {title}, due {data['due'][:10]}."
+            summary = f"{verb} {title}, due {words.when(data['due'], here, today)}."
         elif kind == "calendar" and "start" in updates:
-            when = data["start"]
-            if len(when) > 10:
-                when = rules.iso(rules.at(when), data["zone"])[:16].replace("T", " at ")
-                if data["zone"] != (owner_clock.current.get() or data["zone"]):
-                    when += f" ({data['zone']})"
+            when = words.when(data["start"], data["zone"], today)
+            if len(data["start"]) > 10 and data["zone"] != (here or data["zone"]):
+                place = words.city(data["zone"])
+                when += f" ({place})" if place == "UTC" else f" ({place} time)"
             summary = f"{verb} {title} for {when}."
         if creating:
             await self.conn.execute(
@@ -584,7 +855,7 @@ class Work:
         from .views import Views
 
         apps = await Views(self).items("app")
-        pages = {a["project_id"]: a["id"] for a in reversed(apps) if a["opens"] == "anywhere"}
+        pages = {a["project_id"]: a["id"] for a in reversed(apps) if a["app"]}
         moved = rules.move_in(
             files,
             dict(

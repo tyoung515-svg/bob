@@ -9,6 +9,7 @@ import re
 import time
 
 from core.permissions import canonical_pipe_json, compute_scope_vouch
+from .pc_context import TURN_SECONDS
 
 FACES = frozenset({'orchestrator', 'builder', 'fixer'})
 OPERATIONS = frozenset({'capabilities', 'teams.list', 'teams.save', 'runs.start',
@@ -29,7 +30,7 @@ def valid(value, proof, secret, *, owner, conversation, face, now=None):
             or value['face_id'] not in FACES or value['face_id'] != face
             or value['conversation_id'] != conversation or value['authority']['owner'] != owner
             or type(value['iat']) is not int or type(value['exp']) is not int
-            or not 0 < value['exp']-value['iat'] <= 600 or not value['iat'] <= now < value['exp']
+            or not 0 < value['exp']-value['iat'] <= TURN_SECONDS or not value['iat'] <= now < value['exp']
             or not isinstance(proof,str) or not re.fullmatch('[0-9a-f]{64}',proof)):
             return False
         from .models import Authority

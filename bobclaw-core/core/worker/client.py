@@ -263,7 +263,9 @@ def queue_bridge():
     cfg = configuration()
     with _bridge_lock:
         key = cfg['lane_id']
-        if key not in _bridges:
+        ready = getattr(_bridges.get(key), 'ready', None)
+        # One that could not open its storage never will; the next caller gets a new one.
+        if key not in _bridges or ready is not None and ready.done() and ready.exception():
             _bridges[key] = QueueBridge(cfg, config.POSTGRES_URL)
         return _bridges[key]
 

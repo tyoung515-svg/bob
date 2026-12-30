@@ -23,7 +23,7 @@ export function Composer({
   restarting, attachFile, idePath, setAttachFile, menuRows, menuGroups, selectedCommand, pickCommand,
   input, conversation, agentName, commands, setCommandMenu, setInput, composing, conversationVisit,
   typedCommand, enter, sendComposer, face, client, catalog, runScope, link, workspaceBinding,
-  offline, effort, modelEntryLabel, libraryStore, canSubmitDraft, renderModelPicker, connectModel, status
+  offline, effort, modelEntryLabel, libraryStore, canSubmitDraft, renderModelPicker, connectModel, status, pcMode
 }: ComposerProps) {
   const {look,mine,narrow,narrowTabs,patch,safe} = useLook();
   const label = (key:string) => word(safe?{}:patch,narrowTabs?'narrow':'wide','composer.'+key,looks.device);
@@ -108,14 +108,14 @@ export function Composer({
             {`Include ${idePath.split('/').pop()} (or the selection)`}
           </label>
         ),
-    asks: conversation && (face || conversation.face_id) === 'builder' && <BuilderModeBar key={conversation.id} client={client} catalog={catalog} conversationId={conversation.id} scope={runScope} refreshKey={link} onWorkspace={workspaceBinding} libraryStore={libraryStore} />,
+    asks: (pcMode || conversation && (face || conversation.face_id) === 'builder') && <>{pcMode}{conversation && (face || conversation.face_id) === 'builder' && <BuilderModeBar key={conversation.id} client={client} catalog={catalog} conversationId={conversation.id} scope={runScope} refreshKey={link} onWorkspace={workspaceBinding} libraryStore={libraryStore} />}</>,
     effort,
     model: <details className="model-menu">
       <summary aria-label={'Choose model, '+modelEntryLabel} title={modelEntryLabel}>{modelEntryLabel}</summary>
       <div>
       {renderModelPicker(true)}
       {!conversation && <small>Open or start a chat to choose a model.</small>}
-      {catalog && !catalog.models.some(row => row.available) && <button type="button" onClick={connectModel}>Add a provider</button>}
+      {catalog && !catalog.models.some(row => row.available) && <button type="button" onClick={connectModel}>Connect a model</button>}
       </div>
     </details>,
   };

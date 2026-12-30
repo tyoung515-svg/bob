@@ -1,4 +1,6 @@
 """Fresh-lane identity journal and operator writers, with OS administration mocked."""
+import asyncio
+from contextlib import contextmanager
 import importlib.util
 import json
 from pathlib import Path
@@ -268,3 +270,56 @@ def test_embedded_runtime_probe_programs_parse():
         ast.parse(source)
         checked += 1
     assert checked >= 10
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('lane_env,phone,allowed', [('', 'decide', True), ('BOB_OWNER_WORK_APPROVAL="factor"\n', 'decide', False)])
+async def test_a_yes_from_a_phone_reaches_the_core_with_the_environment_of_the_package(worker, tmp_path, monkeypatch, lane_env, phone, allowed):
+    """Undo and the cards of the Builder were refused from every phone: the core was started without the setting it asks for."""
+    module, *_ = worker
+    import common
+    from core.execution import owner
+    from core.execution.models import Authority, ExecutionError
+    from core.worker.contract import child_env
+    monkeypatch.setattr(module, 'root_directory', lambda path, **k: path.mkdir(parents=True, exist_ok=True))
+    ids = module.identity('a')
+    root = tmp_path / 'a/bob-memory'
+    root.mkdir(parents=True)
+    (tmp_path / 'data/secrets').mkdir(parents=True)
+    (tmp_path / 'data/secrets/bobclaw.env').write_text('')
+    (root / 'lane.env').write_text('BOB_BRIDGE_ENGINE="http://127.0.0.1:1"\nBOB_BRIDGE_PORT="2"\n' + lane_env)
+    monkeypatch.setattr(common, 'DATA', tmp_path / 'data')
+    monkeypatch.setattr(module, 'SERVICE_ENVS', tmp_path / 'service-env')
+    from core.worker import auth_file
+    @contextmanager
+    def directory(path, **kwargs):
+        path.mkdir(parents=True, exist_ok=True)
+        yield 42
+    monkeypatch.setattr(auth_file, 'directory', directory)
+    for name in ('fchown', 'fchmod', 'chown', 'chmod'):
+        monkeypatch.setattr(module.os, name, lambda *a: None, raising=False)
+    monkeypatch.setattr('core.lane_config.read_lane', lambda *a, **k: SimpleNamespace(backends={}))
+    module.service_environments(root)
+
+    monkeypatch.delenv('BOB_OWNER_WORK_APPROVAL', raising=False)
+    monkeypatch.setenv('BOB_DEFAULT_OWNER', 'a')
+    for key, value in common.read_env(root / 'core.env').items():
+        if key.startswith('BOB_OWNER'):
+            monkeypatch.setenv(key, value)
+    monkeypatch.setattr('core.channel_state.read_control', lambda lane, kind: {'enrolled': True, 'generation': '1', 'approvals': phone})
+    reached = []
+    monkeypatch.setattr(owner, 'check_epoch', lambda auth: reached.append(auth) or asyncio.sleep(0))
+    monkeypatch.setattr(owner, '_read', lambda *a: None)  # The next question: is the sign-in still valid?
+    auth = Authority('lane', 'a', 'a', {}, 'human', credential_epoch=1, session_kind='owner_stepup', audience=owner.AUDIENCE,
+                     allowed_operations=('builder.approve', 'budgets.set'), channel_principal='channel:app:a', channel_kind='app',
+                     channel_generation='1', channel_approvals=phone)
+    with pytest.raises(ExecutionError) as error:
+        await owner.require_owner(auth, 'builder.approve')
+    assert error.value.code == ('owner_session_invalid' if allowed else 'channel_not_allowed') and bool(reached) == allowed
+    with pytest.raises(ExecutionError) as error:
+        await owner.require_owner(auth, 'budgets.set')  # Not from a phone, as before.
+    assert error.value.code == 'channel_not_allowed'
+    # It says how much a signed-in person may decide. No command and no program of Bob gets it.
+    assert not any(key.startswith('BOB_OWNER') for key in child_env({}, '/tmp/x'))
+    for path in (module.SERVICE_ENVS / (ids['lane_id'] + '-bridge.env'), root / 'public.env'):
+        assert not any(key.startswith('BOB_OWNER') for key in common.read_env(path))

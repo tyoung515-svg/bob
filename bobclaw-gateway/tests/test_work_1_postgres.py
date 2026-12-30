@@ -377,7 +377,7 @@ async def test_permissions_for_every_work_example(db, core, channel_control, mon
         return web.json_response({})
 
     monkeypatch.setattr(builder, "proxy", fake_proxy)
-    monkeypatch.setattr(portal_resources, "load_folders", lambda lane: [])
+    monkeypatch.setattr("core.portal_resources.load_folders", lambda lane: [])
 
     async def catalog(method, path):
         if "routing-view" in path:

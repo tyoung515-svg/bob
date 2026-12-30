@@ -1,0 +1,1119 @@
+{
+ "about": "Made-up data for CHANGES-FORM.md. \"list\" answers approval.get changes-<chat>, \"records\" change-<id>, \"lines\" lines-<id>-<n>.",
+ "list": {
+  "schema_version": 1,
+  "kind": "changes",
+  "conversation_id": "6f1d2c3b-4a59-4687-9786-a5b4c3d2e1f0",
+  "project": {
+   "id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+   "name": "Family budget"
+  },
+  "revision": "9c1f0be2a4d86357",
+  "more": false,
+  "replies": [
+   {
+    "id": "f28873f0d3cf55d15ec7a431eab88f46",
+    "reply": "req-command",
+    "at": 1798617690.0,
+    "where": "server",
+    "running": true,
+    "state": "changed",
+    "line": "2 files changed so far",
+    "count": 2,
+    "added": 3,
+    "removed": 2,
+    "undo": null,
+    "back": null,
+    "why_not": "Bob is still working on this reply.",
+    "notes": [
+     "src/format.js was also written by somebody else in between.",
+     "No way back for git here."
+    ],
+    "files": [
+     {
+      "n": 0,
+      "path": "package.json",
+      "from": null,
+      "what": "changed",
+      "type": "text",
+      "added": 2,
+      "removed": 1,
+      "by": "command",
+      "state": "changed",
+      "text": "Changed by a command."
+     },
+     {
+      "n": 1,
+      "path": "src/format.js",
+      "from": null,
+      "what": "changed",
+      "type": "text",
+      "added": 1,
+      "removed": 1,
+      "by": "command",
+      "state": "changed",
+      "text": "Changed by a command."
+     }
+    ],
+    "more": 0
+   },
+   {
+    "id": "80bf9d09b59eb1ed4a0bb6a47d4b901d",
+    "reply": "req-one",
+    "at": 1798617680.0,
+    "where": "server",
+    "running": false,
+    "state": "changed",
+    "line": "1 file changed",
+    "count": 1,
+    "added": 5,
+    "removed": 1,
+    "undo": "undo-80bf9d09b59eb1ed4a0bb6a47d4b901d",
+    "back": null,
+    "why_not": "",
+    "notes": [],
+    "files": [
+     {
+      "n": 0,
+      "path": "budget.py",
+      "from": null,
+      "what": "changed",
+      "type": "text",
+      "added": 5,
+      "removed": 1,
+      "by": "bob",
+      "state": "changed",
+      "text": ""
+     }
+    ],
+    "more": 0
+   },
+   {
+    "id": "c810c450febafc2800b403b5b777143b",
+    "reply": "req-many",
+    "at": 1798617670.0,
+    "where": "server",
+    "running": false,
+    "state": "changed",
+    "line": "24 files changed",
+    "count": 24,
+    "added": 24,
+    "removed": 24,
+    "undo": "undo-c810c450febafc2800b403b5b777143b",
+    "back": null,
+    "why_not": "",
+    "notes": [],
+    "files": [
+     {
+      "n": 0,
+      "path": "pages/month-01.html",
+      "from": null,
+      "what": "changed",
+      "type": "text",
+      "added": 1,
+      "removed": 1,
+      "by": "bob",
+      "state": "changed",
+      "text": ""
+     },
+     {
+      "n": 1,
+      "path": "pages/month-02.html",
+      "from": null,
+      "what": "changed",
+      "type": "text",
+      "added": 1,
+      "removed": 1,
+      "by": "bob",
+      "state": "changed",
+      "text": ""
+     }
+    ],
+    "more": 22
+   },
+   {
+    "id": "42e2c71d6681b6b4a38bb20437d213b3",
+    "reply": "req-kinds",
+    "at": 1798617660.0,
+    "where": "server",
+    "running": false,
+    "state": "changed",
+    "line": "3 files changed",
+    "count": 3,
+    "added": 5,
+    "removed": 2,
+    "undo": "undo-42e2c71d6681b6b4a38bb20437d213b3",
+    "back": null,
+    "why_not": "",
+    "notes": [],
+    "files": [
+     {
+      "n": 0,
+      "path": "tests/test_budget.py",
+      "from": null,
+      "what": "new",
+      "type": "text",
+      "added": 5,
+      "removed": 0,
+      "by": "bob",
+      "state": "changed",
+      "text": ""
+     },
+     {
+      "n": 1,
+      "path": "notes/old.txt",
+      "from": null,
+      "what": "deleted",
+      "type": "text",
+      "added": 0,
+      "removed": 2,
+      "by": "bob",
+      "state": "changed",
+      "text": ""
+     },
+     {
+      "n": 2,
+      "path": "docs/plan.md",
+      "from": "plan.md",
+      "what": "moved",
+      "type": "text",
+      "added": 0,
+      "removed": 0,
+      "by": "bob",
+      "state": "changed",
+      "text": ""
+     }
+    ],
+    "more": 0
+   },
+   {
+    "id": "66d6bdd82d41f539dbe26c21d727cc9a",
+    "reply": "req-picture",
+    "at": 1798617650.0,
+    "where": "server",
+    "running": false,
+    "state": "changed",
+    "line": "1 file changed",
+    "count": 1,
+    "added": 0,
+    "removed": 0,
+    "undo": "undo-66d6bdd82d41f539dbe26c21d727cc9a",
+    "back": null,
+    "why_not": "",
+    "notes": [],
+    "files": [
+     {
+      "n": 0,
+      "path": "img/logo.png",
+      "from": null,
+      "what": "changed",
+      "type": "picture",
+      "added": null,
+      "removed": null,
+      "by": "bob",
+      "state": "changed",
+      "text": ""
+     }
+    ],
+    "more": 0
+   },
+   {
+    "id": "abc29586e7cb9b6e73dda996f5e7c1d1",
+    "reply": "req-since",
+    "at": 1798617640.0,
+    "where": "server",
+    "running": false,
+    "state": "changed",
+    "line": "3 files changed",
+    "count": 3,
+    "added": 7,
+    "removed": 3,
+    "undo": "undo-abc29586e7cb9b6e73dda996f5e7c1d1",
+    "back": null,
+    "why_not": "",
+    "notes": [],
+    "files": [
+     {
+      "n": 0,
+      "path": "budget.py",
+      "from": null,
+      "what": "changed",
+      "type": "text",
+      "added": 5,
+      "removed": 1,
+      "by": "bob",
+      "state": "changed",
+      "text": ""
+     },
+     {
+      "n": 1,
+      "path": "notes.txt",
+      "from": null,
+      "what": "changed",
+      "type": "text",
+      "added": 1,
+      "removed": 1,
+      "by": "bob",
+      "state": "changed",
+      "text": ""
+     },
+     {
+      "n": 2,
+      "path": "style.css",
+      "from": null,
+      "what": "changed",
+      "type": "text",
+      "added": 1,
+      "removed": 1,
+      "by": "bob",
+      "state": "changed",
+      "text": ""
+     }
+    ],
+    "more": 0
+   },
+   {
+    "id": "f5a7d8570ee320c1d06ac562cb0e22fe",
+    "reply": "req-undone",
+    "at": 1798617630.0,
+    "where": "server",
+    "running": false,
+    "state": "partly_undone",
+    "line": "2 files changed, 1 taken back",
+    "count": 2,
+    "added": 2,
+    "removed": 2,
+    "undo": "undo-f5a7d8570ee320c1d06ac562cb0e22fe",
+    "back": "back-f5a7d8570ee320c1d06ac562cb0e22fe",
+    "why_not": "",
+    "notes": [],
+    "files": [
+     {
+      "n": 0,
+      "path": "menu.html",
+      "from": null,
+      "what": "changed",
+      "type": "text",
+      "added": 1,
+      "removed": 1,
+      "by": "bob",
+      "state": "undone",
+      "text": "Taken back."
+     },
+     {
+      "n": 1,
+      "path": "about.html",
+      "from": null,
+      "what": "changed",
+      "type": "text",
+      "added": 1,
+      "removed": 1,
+      "by": "bob",
+      "state": "stays",
+      "text": "Stays: somebody changed the same lines since."
+     }
+    ],
+    "more": 0
+   },
+   {
+    "id": "62c9ae068c648b089b919d02f74bc0ea",
+    "reply": "req-nothing",
+    "at": 1798617620.0,
+    "where": "server",
+    "running": false,
+    "state": "nothing_kept",
+    "line": "1 file changed. No way back for this one.",
+    "count": 1,
+    "added": 1,
+    "removed": 0,
+    "undo": null,
+    "back": null,
+    "why_not": "There was too little free disk space to keep a copy.",
+    "notes": [],
+    "files": [
+     {
+      "n": 0,
+      "path": "video/list.txt",
+      "from": null,
+      "what": "changed",
+      "type": "text",
+      "added": 1,
+      "removed": 0,
+      "by": "bob",
+      "state": "not_kept",
+      "text": ""
+     }
+    ],
+    "more": 0
+   }
+  ]
+ },
+ "records": {
+  "change-f28873f0d3cf55d15ec7a431eab88f46": {
+   "schema_version": 1,
+   "kind": "change",
+   "conversation_id": "6f1d2c3b-4a59-4687-9786-a5b4c3d2e1f0",
+   "project": {
+    "id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+    "name": "Family budget"
+   },
+   "revision": "9c1f0be2a4d86357",
+   "more": false,
+   "replies": [
+    {
+     "id": "f28873f0d3cf55d15ec7a431eab88f46",
+     "reply": "req-command",
+     "at": 1798617690.0,
+     "where": "server",
+     "running": true,
+     "state": "changed",
+     "line": "2 files changed so far",
+     "count": 2,
+     "added": 3,
+     "removed": 2,
+     "undo": null,
+     "back": null,
+     "why_not": "Bob is still working on this reply.",
+     "notes": [
+      "src/format.js was also written by somebody else in between.",
+      "No way back for git here."
+     ],
+     "files": [
+      {
+       "n": 0,
+       "path": "package.json",
+       "from": null,
+       "what": "changed",
+       "type": "text",
+       "added": 2,
+       "removed": 1,
+       "by": "command",
+       "state": "changed",
+       "now": "same",
+       "text": "Changed by a command."
+      },
+      {
+       "n": 1,
+       "path": "src/format.js",
+       "from": null,
+       "what": "changed",
+       "type": "text",
+       "added": 1,
+       "removed": 1,
+       "by": "command",
+       "state": "changed",
+       "now": "same",
+       "text": "Changed by a command."
+      }
+     ],
+     "more": 0
+    }
+   ]
+  },
+  "change-80bf9d09b59eb1ed4a0bb6a47d4b901d": {
+   "schema_version": 1,
+   "kind": "change",
+   "conversation_id": "6f1d2c3b-4a59-4687-9786-a5b4c3d2e1f0",
+   "project": {
+    "id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+    "name": "Family budget"
+   },
+   "revision": "9c1f0be2a4d86357",
+   "more": false,
+   "replies": [
+    {
+     "id": "80bf9d09b59eb1ed4a0bb6a47d4b901d",
+     "reply": "req-one",
+     "at": 1798617680.0,
+     "where": "server",
+     "running": false,
+     "state": "changed",
+     "line": "1 file changed",
+     "count": 1,
+     "added": 5,
+     "removed": 1,
+     "undo": "undo-80bf9d09b59eb1ed4a0bb6a47d4b901d",
+     "back": null,
+     "why_not": "",
+     "notes": [],
+     "files": [
+      {
+       "n": 0,
+       "path": "budget.py",
+       "from": null,
+       "what": "changed",
+       "type": "text",
+       "added": 5,
+       "removed": 1,
+       "by": "bob",
+       "state": "changed",
+       "now": "same",
+       "text": ""
+      }
+     ],
+     "more": 0
+    }
+   ]
+  },
+  "change-42e2c71d6681b6b4a38bb20437d213b3": {
+   "schema_version": 1,
+   "kind": "change",
+   "conversation_id": "6f1d2c3b-4a59-4687-9786-a5b4c3d2e1f0",
+   "project": {
+    "id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+    "name": "Family budget"
+   },
+   "revision": "9c1f0be2a4d86357",
+   "more": false,
+   "replies": [
+    {
+     "id": "42e2c71d6681b6b4a38bb20437d213b3",
+     "reply": "req-kinds",
+     "at": 1798617660.0,
+     "where": "server",
+     "running": false,
+     "state": "changed",
+     "line": "3 files changed",
+     "count": 3,
+     "added": 5,
+     "removed": 2,
+     "undo": "undo-42e2c71d6681b6b4a38bb20437d213b3",
+     "back": null,
+     "why_not": "",
+     "notes": [],
+     "files": [
+      {
+       "n": 0,
+       "path": "tests/test_budget.py",
+       "from": null,
+       "what": "new",
+       "type": "text",
+       "added": 5,
+       "removed": 0,
+       "by": "bob",
+       "state": "changed",
+       "now": "same",
+       "text": ""
+      },
+      {
+       "n": 1,
+       "path": "notes/old.txt",
+       "from": null,
+       "what": "deleted",
+       "type": "text",
+       "added": 0,
+       "removed": 2,
+       "by": "bob",
+       "state": "changed",
+       "now": "same",
+       "text": ""
+      },
+      {
+       "n": 2,
+       "path": "docs/plan.md",
+       "from": "plan.md",
+       "what": "moved",
+       "type": "text",
+       "added": 0,
+       "removed": 0,
+       "by": "bob",
+       "state": "changed",
+       "now": "same",
+       "text": ""
+      }
+     ],
+     "more": 0
+    }
+   ]
+  },
+  "change-66d6bdd82d41f539dbe26c21d727cc9a": {
+   "schema_version": 1,
+   "kind": "change",
+   "conversation_id": "6f1d2c3b-4a59-4687-9786-a5b4c3d2e1f0",
+   "project": {
+    "id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+    "name": "Family budget"
+   },
+   "revision": "9c1f0be2a4d86357",
+   "more": false,
+   "replies": [
+    {
+     "id": "66d6bdd82d41f539dbe26c21d727cc9a",
+     "reply": "req-picture",
+     "at": 1798617650.0,
+     "where": "server",
+     "running": false,
+     "state": "changed",
+     "line": "1 file changed",
+     "count": 1,
+     "added": 0,
+     "removed": 0,
+     "undo": "undo-66d6bdd82d41f539dbe26c21d727cc9a",
+     "back": null,
+     "why_not": "",
+     "notes": [],
+     "files": [
+      {
+       "n": 0,
+       "path": "img/logo.png",
+       "from": null,
+       "what": "changed",
+       "type": "picture",
+       "added": null,
+       "removed": null,
+       "by": "bob",
+       "state": "changed",
+       "now": "same",
+       "text": ""
+      }
+     ],
+     "more": 0
+    }
+   ]
+  },
+  "change-abc29586e7cb9b6e73dda996f5e7c1d1": {
+   "schema_version": 1,
+   "kind": "change",
+   "conversation_id": "6f1d2c3b-4a59-4687-9786-a5b4c3d2e1f0",
+   "project": {
+    "id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+    "name": "Family budget"
+   },
+   "revision": "9c1f0be2a4d86357",
+   "more": false,
+   "replies": [
+    {
+     "id": "abc29586e7cb9b6e73dda996f5e7c1d1",
+     "reply": "req-since",
+     "at": 1798617640.0,
+     "where": "server",
+     "running": false,
+     "state": "changed",
+     "line": "3 files changed",
+     "count": 3,
+     "added": 7,
+     "removed": 3,
+     "undo": "undo-abc29586e7cb9b6e73dda996f5e7c1d1",
+     "back": null,
+     "why_not": "",
+     "notes": [],
+     "files": [
+      {
+       "n": 0,
+       "path": "budget.py",
+       "from": null,
+       "what": "changed",
+       "type": "text",
+       "added": 5,
+       "removed": 1,
+       "by": "bob",
+       "state": "changed",
+       "now": "other_lines",
+       "text": "Changed since in other places. Undo takes back only Bob's lines."
+      },
+      {
+       "n": 1,
+       "path": "notes.txt",
+       "from": null,
+       "what": "changed",
+       "type": "text",
+       "added": 1,
+       "removed": 1,
+       "by": "bob",
+       "state": "changed",
+       "now": "same_lines",
+       "text": "Somebody changed the same lines since. Undo leaves this file as it is."
+      },
+      {
+       "n": 2,
+       "path": "style.css",
+       "from": null,
+       "what": "changed",
+       "type": "text",
+       "added": 1,
+       "removed": 1,
+       "by": "bob",
+       "state": "changed",
+       "now": "later_reply",
+       "text": "A later reply changed the same lines. Undo that reply first."
+      }
+     ],
+     "more": 0
+    }
+   ]
+  },
+  "change-f5a7d8570ee320c1d06ac562cb0e22fe": {
+   "schema_version": 1,
+   "kind": "change",
+   "conversation_id": "6f1d2c3b-4a59-4687-9786-a5b4c3d2e1f0",
+   "project": {
+    "id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+    "name": "Family budget"
+   },
+   "revision": "9c1f0be2a4d86357",
+   "more": false,
+   "replies": [
+    {
+     "id": "f5a7d8570ee320c1d06ac562cb0e22fe",
+     "reply": "req-undone",
+     "at": 1798617630.0,
+     "where": "server",
+     "running": false,
+     "state": "partly_undone",
+     "line": "2 files changed, 1 taken back",
+     "count": 2,
+     "added": 2,
+     "removed": 2,
+     "undo": "undo-f5a7d8570ee320c1d06ac562cb0e22fe",
+     "back": "back-f5a7d8570ee320c1d06ac562cb0e22fe",
+     "why_not": "",
+     "notes": [],
+     "files": [
+      {
+       "n": 0,
+       "path": "menu.html",
+       "from": null,
+       "what": "changed",
+       "type": "text",
+       "added": 1,
+       "removed": 1,
+       "by": "bob",
+       "state": "undone",
+       "now": "same",
+       "text": "Taken back."
+      },
+      {
+       "n": 1,
+       "path": "about.html",
+       "from": null,
+       "what": "changed",
+       "type": "text",
+       "added": 1,
+       "removed": 1,
+       "by": "bob",
+       "state": "stays",
+       "now": "same_lines",
+       "text": "Stays: somebody changed the same lines since."
+      }
+     ],
+     "more": 0
+    }
+   ]
+  },
+  "change-62c9ae068c648b089b919d02f74bc0ea": {
+   "schema_version": 1,
+   "kind": "change",
+   "conversation_id": "6f1d2c3b-4a59-4687-9786-a5b4c3d2e1f0",
+   "project": {
+    "id": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+    "name": "Family budget"
+   },
+   "revision": "9c1f0be2a4d86357",
+   "more": false,
+   "replies": [
+    {
+     "id": "62c9ae068c648b089b919d02f74bc0ea",
+     "reply": "req-nothing",
+     "at": 1798617620.0,
+     "where": "server",
+     "running": false,
+     "state": "nothing_kept",
+     "line": "1 file changed. No way back for this one.",
+     "count": 1,
+     "added": 1,
+     "removed": 0,
+     "undo": null,
+     "back": null,
+     "why_not": "There was too little free disk space to keep a copy.",
+     "notes": [],
+     "files": [
+      {
+       "n": 0,
+       "path": "video/list.txt",
+       "from": null,
+       "what": "changed",
+       "type": "text",
+       "added": 1,
+       "removed": 0,
+       "by": "bob",
+       "state": "not_kept",
+       "now": "unknown",
+       "text": ""
+      }
+     ],
+     "more": 0
+    }
+   ]
+  }
+ },
+ "lines": {
+  "lines-80bf9d09b59eb1ed4a0bb6a47d4b901d-0": {
+   "schema_version": 1,
+   "kind": "change_lines",
+   "id": "80bf9d09b59eb1ed4a0bb6a47d4b901d",
+   "n": 0,
+   "path": "budget.py",
+   "from": null,
+   "what": "changed",
+   "type": "text",
+   "diff": "@@ -1,6 +1,10 @@\n def total(rows):\n     a = sum(r.price for r in rows)\n-    return a\n+    return a + tax(a)\n+\n+\n+def tax(a):\n+    return a * 7 // 100\n \n \n def show(rows):\n",
+   "cut": false,
+   "text": ""
+  },
+  "lines-42e2c71d6681b6b4a38bb20437d213b3-0": {
+   "schema_version": 1,
+   "kind": "change_lines",
+   "id": "42e2c71d6681b6b4a38bb20437d213b3",
+   "n": 0,
+   "path": "tests/test_budget.py",
+   "from": null,
+   "what": "new",
+   "type": "text",
+   "diff": "@@ -0,0 +1,5 @@\n+from budget import tax\n+\n+\n+def test_tax():\n+    assert tax(100) == 7\n",
+   "cut": false,
+   "text": ""
+  },
+  "lines-42e2c71d6681b6b4a38bb20437d213b3-1": {
+   "schema_version": 1,
+   "kind": "change_lines",
+   "id": "42e2c71d6681b6b4a38bb20437d213b3",
+   "n": 1,
+   "path": "notes/old.txt",
+   "from": null,
+   "what": "deleted",
+   "type": "text",
+   "diff": "@@ -1,2 +0,0 @@\n-buy milk\n-call the bank\n",
+   "cut": false,
+   "text": ""
+  },
+  "lines-42e2c71d6681b6b4a38bb20437d213b3-2": {
+   "schema_version": 1,
+   "kind": "change_lines",
+   "id": "42e2c71d6681b6b4a38bb20437d213b3",
+   "n": 2,
+   "path": "docs/plan.md",
+   "from": "plan.md",
+   "what": "moved",
+   "type": "text",
+   "diff": "",
+   "cut": false,
+   "text": "The text is the same, only the place is new."
+  },
+  "lines-66d6bdd82d41f539dbe26c21d727cc9a-0": {
+   "schema_version": 1,
+   "kind": "change_lines",
+   "id": "66d6bdd82d41f539dbe26c21d727cc9a",
+   "n": 0,
+   "path": "img/logo.png",
+   "from": null,
+   "what": "changed",
+   "type": "picture",
+   "diff": "",
+   "cut": false,
+   "text": "",
+   "before": {
+    "mime": "image/png",
+    "size": 11,
+    "data": "iVBORw0KGgpvbGQ="
+   },
+   "after": {
+    "mime": "image/png",
+    "size": 11,
+    "data": "iVBORw0KGgpuZXc="
+   }
+  },
+  "lines-abc29586e7cb9b6e73dda996f5e7c1d1-0": {
+   "schema_version": 1,
+   "kind": "change_lines",
+   "id": "abc29586e7cb9b6e73dda996f5e7c1d1",
+   "n": 0,
+   "path": "budget.py",
+   "from": null,
+   "what": "changed",
+   "type": "text",
+   "diff": "@@ -1,6 +1,10 @@\n def total(rows):\n     a = sum(r.price for r in rows)\n-    return a\n+    return a + tax(a)\n+\n+\n+def tax(a):\n+    return a * 7 // 100\n \n \n def show(rows):\n",
+   "cut": false,
+   "text": ""
+  },
+  "lines-abc29586e7cb9b6e73dda996f5e7c1d1-1": {
+   "schema_version": 1,
+   "kind": "change_lines",
+   "id": "abc29586e7cb9b6e73dda996f5e7c1d1",
+   "n": 1,
+   "path": "notes.txt",
+   "from": null,
+   "what": "changed",
+   "type": "text",
+   "diff": "@@ -1 +1 @@\n-rent 100\n+rent 120\n",
+   "cut": false,
+   "text": ""
+  },
+  "lines-abc29586e7cb9b6e73dda996f5e7c1d1-2": {
+   "schema_version": 1,
+   "kind": "change_lines",
+   "id": "abc29586e7cb9b6e73dda996f5e7c1d1",
+   "n": 2,
+   "path": "style.css",
+   "from": null,
+   "what": "changed",
+   "type": "text",
+   "diff": "@@ -1 +1 @@\n-p { color: black }\n+p { color: navy }\n",
+   "cut": false,
+   "text": ""
+  },
+  "lines-f28873f0d3cf55d15ec7a431eab88f46-0": {
+   "schema_version": 1,
+   "kind": "change_lines",
+   "id": "f28873f0d3cf55d15ec7a431eab88f46",
+   "n": 0,
+   "path": "package.json",
+   "from": null,
+   "what": "changed",
+   "type": "text",
+   "diff": "@@ -1,3 +1,4 @@\n {\n-  \"name\": \"budget\"\n+  \"name\": \"budget\",\n+  \"private\": true\n }\n",
+   "cut": false,
+   "text": ""
+  },
+  "lines-f28873f0d3cf55d15ec7a431eab88f46-1": {
+   "schema_version": 1,
+   "kind": "change_lines",
+   "id": "f28873f0d3cf55d15ec7a431eab88f46",
+   "n": 1,
+   "path": "src/format.js",
+   "from": null,
+   "what": "changed",
+   "type": "text",
+   "diff": "@@ -1 +1 @@\n-let a=1\n+let a = 1;\n",
+   "cut": false,
+   "text": ""
+  },
+  "lines-f5a7d8570ee320c1d06ac562cb0e22fe-0": {
+   "schema_version": 1,
+   "kind": "change_lines",
+   "id": "f5a7d8570ee320c1d06ac562cb0e22fe",
+   "n": 0,
+   "path": "menu.html",
+   "from": null,
+   "what": "changed",
+   "type": "text",
+   "diff": "@@ -1 +1 @@\n-<li>Home</li>\n+<li>Start</li>\n",
+   "cut": false,
+   "text": ""
+  },
+  "lines-f5a7d8570ee320c1d06ac562cb0e22fe-1": {
+   "schema_version": 1,
+   "kind": "change_lines",
+   "id": "f5a7d8570ee320c1d06ac562cb0e22fe",
+   "n": 1,
+   "path": "about.html",
+   "from": null,
+   "what": "changed",
+   "type": "text",
+   "diff": "@@ -1 +1 @@\n-<p>We</p>\n+<p>Our family</p>\n",
+   "cut": false,
+   "text": ""
+  },
+  "lines-62c9ae068c648b089b919d02f74bc0ea-0": {
+   "schema_version": 1,
+   "kind": "change_lines",
+   "id": "62c9ae068c648b089b919d02f74bc0ea",
+   "n": 0,
+   "path": "video/list.txt",
+   "from": null,
+   "what": "changed",
+   "type": "text",
+   "diff": "@@ -1 +1,2 @@\n one\n+two\n",
+   "cut": false,
+   "text": ""
+  }
+ },
+ "presses": {
+  "undo_all_back": {
+   "request": {
+    "contract_version": 2,
+    "approval_id": "undo-80bf9d09b59eb1ed4a0bb6a47d4b901d",
+    "decision": "allow_once",
+    "request_key": "made-by-the-app-once-per-press"
+   },
+   "answer": {
+    "approval_id": "undo-80bf9d09b59eb1ed4a0bb6a47d4b901d",
+    "state": "allowed",
+    "result_ref": "5d0c7a9e1b2f43869a7b6c5d4e3f2a10",
+    "execution_state": "completed",
+    "result": {
+     "status": "completed",
+     "detail": "budget.py is back as it was.",
+     "files": [
+      {
+       "n": 0,
+       "state": "undone",
+       "text": "Taken back."
+      }
+     ]
+    }
+   }
+  },
+  "undo_some_stay": {
+   "request": {
+    "contract_version": 2,
+    "approval_id": "undo-abc29586e7cb9b6e73dda996f5e7c1d1",
+    "decision": "allow_once",
+    "request_key": "made-by-the-app-once-per-press"
+   },
+   "answer": {
+    "approval_id": "undo-abc29586e7cb9b6e73dda996f5e7c1d1",
+    "state": "allowed",
+    "result_ref": "5d0c7a9e1b2f43869a7b6c5d4e3f2a10",
+    "execution_state": "completed",
+    "result": {
+     "status": "completed",
+     "detail": "1 file is back. In budget.py only Bob's lines went back, the newer lines stay. notes.txt stays: somebody changed the same lines since. style.css stays: a later reply changed the same lines.",
+     "files": [
+      {
+       "n": 0,
+       "state": "undone",
+       "text": "Only Bob's lines went back."
+      },
+      {
+       "n": 1,
+       "state": "stays",
+       "text": "Stays: somebody changed the same lines since."
+      },
+      {
+       "n": 2,
+       "state": "stays",
+       "text": "Stays: a later reply changed the same lines."
+      }
+     ]
+    }
+   }
+  },
+  "bring_it_back": {
+   "request": {
+    "contract_version": 2,
+    "approval_id": "back-f5a7d8570ee320c1d06ac562cb0e22fe",
+    "decision": "allow_once",
+    "request_key": "made-by-the-app-once-per-press"
+   },
+   "answer": {
+    "approval_id": "back-f5a7d8570ee320c1d06ac562cb0e22fe",
+    "state": "allowed",
+    "result_ref": "5d0c7a9e1b2f43869a7b6c5d4e3f2a10",
+    "execution_state": "completed",
+    "result": {
+     "status": "completed",
+     "detail": "1 file is changed again.",
+     "files": [
+      {
+       "n": 0,
+       "state": "changed",
+       "text": ""
+      }
+     ]
+    }
+   }
+  },
+  "refused": {
+   "request": {
+    "contract_version": 2,
+    "approval_id": "undo-f28873f0d3cf55d15ec7a431eab88f46",
+    "decision": "allow_once",
+    "request_key": "made-by-the-app-once-per-press"
+   },
+   "answer": {
+    "approval_id": "undo-f28873f0d3cf55d15ec7a431eab88f46",
+    "state": "allowed",
+    "result_ref": "5d0c7a9e1b2f43869a7b6c5d4e3f2a10",
+    "execution_state": "failed",
+    "result": {
+     "status": "refused",
+     "detail": "Bob is still working on this reply. Wait until he is done, or press Stop.",
+     "files": [],
+     "error": {
+      "code": "reply_running"
+     }
+    }
+   }
+  },
+  "cut_off": {
+   "request": {
+    "contract_version": 2,
+    "approval_id": "undo-42e2c71d6681b6b4a38bb20437d213b3",
+    "decision": "allow_once",
+    "request_key": "made-by-the-app-once-per-press"
+   },
+   "answer": {
+    "approval_id": "undo-42e2c71d6681b6b4a38bb20437d213b3",
+    "state": "allowed",
+    "result_ref": "5d0c7a9e1b2f43869a7b6c5d4e3f2a10",
+    "execution_state": "unknown",
+    "result": {
+     "status": "unknown",
+     "detail": "Undo was cut off. Some files may be back already. Press Undo again to finish.",
+     "files": [],
+     "error": {
+      "code": "builder_outcome_unknown"
+     }
+    }
+   }
+  }
+ },
+ "go_back_card": {
+  "approval_id": "7b6a5948372615049382716059483726",
+  "summary": "checkpoint_restore",
+  "state": "pending",
+  "detail": {
+   "operation": "checkpoint_restore",
+   "path": "this project",
+   "restore": {
+    "foreign": [
+     "notes.txt",
+     "img/logo.png"
+    ],
+    "foreign_count": 2,
+    "keep": {
+     "id": "keep-7b6a5948372615049382716059483726",
+     "label": "Go back, keep my files",
+     "names": [
+      "notes.txt",
+      "img/logo.png"
+     ],
+     "count": 2
+    }
+   }
+  }
+ },
+ "pc_reply": {
+  "id": "4c57bbc823b8cf00d55d637b3378f0f9",
+  "reply": "req-pc",
+  "at": 1798617610.0,
+  "where": "pc",
+  "running": false,
+  "state": "changed",
+  "line": "1 file changed on the PC",
+  "count": 1,
+  "added": 1,
+  "removed": 1,
+  "undo": null,
+  "back": null,
+  "why_not": "Undo this on the PC.",
+  "notes": [],
+  "files": [
+   {
+    "n": 0,
+    "path": "C:\\Users\\anna\\site\\index.html",
+    "from": null,
+    "what": "changed",
+    "type": "text",
+    "added": 1,
+    "removed": 1,
+    "by": "bob",
+    "state": "changed",
+    "now": "same",
+    "text": "",
+    "step": "3f2a9c0e5b7d4e6f8a1b2c3d4e5f6a7b"
+   }
+  ],
+  "more": 0
+ }
+}

@@ -957,6 +957,15 @@ class WakeStore:
         )
         return True
 
+    async def owner_answered(self, conn, scope):
+        """Waking goes on in the project the chat is in now: its owner just answered here. A Stop stays a Stop."""
+        await self.retire_conversation(conn, scope)
+        await conn.execute(
+            f"""UPDATE conversation_wake_state SET waking='on',pause_reason=NULL,policy_epoch=policy_epoch+1
+                WHERE {SCOPE} AND credential_epoch=$4 AND pause_reason='scope_changed'""",
+            *scope.key, scope.credential_epoch,
+        )
+
     async def retire_credential_epoch(self, conn, scope):
         """Bind trusted current credentials and fence all work from an older epoch."""
         await self._conversation(conn, scope, allow_archived=True)

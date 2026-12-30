@@ -121,7 +121,8 @@ async def test_b11_and_b8_single_change(builder,monkeypatch,stopped):
         assert '1 file' in result['detail']
 
 
-async def test_b12_b14_steps(builder):
+async def test_b12_b14_steps(builder,monkeypatch):
+    monkeypatch.setattr('core.builder.private_copies.Private.expected', lambda *a: set())  # As when there is no room for a copy of hidden files.
     from core.builder.summary import activity
     h = builder
     await mode(h,'auto')
@@ -321,6 +322,7 @@ async def test_b8_stop_of_the_whole_reply_without_a_card(builder,monkeypatch,pro
     ('fs_delete', 'delete Plan.md', 'Deleting Plan.md'),
     ('fs_write', 'change Plan.md', 'Changing Plan.md'),
     ('fs_edit', 'change Plan.md', 'Changing Plan.md'),
+    ('fs_move', 'move Plan.md', 'Moving Plan.md'),
     ('shell_run', 'run a command', 'Running a command'),
     ('checkpoint_restore', 'go back to an earlier version', 'Going back to an earlier version')])
 async def test_w6_approval_steps(tool, action, running):

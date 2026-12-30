@@ -192,7 +192,8 @@ async def local_status():
 async def catalog(request):
  try:
   model_specs,team_specs,worker_choices=await effective_services(request)
-  payload={'version':1,'model_faces':[{'id':k,**v} for k,v in model_specs.items()],'teams':[{'id':k,**v} for k,v in team_specs.items()],'capabilities':{'provider':'text_only','external_tools':False,'team_runs':'bounded_read_only','manager_messaging':True,'durable_receipts':True,'independent_verification':False,'cost_limits':['model_calls','wall_seconds'],'dollar_metering':False}}
+  payload={'version':1,'model_faces':[{'id':k,**v} for k,v in model_specs.items()
+   if v.get('disabled_reason')!='entitlement_lapsed'],'teams':[{'id':k,**v} for k,v in team_specs.items()],'capabilities':{'provider':'text_only','external_tools':False,'team_runs':'bounded_read_only','manager_messaging':True,'durable_receipts':True,'independent_verification':False,'cost_limits':['model_calls','wall_seconds'],'dollar_metering':False}}
   if not configured_mode(): payload['local_backend']=await local_status()
   payload['worker_choices']=worker_choices
   from core.execution.models import CAPABILITIES

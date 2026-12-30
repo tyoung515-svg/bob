@@ -1,9 +1,11 @@
 import { messageProblem, pruneDrafts } from './chat-text';
 import { useCustomStyles } from './look/Protected';
 import { WaitingNotice } from './look/WaitingNotice';
-import { ApprovalCard, description, Decisions } from './ApprovalCard';
+import { ApprovalCard, CHANGED, description, Decisions } from './ApprovalCard';
 import { ConnectionDown, ListState } from './ListState';
 import { useDesktop } from './look/desktop';
+import { LIBRARY, PageWindowContext, PageWindows, chatApp, useWindows, type Target } from './page-window';
+import { PageLines, PageWindow, usePageEvents, type PageWindowProps } from './PageWindow';
 import type { Panel, View } from './desktop-props';
 import { ReplyFailure, readFailure, type Failure } from './ReplyFailure';
 import { Commands } from './look/Shortcuts';
@@ -14,8 +16,9 @@ import { ConnectionBanner } from './ConnectionBanner';
 import { AgentList, Avatar } from './AgentList';
 import { Composer, PENDING_READBACK_NOTICE, MISSING_READBACK_NOTICE } from './Composer';
 import { ActivityPanel } from './ActivityPanel';
-import { Layout } from './Layout';
+import { Layout, usePageRoom } from './Layout';
 import { ConversationModelPicker, ModelPicker, modelName, choiceName } from './ModelPicker';
+import { readableModel } from './model-names';
 import { EffortPicker } from './EffortPicker';
 import { supportsConversationPreferences, useConversationPreferences } from './conversation-preferences';
 import { commandAnswer, commandCatalog, commandGroups, findCommand, SlashCommandNotice, type CommandNotice } from './slash-commands';
@@ -65,7 +68,9 @@ import type { Proposal as JobProposal } from './workspace-v2-protocol';
 import { jobsReason } from './workspace-v2-client';
 import { WorkActionCard, parseWorkAction } from './WorkActionCard';
 import { useAgentConversations, usePanelCollapse } from './panel-collapse';
-import { ReplySteps, WorkingSteps, liveSteps, rememberSteps, prepareStepCache } from './ReplySteps';
+import { ChangesContext, changesFiles, lookAgain, useChangesStore, type Changes } from './changes';
+import { ChangesPane, ReplyChanges } from './ChangesView';
+import { ReplySteps, WorkingSteps, liveSteps, rememberSteps, prepareStepCache, savedSteps } from './ReplySteps';
 import { chatTime, localSessionTime } from './local-time';
 import { useActivityScroll } from './activity-scroll';
 import type { WorkspaceReceipt } from './portal-protocol';
@@ -79,7 +84,7 @@ import { allTeams, checkedBudget, executionReason, executionRefused, LOOP, mutat
 import type { RunDraft } from './durable-runs';
 import { PortalMarkdown, plainPreview } from './PortalMarkdown';
 import { ActionCardsContext, actionCardId, type ActionContext, type BobAction } from './ActionCard';
-import { localAsk } from './ActivityTrail';
+import { localAsk, stepTarget } from './ActivityTrail';
 import { managedOrigin, originName, managedKey, readManaged, managedOutcome, managedReport, managedStats, managedFinal, reportAgent, type ManagedRun } from './managed-handoff';
 import { displaySessionTitle, firstMessageTitle, rememberDefaultTitle } from './session-names';
 import { WorkspacePanel } from './WorkspacePanel';
@@ -97,12 +102,15 @@ import type { MemoryAsk, MemoryCache } from './MemoryExplorer';
 import type { MemItem } from './memory';
 import { LibraryView } from './LibraryView';
 import type { AppAsk } from './LibraryView';
-import { createLibraryStore, sketchText } from './library';
+import { createLibraryStore, newApp, sketchText } from './library';
 import type { LibraryApp, Sketch } from './library';
 import { RecoveryActions } from './RecoveryActions';
 import { FirstRun } from './FirstRun';
 import { RuntimeUpgrade } from './RuntimeUpgrade';
 import { useRepairStatus, isStuck, isWedged } from './SelfRepair';
+import { PcLeftBar, PcModePicker, PcStepRuns, PcWork, PcWorkContext, PcWorkHere, PcYoloBar, YoloQuestion, pcHere as linkHere, pcWord, setPcWord } from './PcLink';
+import { PC_RUNS_ON } from './turn-presentation';
+import { yoloSkipped } from './yolo-skip';
 import { PcCard, PcPhoneActivity, usePcApprovalClock, usePcQueue } from './PcAccess';
 import { plainTurnEnd, ReplyStatus, UserAnswer } from './turn-presentation';
 import { EmbedderWarning } from './EmbedderWarning';
@@ -115,6 +123,9 @@ import { useProviderRestartMessage, ReadFaultText, observeRestartLink, ProviderR
 
 import { looks, useLook } from './look/store';
 import { tabs, word, type Patch } from './look/resolve';
+import { faceLabel } from './workflow-library';
+import { agentOf } from './work-time';
+import type { CalendarItem } from './work-protocol';
 import { offers } from './look/apply';
 import type { IdeContext, IdeHandle } from './IdeEditor';
 import { extractOptions, stripOptionBlock } from './quick-replies';
@@ -316,6 +327,7 @@ const QUEUED_LINE = 'Queued. Bob is finishing something; this runs next.';
 const QUEUE_SCOPE_LINE = 'This message was not sent: the conversation or sign-in changed while it waited.';
 
 const IN_NEEDS_YOU = ' It is in Needs you.';
+const WAITING_CARDS = '.builder-pending, .workflow-wait, .ask-card, .inline-pc-approval';
 const ANSWER_TOO_LATE = 'Bob was no longer waiting for this answer, so it was not used. You can send it as a message.';
 
 function ConnectedPortalApp({
@@ -401,6 +413,9 @@ function ConnectedPortalApp({
   const commandCatalogRead = useRef({ requested: false });
   const commandConnectSequence = useRef(0);
   const [commandNotices, setCommandNotices] = useState(() => new Map<string, CommandNotice[]>());
+  /** "/pc yolo" was typed: what happens after the question is answered with yes. */
+  const [pcYolo, setPcYolo] = useState<(() => Promise<void>) | null>(null);
+  const [pcYoloBusy, setPcYoloBusy] = useState(false);
   const commandNoticeSequence = useRef(0);
   const commandRequest = useRef<symbol | null>(null);
   const [commandPending, setCommandPending] = useState(false);
@@ -423,7 +438,6 @@ function ConnectedPortalApp({
   }, [client]);
   const canWake = supportsOperation(hello, 'conversations.waking.get', 1);
   const [refusedFollow, setRefusedFollow] = useState<Hello | null>(null);
-  const explainFailures=!!hello?.offers?.includes('replies.failure');
   const shared = !!hello?.offers?.length && refusedFollow !== hello;
   const sharedSeen = shared && hello?.offers?.includes('conversations.seen');
   const seenConversations = useSeenConversations(canWake && !sharedSeen && hello ? ownerIdentity.current : null);
@@ -505,6 +519,10 @@ function ConnectedPortalApp({
   const ownerAction = useOwnerAction(client, catalog);
   const [modelSetupRequest, setModelSetupRequest] = useState(0);
   const [embedderRequest,setEmbedderRequest] = useState(0);
+  /** Settings opens on This PC. Zero again as soon as the owner leaves it, so that Settings opens as before. */
+  const [pcRequest,setPcRequest] = useState(0);
+  const openPcSettings = () => { setPcRequest(n=>n+1); setView('settings'); };
+  useEffect(() => { if (view !== 'settings') setPcRequest(0); }, [view]);
   function connectModel() { setEmbedderRequest(0); setModelSetupRequest((n) => n + 1); setView('settings'); }
   const [catalogError, setCatalogError] = useState<PortalError | null>(null);
   const catalogLoader = useMemo(() => new CatalogReload(async () => {
@@ -642,6 +660,33 @@ function ConnectedPortalApp({
   const loadingOlder = useRef(false);
   const readingPlace = useRef<{chat:string; distance:number} | null>(null);
   const pinned = useRef<{element:HTMLDivElement; top:number} | null>(null);
+  // Lines that come and go make the browser move the position as well. Only a
+  // hand on the scroll bar, a finger, a key or a dragged selection is the owner.
+  const hand = useRef({held:false, at:-1e9});
+  useEffect(() => {
+    const now = () => { hand.current.at = performance.now(); };
+    const inside = (event:Event) => !!scroller.current?.contains(event.target as Node);
+    const listeners:[string,(event:never)=>void][] = [
+      ['pointerdown',(event:PointerEvent) => { hand.current.held = event.target === scroller.current; }],
+      ['pointermove',(event:PointerEvent) => { if (event.buttons && inside(event) && !window.getSelection()?.isCollapsed) now(); }],
+      ['pointerup',() => { if (hand.current.held) now(); hand.current.held = false; }],
+      ['pointercancel',() => { if (hand.current.held) now(); hand.current.held = false; }],
+      ['touchmove',(event:TouchEvent) => { if (inside(event)) now(); }],
+      ['keydown',(event:KeyboardEvent) => {
+        if (['PageUp','Home','ArrowUp',' ','Tab'].includes(event.key) && !(event.target as Element).closest?.('input,textarea,select,[contenteditable]')) now();
+      }],
+    ];
+    for (const [name,fn] of listeners) window.addEventListener(name,fn as EventListener,{capture:true,passive:true});
+    return () => { for (const [name,fn] of listeners) window.removeEventListener(name,fn as EventListener,true); };
+  }, []);
+  // A card that waits shows its own buttons at the end of what is in view. A row below it would only push it up.
+  const awayFromEnd = (element:HTMLDivElement) => {
+    const view = element.getBoundingClientRect();
+    return !following.current && ![...element.querySelectorAll(WAITING_CARDS)].some(card => {
+      const box = card.getBoundingClientRect();
+      return box.height > 0 && box.bottom > view.top + 8 && box.top < view.bottom - 8;
+    });
+  };
   function followEnd(element:HTMLDivElement, forceEnd = false) {
     if (!following.current || !element.scrollHeight) return;
     const bottom = element.scrollHeight - element.clientHeight;
@@ -650,24 +695,24 @@ function ConnectedPortalApp({
     // Check the actual position before writing too: input can beat that event.
     // If the old position is now beyond the end, the browser had to
     // clamp it (sometimes before the composer finished resizing).
-    if (previous?.element===element && previous.top<=bottom &&
+    if ((hand.current.held || performance.now() - hand.current.at < 500) && previous?.element===element && previous.top<=bottom &&
         element.scrollTop < bottom && element.scrollTop!==previous.top) {
       following.current = false;
       pinned.current = null;
-      setShowNewest(true);
+      setShowNewest(awayFromEnd(element));
       return;
     }
     // A tall request opens at its title. Scrolling toward its buttons must
     // release the pin just like scrolling up to read an earlier message.
     const last = element.firstElementChild?.lastElementChild;
-    const selector = '.builder-pending, .workflow-wait, .ask-card, .inline-pc-approval';
-    const card = last?.matches(selector) ? last : last?.querySelector(selector);
+    const card = last?.matches(WAITING_CARDS) ? last : last?.querySelector(WAITING_CARDS);
     const bounds = card?.getBoundingClientRect();
     const title = bounds?.height && element.clientHeight ? element.scrollTop + bounds.top - element.getBoundingClientRect().top : bottom;
-    if (!forceEnd && previous?.top !== bottom && title < bottom - 1) {
+    // One that only just does not fit shows its buttons instead of its first line.
+    if (!forceEnd && previous?.top !== bottom && title < bottom - 40) {
       element.scrollTop = title;
       following.current = false;
-      setShowNewest(true);
+      setShowNewest(awayFromEnd(element));
     } else if (!previous || element.scrollTop!==bottom) element.scrollTop = element.scrollHeight;
     pinned.current = {element,top:element.scrollTop};
   }
@@ -685,6 +730,7 @@ function ConnectedPortalApp({
       title?.select();
     }
   },[renaming]);
+  const sentAt = useRef({chat:'',at:0});
   const composing = useRef(false);
   const conversationRef = useRef<Conversation | null>(null);
   // Each turn's own mark, keyed by request id (R3-1): a reconcile that lands
@@ -1235,7 +1281,7 @@ function ConnectedPortalApp({
     project: (next, frame) => {
       const {conversation_id:id, request_id:rid} = next;
       const scoped = state.scope(id);
-      const failure=explainFailures && (frame.type==='message_complete'||frame.type==='error') ?
+      const failure=frame.type==='message_complete'||frame.type==='error' ?
         readFailure((frame as Patch).failure) : undefined;
       const prior = scoped.reply;
       if (prior && prior.request_id !== rid && (next.ended || next.seq < prior.seq)) {
@@ -1532,6 +1578,7 @@ function ConnectedPortalApp({
       }
       if (name === 'tool_activity') {
         if ((asStr(data.tool) ?? '').startsWith('pc_')) window.dispatchEvent(new Event('bob-pc-changed'));
+        if (data.phase === 'result' && changesFiles(asStr(data.tool) ?? '')) lookAgain(id);
         const requestId = asStr(data.request_id) ?? '';
         const current = turnRef.current.stream;
         const expected = current?.request_id ?? turnRef.current.pending?.request_id ?? '';
@@ -1714,7 +1761,7 @@ function ConnectedPortalApp({
     if (!element || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
       if (following.current) followEnd(element);
-      else if (element.clientHeight) setShowNewest(element.scrollHeight - element.scrollTop - element.clientHeight > 4);
+      else if (element.clientHeight) setShowNewest(awayFromEnd(element) && element.scrollHeight - element.scrollTop - element.clientHeight > 4);
     });
     observer.observe(element);
     if (element.firstElementChild) observer.observe(element.firstElementChild);
@@ -1821,6 +1868,7 @@ function ConnectedPortalApp({
       ...(face ? {face_id:face} : {}), ...(research ? {research:true} : {}), ...sendPinArgs(storedRouting ? null : pin)});
     if (problem) { setNotice(problem); return; }
     newest();
+    sentAt.current = {chat:current.id,at:Date.now()};
     scoped.setStoppedQuestion(null);
     const recipient=face || current.face_id;
     const manual = draftOverride===undefined && recipient ? {owner:looks.get().owner,agent:recipient,text} : null;
@@ -2278,9 +2326,67 @@ function ConnectedPortalApp({
   const showPanelSteps = ['panel','both'].includes(look.thread.activity) &&
     visibleActivity.some(row=>row.tool!=='model_wait');
   const inspectorOpen = showPanelSteps ? 'open' : look.wide.inspector.open;
-  const { collapsed, toggle: togglePanel } = usePanelCollapse(
+  const { collapsed: folded, toggle: toggleFolded } = usePanelCollapse(
     JSON.stringify([hello?.identity.gateway, hello?.identity.sub]), overlay,
     listOpen, inspectorOpen, true, blank, showPanelSteps, false);
+
+  // The working window: a page beside its chat, over it in a small window, or over the Library.
+  const pageHost = useRef({ client, desk, sees: (_: string): boolean => false });
+  const [windows] = useState(() => new PageWindows({ invoke, get client() { return pageHost.current.client; }, desk: () => pageHost.current.desk,
+    sees: spot => pageHost.current.sees(spot), opens: () => looks.get().look.window.open as 'auto' | 'open' | 'closed' }));
+  useWindows(windows);
+  usePageEvents(windows);
+  // A page held Bob up and he had to start over: back to where the person was.
+  const hung = useRef(windows.lines.find(l => l.kind === 'stopped'));
+  useEffect(() => {
+    if (!hello || !hung.current) return;
+    const { spot, at = spot === LIBRARY ? { view: LIBRARY } : { view: 'chat', chat: spot } } = hung.current;
+    hung.current = undefined;
+    if (at.view === 'chat') { if (at.chat) void openNeed(at.chat); }
+    // These two show a piece of work that is not remembered.
+    else if (at.view !== 'work-run' && at.view !== 'workspace') setView(at.view as View);
+  }, [hello]);
+  useEffect(() => windows.looksAt(view, conversation?.id), [windows, view, conversation?.id]);
+  useEffect(() => windows.setAway(linkDown), [windows, linkDown]);
+  const pageRoom = usePageRoom();
+  const pageSpot = view === 'library' ? LIBRARY : view === 'chat' ? conversation?.id : undefined;
+  const pane = pageSpot ? windows.pane(pageSpot) : undefined;
+  const pageCovers = view === 'library' || pageRoom.covers;
+  const page = pane && pane.state !== 'waiting' && !(pane.tucked && pageCovers) ? pane : undefined;
+  const beside = !!page && !pageCovers;
+  pageHost.current = { client, desk, sees: spot => {
+    if (conversationRef.current?.id !== spot) return false;
+    // The chat can also stand small beside another view.
+    if (view !== 'chat') {
+      if (!document.getElementById('composer')?.getClientRects().length) return false;
+      setPanel(null); setView('chat');
+    }
+    return true;
+  } };
+  useEffect(() => { if (pane?.state === 'waiting' && look.window.open !== 'closed') windows.reveal(pane); }, [pane?.n, pane?.state, look.window.open]);
+  useEffect(() => { windows.libraryChanged(); }, [desk?.store.snapshot.library]);
+  // Beside a page the side panels only open over it, and only for this visit.
+  const [overPage, showOverPage] = useState<'left' | 'right'>();
+  useEffect(() => showOverPage(undefined), [beside, conversation?.id]);
+  const collapsed = beside ? { left: pageRoom.keepsList ? folded.left : overPage !== 'left', right: overPage !== 'right' } : folded;
+  function togglePanel(side: 'left' | 'right') {
+    if (beside && (side === 'right' || !pageRoom.keepsList)) showOverPage(prior => prior === side ? undefined : side);
+    else toggleFolded(side);
+  }
+  const openPage = (target: Target, name?: string) => {
+    let spot = view === 'library' ? LIBRARY : conversationRef.current?.id;
+    if (!spot) { targetLibrary(target.kind === 'app' ? target.id : undefined); spot = LIBRARY; }
+    if (spot === LIBRARY && view !== 'library') setView('library');
+    else if (spot !== LIBRARY && view !== 'chat') { setPanel(null); setView('chat'); }
+    windows.open(target, spot, name);
+  };
+  const pageOwner = useRef('');
+  useEffect(() => {
+    if (!hello) return;
+    const owner = JSON.stringify([hello.identity.gateway, hello.identity.sub]);
+    if (pageOwner.current && pageOwner.current !== owner) windows.reset();
+    pageOwner.current = owner;
+  }, [hello, windows]);
 
   const { opened: openedAgents, toggle: toggleAgent } = useAgentConversations(JSON.stringify([hello?.identity.gateway, hello?.identity.sub]));
   const activityVisible = view !== 'chat' || !collapsed.right || !!panel;
@@ -2299,6 +2405,7 @@ function ConnectedPortalApp({
   const pcScope = JSON.stringify(hello?.identity);
   const { queue: pcQueue, refresh: refreshPc, error: pcReadError, checkedAt: pcCheckedAt } = usePcQueue(invoke, pcScope);
   const pcNow = usePcApprovalClock(pcQueue);
+  const [stoppingPc, setStoppingPc] = useState(false);
   const repair = useRepairStatus(invoke);
   // Attention never changes the owner's panel visibility choice.
   const stuck = isStuck(repair.status);
@@ -2309,7 +2416,8 @@ function ConnectedPortalApp({
   const pcHere = pendingPc.filter(c => c.request.conversation_id === conversation?.id && !workflowPcIds.has(c.request.id));
   // A terminal closes this turn's inline prompts even before the next native poll.
   const inlinePc = [
-    ...(terminalHere && !live && !pendingHere ? [] : pcHere),
+    // A reply that ended while its question still waits (parked) keeps the card.
+    ...(terminalHere && terminalHere.kind !== 'complete' && !live && !pendingHere ? [] : pcHere),
     ...runningPhonePc.filter(c => c.request.conversation_id === conversation?.id),
   ];
   const inlinePcWaiting = inlinePc.some(card => !card.running);
@@ -2628,9 +2736,7 @@ function ConnectedPortalApp({
           : 'Something is wrong with this. Ask me what I am seeing, then work out the likely cause and a fix or a plan to fix it.';
     const facts = [
       `${app.kind}: ${app.name} (${app.status})`,
-      mode === 'fix' && (app.project_id
-        ? 'Result opens as an HTML page in the in-app preview (scripts off). Interactive behaviour can only be tried with Open on this PC. Ask where I looked.'
-        : 'Result: not an HTML page opened in the in-app preview.'),
+      mode === 'fix' && (app.url ? `Opens in Bob's window: ${app.url}` : app.launch === 'open_result' && "Opens as a page in Bob's window, with its buttons and scripts working."),
       app.summary && `Summary: ${app.summary}`,
       !desk?.has('library.list') && app.command && `Launch command: ${app.command}`,
       !desk?.has('library.list') && app.folder && `Folder: ${app.folder}`,
@@ -2640,6 +2746,48 @@ function ConnectedPortalApp({
       .join('\n');
     void startSession(`App · ${app.name}`, `${ask}\n\n${facts}`, app.project_id ?? undefined);
   }
+
+  // The text of an error comes from the page. It goes to Bob only when the person sends it.
+  const fixPage: PageWindowProps['fix'] = ({ name, spot, errors, target }) => {
+    const text = [`Something does not work on “${name}”. Please find out why and fix it.`,
+      errors.length && 'This is what the page reported:\n' + errors.slice(0, 5).map(e => '> ' + e.replace(/\s+/g, ' ')).join('\n')].filter(Boolean).join('\n\n');
+    windows.setFull(false);
+    if (spot === LIBRARY) {
+      void startSession('App · ' + name, text, desk?.store.snapshot.library.find(a => target?.kind === 'app' && a.id === target.id)?.project_id ?? undefined);
+      return;
+    }
+    draftInto(spot, text);
+  };
+  function draftInto(spot: string, text: string) {
+    const there = windows.pane(spot);
+    if (there && pageRoom.covers) windows.update(there, { tucked: true });
+    state.scope(spot).setInput(prior => [prior, text].filter(Boolean).join('\n\n'));
+    if (conversationRef.current?.id === spot && view === 'chat') focusMessage();
+    else void openNeed(spot).then(focusMessage);
+  }
+  const pageProject = (target: Target) => target.kind === 'project' ? conversations.find(c => c.id === target.conversation)?.project_id : undefined;
+  const inLibrary: PageWindowProps['inLibrary'] = ({ target, site }) => {
+    const rows = desk?.has('library.list') ? desk.store.snapshot.library : undefined;
+    if (!rows || target.kind === 'app' || site && !desk!.keepsAddresses) return 'no';
+    const project = pageProject(target);
+    if (site ? rows.some(a => a.url === site.home) : project && rows.some(a => a.project_id === project && a.opens === 'anywhere')) return 'yes';
+    return target.kind === 'file' || desk!.can('library.create') && (site || project) ? 'can' : 'no';
+  };
+  const toLibrary: PageWindowProps['toLibrary'] = async there => {
+    const { target, site, name, spot } = there, project = pageProject(target);
+    if (target.kind === 'file') { draftInto(spot, `Please put the page ${target.path} from this PC in my Library, so that I can open it anywhere.`); return; }
+    try {
+      if (site) {
+        const title = windows.state(there).title.trim().slice(0, 60) || name;
+        if (await desk!.saveApp({ ...newApp(title), status: 'ready', url: site.home })) windows.update(there, { hint: title + ' is in your Library.' });
+      } else if (project) {
+        await desk!.libraryAdapter(libraryStore).saveResult!(project);
+        await desk!.refresh();
+        const app = desk!.store.snapshot.library.find(a => a.project_id === project);
+        if (app) windows.moveToLibrary(there, app.id);
+      }
+    } catch (e) { windows.update(there, { hint: portalMessage(e) }); }
+  };
 
   function sendSketch(sketch: Sketch, app: LibraryApp | null) {
     const text=[
@@ -2665,6 +2813,7 @@ function ConnectedPortalApp({
         `Summary: ${project.description || '(none yet — propose one)'}`,
         `Instructions for the agents: ${project.instructions || '(none)'}`,
         `Sessions so far: ${project.conversation_count}`,
+        ...(project.priority ? [`Priority: ${project.priority}`] : []),
       ].join('\n'),
       project.id,
     );
@@ -2871,9 +3020,9 @@ function ConnectedPortalApp({
     if (record?.turn.stream || record?.turn.pending) return 'working';
     if (conversations.some(row=>row.id===id && row.running)) return 'Still working';
     const last=record?.messages[record.messages.length-1];
-    if (explainFailures && ((!record?.turn.terminal?.in_transcript && record?.turn.terminal?.failure) ||
+    if ((!record?.turn.terminal?.in_transcript && record?.turn.terminal?.failure) ||
         last?.role==='assistant' && readFailure(messageMetadata(last).failure) ||
-        conversations.find(row=>row.id===id)?.last_message_preview==='Could not finish')) return 'Could not finish';
+        conversations.find(row=>row.id===id)?.last_message_preview==='Could not finish') return 'Could not finish';
     return !sharedSeen && record?.finishedUnseen ? 'finished since you last looked' : '';
   };
   function sessionPreview(row:Conversation) {
@@ -3014,9 +3163,12 @@ function ConnectedPortalApp({
       const element = needTarget.message ? [...document.querySelectorAll<HTMLElement>('.transcript [data-message-id]')]
         .find(row => row.dataset.messageId === needTarget.message) : needTarget.card ? document.getElementById(needTarget.card) : document.querySelector<HTMLElement>('.ask-card, .inline-pc-approval, [aria-label="Builder approval"], .conversation-approvals [aria-label="Approvals"]');
       if (!element) return false;
-      following.current = false;
-      pinned.current = null;
-      readingPlace.current = null;
+      // A card below the conversation takes nothing from its place: the last messages stay in sight above it.
+      if (scroller.current?.contains(element)) {
+        following.current = false;
+        pinned.current = null;
+        readingPlace.current = null;
+      }
       if (needTarget.message) element.tabIndex = -1;
       const tall = scroller.current && element.getBoundingClientRect().height > scroller.current.clientHeight;
       element.scrollIntoView?.({block:tall?'start':'center'}); element.focus({preventScroll:true}); setNeedTarget(null); return true;
@@ -3117,7 +3269,10 @@ function ConnectedPortalApp({
     if (id) {
       const scoped = state.scope(id);
       if (warning) scoped.setNotice(text);
-      else scoped.setConfirmation(text);
+      else {
+        scoped.setConfirmation(text);
+        scoped.setNotice(prior => prior === CHANGED ? '' : prior);
+      }
     }
     setInboxNotice(text);
     if (!warning) {
@@ -3158,8 +3313,8 @@ function ConnectedPortalApp({
   const pcWaitingLine = `${permissionName(inlinePc.find(c=>!c.running)?.request.agent ?? selectedAgent?.key ?? agentName)} needs your OK to use this PC`;
   const toolCalls = visibleActivity.reduce((total,row) => row.tool === 'model_wait' ? total :
     row.n ? Math.max(total,row.n) : total + Number(row.phase === 'start'), 0);
-  const failedLatest=explainFailures && ((!terminalHasRow && terminalHere?.failure) ||
-    latestMessage?.role==='assistant' && readFailure(messageMetadata(latestMessage).failure));
+  const failedLatest=(!terminalHasRow && terminalHere?.failure) ||
+    latestMessage?.role==='assistant' && readFailure(messageMetadata(latestMessage).failure);
   const builderConversation = !!conversation && (face || conversation.face_id) === 'builder';
   const builder = useBuilderRead(client,conversation?.id ?? '',runScope,link,undefined,
     !!conversation && link==='ready' && (builderConversation || messages.some(row=>row.content?.includes('bob-builder-approval'))));
@@ -3172,6 +3327,19 @@ function ConnectedPortalApp({
   const actionRunning = builder.running;
   const activityState = actionRunning ? 'working' : question || inlinePcWaiting || (conversation && approvalCount(conversation.id)>0) ? 'needs_you' : live || pendingHere || wakeLive || serverRunning || inlinePc.length ? 'working' : failedLatest ? 'failed' : visibleActivity.length ? 'done' : 'idle';
   const idle = !pendingHere && !live && !reply && !serverRunning && !wakeLive && !waiting.length && !outgoing.length;
+  // A step can outlast its reply: the server restarted, or the model was lost.
+  const pcRunsHere = pcQueue.running?.filter(step => step.conversation_id === conversation?.id) ?? [];
+  const pcRunsOn = pcRunsHere.length > 0 && !pendingHere && !live && !reply && !serverRunning && !wakeLive;
+  // Until it has ended, nothing is sent again by a button: the same step could run twice at once.
+  const pcHolds = pcRunsOn || idle && !!pcQueue.link?.left_running?.some(row => row.conversation_id === conversation?.id);
+  async function stopPcHere() {
+    if (!conversation || stoppingPc) return;
+    setStoppingPc(true);
+    try { await invoke('pc_revoke', {conversationId:conversation.id}); }
+    catch { state.scope(conversation.id).setNotice('The step on this PC could not be stopped. Try again, or close Bob.'); }
+    finally { setStoppingPc(false); await refreshPc(); }
+  }
+  const pageApp = desk?.has('library.list') ? chatApp(desk.store.snapshot.library, conversation) : undefined;
   const checkedLast = idle && !question && !inlinePcWaiting && conversation && !approvalCount(conversation.id) &&
     !actionRunning && checkedPrompt===latestMessage?.id && terminalHere?.kind!=='stopped';
   const status = linkDown ? '' : busyLabel
@@ -3301,14 +3469,28 @@ function ConnectedPortalApp({
     const clearDraft = () => {
       if (draft !== undefined) scoped.setInput(prior => prior === draft ? '' : prior);
     };
-    const addNotice = (notice: Omit<CommandNotice, 'id' | 'text'>) => {
+    // It stands where the owner typed it: under the last message, or under the reply that was running then.
+    const place = {at:Date.now(), after:scoped.messages[scoped.messages.length-1]?.id,
+      request:scoped.reply?.request_id ?? scoped.turn.stream?.request_id ?? scoped.turn.pending?.request_id ?? scoped.outgoing[scoped.outgoing.length-1]?.request_id ?? undefined};
+    const addNotice = (notice: Pick<CommandNotice, 'reply' | 'choices' | 'details'>) => {
       const id = ++commandNoticeSequence.current;
       setCommandNotices(prior => new Map(prior).set(current.id,
-        [...(prior.get(current.id) ?? []), { ...notice, id, text }].slice(-20)));
+        [...(prior.get(current.id) ?? []), { ...notice, ...place, id, text }].slice(-20)));
     };
     if (choiceFrom !== undefined) setCommandNotices(prior => new Map(prior).set(current.id,
       (prior.get(current.id) ?? []).map(notice => notice.id === choiceFrom ? { ...notice, chosen: true } : notice)));
     try {
+      const word = command.name.toLowerCase() === 'pc' ? pcWord(text) : undefined;
+      const pcLink = pcQueue.link;
+      if (word && (linkHere(pcLink) || word === 'on' && mode === 'server')) {
+        // The mode is kept on this PC, so the words work here without the server.
+        const done = (reply: string) => { if (!alive.current || ownerIdentity.current !== identity) return; clearDraft(); addNotice({ reply }); };
+        if (word === 'yolo' && pcLink?.mode !== 'yolo' && !yoloSkipped('pc')) {
+          setPcYolo(() => async () => done(await setPcWord(invoke, word, pcLink)));
+          clearDraft();
+        } else done(await setPcWord(invoke, word, pcLink));
+        return;
+      }
       if (command.runs_on === 'surface') {
         if (command.takes_argument === 'none' && hasArgument) {
           addNotice({ reply: `Usage: ${command.usage}` });
@@ -3346,6 +3528,8 @@ function ConnectedPortalApp({
       if (action.type === 'open_conversation') {
         await openConversation(action.conversation_id);
       } else if (action.type === 'open_pc_access') {
+        // With a server the answer in the chat says it all. Only "Bob on this PC" has the controls in that panel.
+        if (mode === 'server') return;
         setView('chat');
         setPanel(null);
         if (collapsed.right) togglePanel('right');
@@ -3384,7 +3568,7 @@ function ConnectedPortalApp({
   const modelEntryLabel = sharedModels && preferences.preferences && effectiveModel ?
     (effectiveModel.source === 'conversation' ? '' : 'Automatic · ')+choiceName(preferences.preferences,effectiveModel)
     : storedRouting ? effectiveModel
-    ? effectiveModel.label + (effectiveModel.source === 'conversation' ? '' : ' (default)')
+    ? readableModel(effectiveModel.label) + (effectiveModel.source === 'conversation' ? '' : ' (default)')
     : 'Conversation model' : legacyModelLabel;
   const preferencesDisabled = locked || link !== 'ready' || preferences.busy;
   function refreshConversationModels() {
@@ -3433,7 +3617,7 @@ function ConnectedPortalApp({
   }
   function failureCard(failure:Failure,index:number,request?:string) {
     const latest = idle && (index === transcript.length || (index === transcript.length-1 && !(terminalHere?.failure && !terminalHasRow)));
-    return <ReplyFailure failure={latest ? failure : {...failure,action:'none'}} run={action=>{
+    return <ReplyFailure held={latest && pcHolds} connected={!!catalog?.models.some(row => row.available)} failure={latest ? failure : {...failure,action:'none'}} run={action=>{
       const {replyAction,retryReply,submit,newSession} = rowActions.current;
       if (action==='retry'||action==='later') void replyAction(() => retryReply(index,request));
       else if (action==='continue') void replyAction(() => submit('continue',true));
@@ -3457,7 +3641,8 @@ function ConnectedPortalApp({
     newestSuggestion(messages, suggested) : null;
   const lastUserIndex = messages.reduce((last, message, i) => message.role === 'user' ? i : last, -1);
   const latestAnswerStored = !!lastAssistant && messages.indexOf(lastAssistant) > lastUserIndex;
-  const latestTurnContent = messages.slice(lastUserIndex + 1).filter(message => message.role === 'assistant').map(message => message.content).join('\n');
+  const latestTurn = messages.slice(lastUserIndex + 1).filter(message => message.role === 'assistant');
+  const latestTurnContent = latestTurn.map(message => message.content).join('\n');
   const stopReason = terminalHere?.stopped_reason ||
     (latestMessage?.role==='assistant' && (latestMessage.stopped_reason || messageMetadata(latestMessage).stopped_reason));
   const stoppedLatest = stopReason==='user' || (terminalHere?.kind==='stopped' &&
@@ -3467,6 +3652,7 @@ function ConnectedPortalApp({
   const finish = (content:string) => builderConversation && conversation && (conversation.project_id || stoppedLatest) &&
     <BuilderFinishStrip stopped={stoppedLatest} client={client} store={libraryStore} projectId={conversation.project_id ?? ''}
       conversationId={conversation.id} content={terminalHere && !terminalHasRow ? latestTurnContent+'\n'+content : latestTurnContent}
+      steps={[...latestTurn.flatMap(message => savedSteps(messageMetadata(message).steps)), ...(terminalHere && !terminalHasRow ? liveSteps(activity,terminalHere.request_id) : [])]}
       scope={runScope} refreshKey={link} />;
   const describeNeed = (id: string) => {
     const agent = agents.find(a => a.sessions.some(c => c.id === id));
@@ -3477,7 +3663,7 @@ function ConnectedPortalApp({
     };
   };
   const approvalAsk = (given: unknown, details: unknown) => {
-    const wording: Record<string,string> = {write_file:'Write a file.',fs_write:'Write a file.',edit_file:'Change a file.',fs_edit:'Change a file.',run_command:'Run a command.',shell_exec:'Run a command.',delete_file:'Delete a file.',network:'Connect to a network service.'};
+    const wording: Record<string,string> = {write_file:'Write a file.',fs_write:'Write a file.',edit_file:'Change a file.',fs_edit:'Change a file.',run_command:'Run a command.',shell_exec:'Run a command.',delete_file:'Delete a file.',fs_move:'Move a file.',network:'Connect to a network service.'};
     // Older servers and some approval frames carry no action name.
     const action = typeof given === 'string' ? given : '';
     const ask = wording[action] ?? (action ? action.replaceAll('_',' ') : 'Review the change waiting for your approval.');
@@ -3536,7 +3722,7 @@ function ConnectedPortalApp({
         'pc.write':'Write a file on this PC.','pc.run':'Run a command on this PC.','pc.open':'Open a file or link on this PC.',
         'pc.edit':'Change part of a file on this PC.','pc.search':'Search files on this PC.',
         'pc.local':localAsk(r.args) }[r.operation] ?? 'Review an action on this PC.');
-      return {id:'pc:'+r.id,conversationId:r.conversation_id,kind:'An action on this PC',...describeNeed(r.conversation_id),agent:permissionName(r.agent),ask:description(card.about)?.title ?? ask + ' ' + String(r.args.command ?? r.args.path ?? r.args.url ?? ''),
+      return {id:'pc:'+r.id,conversationId:r.conversation_id,kind:'An action on this PC',...describeNeed(r.conversation_id),agent:permissionName(r.agent),ask:[description(card.about)?.title ?? ask, stepTarget(JSON.stringify(r.args))].filter(Boolean).join(' '),
         since:r.created_at ? r.created_at*1000 : observedAt('pc:'+r.id),observed:!r.created_at,
         content:<>{openNeedButton(r.conversation_id,'pc-'+r.id)}<PcCard card={card} invoke={invoke} refresh={refreshPc} /></>};
     }),
@@ -3706,6 +3892,7 @@ function ConnectedPortalApp({
   const checkingHome = linkDown ? 'Can’t check while Bob is offline.' :
     link!=='ready' || (!approvalCheckedAt && !approvalReadError) || (!pcCheckedAt && !pcReadError) ? 'Checking…' :
     needsFailures.length ? 'Not everything could be checked.' : '';
+  const itemAgent = (item:CalendarItem) => item.who==='agent' ? agentOf(item,desk?.store.snapshot.today?.date===desk?.today ? desk?.store.snapshot.today?.entries : desk?.store.snapshot.calendar?.entries,look.agents as Patch) : item.face_id;
   const homeAgentName = (key?:string|null) => nickname(key ?? '') || agents.find(a=>a.key===(key ?? ''))?.name;
   const {savedCards, duplicates} = useMemo(()=>{
     const seen = new Set<string>(), duplicates = new Map<string,string[]>();
@@ -3774,7 +3961,7 @@ function ConnectedPortalApp({
     return text.replace(/^Waiting for you to decide\.$/m,running?'Running':stopped?'':'Stopped');
   }
   // Saved rows outlive a render. Their buttons go through here and always see the present state.
-  const actions = {chooseOption,makeTask,startHandoff,replyAction,retryReply,submit,newSession};
+  const actions = {chooseOption,makeTask,startHandoff,replyAction,retryReply,submit,newSession,runCommand};
   const rowActions = useRef(actions);
   rowActions.current = actions;
   // A card of a run that is not settled shows live state. Then draw every time.
@@ -3782,10 +3969,58 @@ function ConnectedPortalApp({
   // Keep the saved transcript stable during composer edits. Live and queued rows
   // are rendered separately. A new history snapshot invalidates the whole list.
   const managedStatus = workItems.map(item=>[item.id,item.status].join(':')).join('|');
+  // The PC steps go under the last reply before the owner's next message.
+  const written = (row?:Message) => row ? +new Date(row.created_at) || 0 : 0;
+  const spoken = transcript.filter(row=>!isWakeNote(row));
+  const lastWritten = written([...spoken].reverse().find(row=>row.role==='user'));
+  const stepsUnder = (id:string) => {
+    const at = spoken.findIndex(row=>row.id===id), next = spoken[at+1];
+    if (at<0 || spoken[at].role!=='assistant' || next && next.role!=='user') return null;
+    return <PcWorkHere from={written(spoken.slice(0,at).reverse().find(row=>row.role==='user'))} to={next && written(next)}/>;
+  };
+  const newWork = spoken[spoken.length-1]?.role!=='assistant';
+  // The messages and steps carry Bob's time, the moment of sending this PC's.
+  const sentHere = sentAt.current.chat===conversation?.id ? sentAt.current.at + (pcQueue.link?.clock_ms ?? 0) : 0;
+  const pcWork = {queue:pcQueue,conversationId:conversation?.id,invoke,refresh:refreshPc,sentAt:pendingHere || outgoing.length ? sentHere : 0};
+  // What the replies changed, with the way back. A Bob without such a record shows the steps as before.
+  const changesStore = useChangesStore(client, conversation?.id, runScope, !!hello && (builderConversation || messages.some(row=>row.content?.includes('bob-builder-approval')) ||
+    Object.values(pcQueue.outcomes).some(row=>row.conversation_id===conversation?.id)), link==='ready', builder.mode?.changes, idle ? messages.length : 0);
+  const changeActions = {run:ownerAction.run,undo:async (requestId:string) => { try { return await invoke('pc_undo',{requestId}); } finally { await refreshPc(); } },
+    see:(target:{reply?:string;steps?:string[]}) => { if (conversation) openPage({kind:'changes',conversation:conversation.id,...target}); }};
+  const latestActions = useRef(changeActions);
+  latestActions.current = changeActions;
+  const changes = useMemo<Changes|null>(()=>changesStore && {store:changesStore,outcomes:pcQueue.outcomes,
+    run:(...args) => latestActions.current.run(...args),undo:step => latestActions.current.undo(step),see:target => latestActions.current.see(target),
+    asked:reply => (transcript.find(row=>row.role==='user' && messageMetadata(row).request_id===reply)?.content ?? '').replace(/\s+/g,' ').trim().slice(0,90)},
+    [changesStore,pcQueue.outcomes,transcript]);
+  // Lines of commands stand where they were typed. Below the running reply they stay in view; a card that waits comes last.
+  const notices = conversation ? commandNotices.get(conversation.id) ?? [] : [];
+  const noticePlace = (item:CommandNotice) => {
+    if (item.request) {
+      if ([live?.request_id,pendingHere?.request_id,reply?.request_id].includes(item.request) || outgoing.some(row=>row.request_id===item.request)) return 'end';
+      const turn = transcript.filter(row=>!isWakeNote(row) && messageMetadata(row).request_id===item.request);
+      const row = turn.reverse().find(row=>row.role==='assistant') ?? (terminalHere?.request_id===item.request ? undefined : turn[0]);
+      if (row) return row.id;
+      if (terminalHere?.request_id===item.request) return 'end';
+    }
+    if (!item.request && !item.after) return 'start';
+    if (transcript.some(row=>row.id===item.after)) return item.after;
+    const before = [...transcript].reverse().find(row=>written(row) && written(row)<=item.at);
+    return before?.id ?? (hasMore ? undefined : 'start');
+  };
+  const placedNotices = new Map<string|undefined,CommandNotice[]>();
+  for (const item of notices) { const at = noticePlace(item); placedNotices.set(at,[...placedNotices.get(at) ?? [],item]); }
+  const noticesAt = (at:string) => placedNotices.get(at)?.map(item =>
+    <SlashCommandNotice key={'command-'+item.id} notice={item} pro={look.detail === 'pro'}
+      busy={commandPending || !commands} onChoice={text => void rowActions.current.runCommand(text, undefined, item.id)} />) ?? [];
+  const cardInReply = !!conversation && approvalCount(conversation.id)>0;
+  const noticePlaces = JSON.stringify([...placedNotices].map(([at,rows])=>[at,rows.map(row=>[row.id,row.chosen])]));
+  // Several messages can belong to one reply. What it changed stands under the last.
+  const lastOfReply = useMemo(()=>new Map(transcript.flatMap(row=>row.role==='assistant' ? [[messageMetadata(row).request_id,row.id] as const] : [])),[transcript]);
   const historyRows = useMemo(()=>transcript.map((message,index) => {
               if (isWakeNote(message)) return null;
               const reportMetadata = messageMetadata(message);
-              const failure=explainFailures && message.role==='assistant' &&
+              const failure=message.role==='assistant' &&
                 (readFailure(reportMetadata.failure,message.created_at) || (terminalHere?.message_id===message.id && terminalHere.failure));
               const why = wakeLabels.get(message.id);
               const stageMessage = reportMetadata.kind === 'workflow_stage';
@@ -3846,10 +4081,11 @@ function ConnectedPortalApp({
                   ) : (
                     <p className="content">{txt(message.content, 'no content returned')}</p>
                   )}
-                  {message.role==='assistant' && conversation && <ReplySteps owner={chats ? '' : ownerIdentity.current} chat={conversation.id} id={message.id} metadata={reportMetadata} stoppedTool={stoppedAction ? stoppedAction.summary : undefined} showChanges={builderConversation && !message.content.includes('bob-builder-approval')}/>}
-                  {unanswered(message,reportMetadata) && <div role="status">Bob could not answer this message.{' '}
+                  {message.role==='assistant' && conversation && <ReplySteps owner={chats ? '' : ownerIdentity.current} chat={conversation.id} id={message.id} metadata={reportMetadata} stoppedTool={stoppedAction ? stoppedAction.summary : undefined} saved={message.created_at} showChanges={builderConversation && !message.content.includes('bob-builder-approval')}/>}
+                  {lastOfReply.get(reportMetadata.request_id)===message.id && <ReplyChanges reply={reportMetadata.request_id}/>}
+                  {unanswered(message,reportMetadata) && <div role="status">Bob could not answer this message.{' '}{pcHolds && PC_RUNS_ON+' '}
                     {chats && conversation && typeof reportMetadata.request_id==='string' && <button type="button"
-                      disabled={linkDown || outgoing.some(item=>item.request_id===reportMetadata.request_id && item.status!=='refused')}
+                      disabled={linkDown || pcHolds || outgoing.some(item=>item.request_id===reportMetadata.request_id && item.status!=='refused')}
                       onClick={()=>{newest(); setNotice(''); chats.retryPrompt(conversation.id,String(reportMetadata.request_id),message.content);}}>Try again</button>}</div>}
                   {message.role==='user' && retried.has(message.id) && <p className="subtle">You sent this again below.</p>}
                   {questionRows.get(String(reportMetadata.request_id))===message.id &&
@@ -3867,18 +4103,19 @@ function ConnectedPortalApp({
                     onRetry={() => void rowActions.current.replyAction(() => rowActions.current.retryReply(index,typeof reportMetadata.request_id === 'string' ? reportMetadata.request_id : undefined))}
                     stoppedReason={message.stopped_reason ?? reportMetadata?.stopped_reason ?? observedOutcome?.stopped_reason ?? (terminalHere?.message_id === message.id ? terminalHere.stopped_reason : undefined)}
                     extensions={reportMetadata?.step_extensions ?? observedOutcome?.step_extensions ?? (terminalHere?.message_id === message.id ? terminalHere.step_extensions : undefined)}
-                    latest={message.id === latestMessage?.id && idle} disabled={locked || !conversation} onContinue={() => void rowActions.current.replyAction(() => rowActions.current.submit('continue',true))} />}
+                    held={pcHolds} latest={message.id === latestMessage?.id && idle} disabled={locked || !conversation} onContinue={() => void rowActions.current.replyAction(() => rowActions.current.submit('continue',true))} />}
                   {!failure && look.thread.show.model && message.role === 'assistant' && typeof reportMetadata?.backend === 'string' && typeof reportMetadata?.model === 'string' && reportMetadata.backend && reportMetadata.model && <p className="model-receipt">Answered by {modelName({backend: reportMetadata.backend, model: reportMetadata.model}, catalog)}</p>}
                    {(message.role !== 'assistant' || workflowStageConversation) && <details className="prov">
                     <summary>source</summary>
                     <small className="provenance">{provenance}</small>
                    </details>}
                 </article>
+                {stepsUnder(message.id)}
                 </Fragment>
               );
-            }), [transcript,conversation,look,agentName,showNames,workflowVersion,workflowStageConversation,terminalHere,
+            }).flatMap((row,index) => [row,...noticesAt(transcript[index].id)]), [transcript,noticePlaces,commandPending,commands,pcHolds,conversation,look,agentName,showNames,workflowVersion,workflowStageConversation,terminalHere,
     terminalHasRow,catalog,calendarStore,client,libraryStore,link,runScope,queuedTurns,completedLatest,stoppedLatest,
-    idle,checkedLast,answered,retried,waiting,reply?.request_id,live?.request_id,pendingHere?.request_id,actionRunning,actionStates,stoppedQuestions,locked,explainFailures,managedRuns,managedStatus,pcQueue,approvalCounts,restartRequests,chats,outgoing,linkDown,view,closedWork,liveRuns]);
+    idle,checkedLast,answered,retried,waiting,reply?.request_id,live?.request_id,pendingHere?.request_id,actionRunning,actionStates,stoppedQuestions,locked,managedRuns,managedStatus,pcQueue,approvalCounts,restartRequests,chats,outgoing,linkDown,view,closedWork,liveRuns]);
   const workingSessions = new Set(managedRuns.filter(run=>workById.get(managedWorkId(run.id))?.status==='working')
     .map(run=>run.session.id));
   return (
@@ -3902,7 +4139,9 @@ function ConnectedPortalApp({
     <WorkspaceFileProvider scope={`${runScope}:${conversation?.id}`} projectId={builderConversation ? conversation?.project_id ?? null : null}
       client={client} online={link === 'ready' && !linkDown}
       completedTurn={completedLatest ? terminalHere?.request_id ? `request:${terminalHere.request_id}` : `history:${messages[lastUserIndex]?.id ?? lastAssistant?.id ?? ''}` : ''}>
-    {conversations.filter(c => { const r = state.records.get(c.id); return r && (!!r.turn.stream || !!r.turn.pending || builderReadErrors[c.id] || r.builderWaiting || r.builderApprovals.length > 0); }).map(c => <ConversationApprovals key={c.id} client={client} id={c.id} scope={runScope} connection={link} live={!!state.scope(c.id).turn.stream || !!state.scope(c.id).turn.pending} onPending={builderPending} />)}
+    {/* Also a chat that is not in the list: a card that waits there may be answered on another device. */}
+    {[...state.records].filter(([id,r]) => conversations.some(c => c.id === id) ? !!r.turn.stream || !!r.turn.pending || builderReadErrors[id] || r.builderWaiting || r.builderApprovals.length > 0 : r.builderWaiting || r.builderApprovals.length > 0)
+      .map(([id,r]) => <ConversationApprovals key={id} client={client} id={id} scope={runScope} connection={link} live={!!r.turn.stream || !!r.turn.pending} onPending={builderPending} />)}
     {workflowWaits.filter(({wait}) => isBuilderWait(wait) && wait.conversation_id).map(({wait}) =>
       <WorkflowApprovalObservation key={wait.wait_id} workflows={workflows} wait={wait} connection={link} />)}
     <main
@@ -3910,6 +4149,8 @@ function ConnectedPortalApp({
       className={`portal${look.detail === 'simple' ? ' simple' : ''}`}
     >
       <Navigation.Provider value={id=>void visit(id)}>
+      <PageWindowContext.Provider value={{ windows, open: openPage }}>
+      <ChangesContext.Provider value={changes}>
       <Commands run={runShortcut}/>
       {ownerAction.dialog}
       {customStyles && needsCount > 0 && <WaitingNotice key={owner} items={activeNeeds}
@@ -3938,9 +4179,14 @@ function ConnectedPortalApp({
           fault, restarting, setView, reconnectAndInspect, busyLabel, linkDown, windowError, invoke
         }} />
 
+      <PcYoloBar link={pcQueue.link} invoke={invoke} />
+      <PcLeftBar link={pcQueue.link} invoke={invoke} />
+      <PageLines windows={windows} active={page} fix={fixPage} show={there => { windows.reveal(there); if (there.spot === LIBRARY) setView('library'); else if (there.spot !== conversation?.id || view !== 'chat') void openNeed(there.spot); }} />
+      {pcYolo && <YoloQuestion busy={pcYoloBusy} onCancel={() => setPcYolo(null)} onYes={() => { setPcYoloBusy(true);
+        void pcYolo().finally(() => { setPcYoloBusy(false); setPcYolo(null); }); }} />}
       {desk && <WorkNotice desk={desk} today={()=>{desk.openToday();setPanel(null);setView('tasks');}} active={['tasks','projects','library','needs'].includes(view)}/>}
       <ConnectionDown.Provider value={linkDown}>
-      <Layout {...{view,panel,collapsed,reveal,activityState}}>
+      <Layout {...{view,panel,collapsed,reveal,activityState}} page={!!page}>
         {(view==='home'||view==='running'||view.startsWith('page:')) && <TilePage key={runScope+view} id={view}
           calendar={calendarStore} offline={linkDown} unchecked={checkingHome} faces={catalog?.faces ?? hello?.identity.faces ?? []}
           rows={{
@@ -3965,7 +4211,7 @@ function ConnectedPortalApp({
             tasks:desk?.has('today') ? (desk.store.snapshot.today?.date===desk.today ? desk.store.snapshot.today.items :
               desk.store.snapshot.calendar?.items.filter(item=>item.date===desk.today) ?? []).map(item=>({
                 title:item.title,at:item.start?.length>10?Date.parse(item.start):NaN,
-                note:[item.face_id ? homeAgentName(item.face_id) : item.kind==='task' ? 'Task' :
+                note:[itemAgent(item) ? homeAgentName(itemAgent(item)) || faceLabel(itemAgent(item)!) : item.kind==='task' ? 'Task' :
                   item.kind==='timer' ? 'Timer' : item.who==='agent' ? 'Team' : 'You',item.project_name].filter(Boolean).join(' · '),
                 state:['done','ran','finished'].includes(item.state)?'Done':undefined,
               })) : undefined,
@@ -3988,7 +4234,7 @@ function ConnectedPortalApp({
               hello={hello}
               catalog={catalog}
               onConfigured={reloadCatalog}
-              modelSetupRequest={modelSetupRequest} embedderRequest={embedderRequest}
+              modelSetupRequest={modelSetupRequest} embedderRequest={embedderRequest} pcRequest={pcRequest}
               profiles={profiles}
               onProfiles={onProfiles}
               onReconnect={() => void reconnectAndInspect()}
@@ -4122,7 +4368,7 @@ function ConnectedPortalApp({
                   {activityState === 'working' && <em role="status" className="chip working">{serverRunning ? 'Still working' : 'working'}</em>}
                   {activityState === 'needs_you' && <em className="chip needs_you">{inlinePcWaiting ? pcWaitingLine : 'needs you'}</em>}
                 </h1>
-                <p className="subtle">
+                <p className={conversation ? 'subtle' : 'subtle whole'}>
                   {conversation ? (
                     <>
                       <span className="session-title">{sessionTitle(conversation)}</span>
@@ -4139,6 +4385,8 @@ function ConnectedPortalApp({
             </div>
             <div className="row-actions">
               {view === 'projects' && <span className="pm-label">PM</span>}
+              {view === 'chat' && conversation && !page && (pane && pane.state !== 'waiting' ? <button type="button" onClick={() => windows.update(pane, { tucked: false })}>Show {pane.name || 'the page'}</button> :
+                pageApp && <button type="button" title={pageApp.url ?? undefined} onClick={() => openPage({ kind: 'app', id: pageApp.id }, pageApp.name)}>Open {pageApp.name}</button>)}
               {view !== 'chat' && (
                 <select
                   aria-label="Agent for this workspace"
@@ -4158,7 +4406,8 @@ function ConnectedPortalApp({
                   ))}
                 </select>
               )}
-              {selectedAgent && (
+              {/* Beside a page there is only room for what the page needs. */}
+              {selectedAgent && !beside && (
                 <button
                   type="button"
                   onClick={() => void newSession(selectedAgent)}
@@ -4168,7 +4417,7 @@ function ConnectedPortalApp({
                   {label('thread.new')}
                 </button>
               )}
-              {conversation &&
+              {conversation && (renaming || !beside) &&
                 (renaming ? (
                   <form
                     onSubmit={(event) => {
@@ -4228,7 +4477,7 @@ function ConnectedPortalApp({
                 if (element!==scroller.current) return;
                 following.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 4;
                 if (following.current) pinned.current = {element,top:element.scrollTop};
-                setShowNewest(!following.current);
+                setShowNewest(awayFromEnd(element));
               });
             }}
             onScroll={(event) => {
@@ -4239,7 +4488,7 @@ function ConnectedPortalApp({
                 following.current = element.scrollTop >= element.scrollHeight - element.clientHeight;
                 pinned.current = following.current ? {element,top:element.scrollTop} : null;
               }
-              setShowNewest(!following.current);
+              setShowNewest(awayFromEnd(element));
               if (!following.current && element.scrollTop < 100 && !busyLabel) void loadMore();
             }}
           >
@@ -4269,7 +4518,8 @@ function ConnectedPortalApp({
             {conversation && state.scope(conversation.id).historyVersion > 0 && !outgoing.length && !messages.some(row => !isWakeNote(row)) && !pendingHere && !live && !wakeTurn && !terminalHere && !visibleQueuedTurns.length && <p className="empty">
               {storedRouting ? 'Nothing in this session yet. Say hello, or choose a model under the message box.' : 'Nothing in this session yet. Say hello. To choose which model answers, choose Provider, then Model under the message box.'}
             </p>}
-            {historyRows}
+            {noticesAt('start')}
+            <PcWorkContext.Provider value={pcWork}>{historyRows}</PcWorkContext.Provider>
             {visibleQueuedTurns.filter(row => row.phase !== 'waiting' || row.requestId === live?.request_id).map(renderQueuedTurn)}
             {pendingHere && (
               <article className="msg user pending">
@@ -4285,6 +4535,7 @@ function ConnectedPortalApp({
               </article>
             )}
             {outgoing.filter(item => item.request_id === live?.request_id).map(renderOutgoing)}
+            {cardInReply && noticesAt('end')}
             {live && !liveHasRow && (
               <article className="msg assistant streaming">
                 {showNames && <h2>{displayName}</h2>}
@@ -4293,6 +4544,7 @@ function ConnectedPortalApp({
                   actions={{ conversationId: live.conversation_id, messageId: live.request_id, proposerName: `the ${agentName}`, streaming: true, faces: catalog?.faces ?? [], store: calendarStore,
                     onTasks: () => { setView('tasks'); setPanel(null); }, onHandoff: startHandoff, managedRun: renderManagedRun }} />}
                 {!workflowStageConversation && <BuilderApprovalCards exclude={savedCards} includePending content={live.content} client={client} catalog={catalog} conversationId={live.conversation_id} scope={runScope} refreshKey={link} libraryStore={libraryStore} />}
+                <ReplyChanges reply={live.request_id}/>
                 {!chats && live.content && <details><summary>Details</summary><small className="provenance">
                   bob:conversation:{live.conversation_id}:stream:{live.request_id} — live chunks, not yet a stored message
                 </small></details>}
@@ -4303,24 +4555,26 @@ function ConnectedPortalApp({
               <WorkingSteps frames={wakeTurn.activity} request={wakeTurn.requestId}/>
               <AssistantBody content={wakeTurn.content || 'Thinking…'} onChoose={() => undefined} />
             </article>}
-            {inlinePc.map(card => <div className="inline-pc-approval" id={'pc-'+card.request.id} tabIndex={-1} key={card.request.id}>
-              {!card.running && <p className="sr-only" role="status" aria-live="polite">{pcWaitingLine}</p>}
-              <PcCard card={card} invoke={invoke} refresh={refreshPc} approvalMinutes={card.running ? undefined : Math.max(0, Math.ceil((card.request.expires_at * 1000 - pcNow) / 60000))} />
-            </div>)}
-            {explainFailures && terminalHere?.failure && !terminalHasRow && <article className="msg assistant">
+            {/* Bob met the switch in his last answer. It leaves as soon as he may work here. */}
+            {idle && mode==='server' && latestMessage?.role==='assistant' && (!linkHere(pcQueue.link) || pcQueue.link?.paused) && activity.some(row => /^pc[_.]/.test(row.tool) && /pc_(access_off|never_connected)/.test(row.preview ?? '')) &&
+              <div className="reply-failure"><button type="button" className="primary" onClick={openPcSettings}>Let Bob work on this PC</button></div>}
+            {(newWork || !!pcWork.sentAt) && <PcWork {...pcWork} from={newWork ? lastWritten : pcWork.sentAt} />}
+            {terminalHere?.failure && !terminalHasRow && <article className="msg assistant">
               {terminalHere.failure.partial && terminalHere.partial && <AssistantBody content={terminalHere.partial} onChoose={chooseOption}/>}
               {failureCard(terminalHere.failure,transcript.length,terminalHere.request_id)}
+              <ReplyChanges reply={terminalHere.request_id}/>
             </article>}
-            {terminalHere && !(explainFailures && terminalHere.failure) && !(chats && terminalHasRow) && !recovered && !((linkDown || serverRunning) && terminalHere.kind === 'transport' && !terminalHere.partial) && ((!terminalHasRow && terminalHere.partial.length > 0) || terminalHere.kind !== 'complete') && (
+            {terminalHere && !terminalHere.failure && !(chats && terminalHasRow) && !recovered && !((linkDown || serverRunning) && terminalHere.kind === 'transport' && !terminalHere.partial) && ((!terminalHasRow && terminalHere.partial.length > 0) || terminalHere.kind !== 'complete') && (
               <article className={`msg assistant terminal ${terminalHere.kind}`}>
                 {showNames && !terminalHasRow && terminalHere.partial.length > 0 && <h2>{displayName}</h2>}
                 {!terminalHasRow && terminalHere.partial.length > 0 && <AssistantBody content={currentAnswer(terminalHere.partial)} onChoose={() => undefined} />}
                 {!terminalHasRow && conversation &&
                   <ReplySteps owner={chats ? '' : ownerIdentity.current} chat={conversation.id} id={terminalHere.message_id || terminalHere.request_id}
                     metadata={terminalHere.message_id ? {} : {steps:liveSteps(activity,terminalHere.request_id)}}/>}
+                {!terminalHasRow && <ReplyChanges reply={terminalHere.request_id}/>}
                 {!terminalHasRow && conversation && !workflowStageConversation && <BuilderApprovalCards exclude={savedCards} stopped={stoppedLatest} content={terminalHere.partial} client={client} catalog={catalog} conversationId={conversation.id} scope={runScope} refreshKey={link} libraryStore={libraryStore} />}
                 {completedLatest && finish(terminalHere.partial)}
-                {!terminalHasRow && !(builderConversation && stoppedLatest) && <ReplyStatus latest={idle} stoppedReason={terminalHere.stopped_reason} extensions={terminalHere.step_extensions} disabled={locked || !conversation} onContinue={() => void replyAction(() => submit('continue',true))} />}
+                {!terminalHasRow && !(builderConversation && stoppedLatest) && <ReplyStatus held={pcHolds} latest={idle} stoppedReason={terminalHere.stopped_reason} extensions={terminalHere.step_extensions} disabled={locked || !conversation} onContinue={() => void replyAction(() => submit('continue',true))} />}
                 {chats && terminalHere.kind === 'stopped' && !(builderConversation && stoppedLatest) && <p>Stopped</p>}
                 {!chats && !(builderConversation && stoppedLatest) && !((linkDown || serverRunning) && terminalHere.kind === 'transport') && <><p className="typed-refusal">{plainTurnEnd(terminalHere) ?? terminalHere.line}</p>
                 <details><summary>Details</summary>
@@ -4329,6 +4583,7 @@ function ConnectedPortalApp({
                 </details></>}
               </article>
             )}
+            {!cardInReply && noticesAt('end')}
             {stoppedQuestion && stoppedLatest && !questionRows.has(terminalHere?.request_id ?? '') && <blockquote>{stoppedQuestion}</blockquote>}
             {newerSession && (
               <button type="button" className="session-jump" onClick={() => void openConversation(newerSession.id)} disabled={navLocked}>
@@ -4350,13 +4605,15 @@ function ConnectedPortalApp({
             {conversation && workflowStageConversation && <BuilderApprovalCards includePending exclude={transcriptBuilderIds}
               content={[...transcript.filter(row => row.role === 'assistant').map(row => row.content), live?.content ?? '', terminalHere?.partial ?? ''].filter(text => text.includes('bob-builder-approval')).join('\n')}
               client={client} catalog={catalog} conversationId={conversation.id} scope={runScope} refreshKey={link} libraryStore={libraryStore} />}
-            {conversation && commandNotices.get(conversation.id)?.map(item =>
-              <SlashCommandNotice key={item.id} notice={item} pro={look.detail === 'pro'}
-                busy={commandPending || !commands} onChoice={text => void runCommand(text, undefined, item.id)} />)}
+            {/* What waits for the owner is always the last thing in the chat. */}
+            {inlinePc.map(card => <div className="inline-pc-approval" id={'pc-'+card.request.id} tabIndex={-1} key={card.request.id}>
+              {!card.running && <p className="sr-only" role="status" aria-live="polite">{pcWaitingLine}</p>}
+              <PcCard card={card} invoke={invoke} refresh={refreshPc} approvalMinutes={card.running ? undefined : Math.max(0, Math.ceil((card.request.expires_at * 1000 - pcNow) / 60000))} />
+            </div>)}
             </div>
           </div>
-          {showNewest && <button type="button" className="newest" onClick={newest}>Newest</button>}
           </div>
+          {showNewest && <div className="newest-row"><button type="button" className="newest" onClick={newest}>Newest</button></div>}
 
           <div className="pending-decisions">
           {conversation && !live && !workflowStageConversation && <BuilderApprovalCards exclude={shownCards} content="" includePending client={client} catalog={catalog} conversationId={conversation.id} scope={runScope} refreshKey={link} libraryStore={libraryStore} />}
@@ -4369,7 +4626,9 @@ function ConnectedPortalApp({
           </div>
           {workflowStageConversation && <WorkflowDecisionNotice conversationId={conversation?.id} />}
 
-        {(reply && chats || actionRunning) && <WorkingStrip reply={actionRunning ? null : reply} waiting={!!question} lost={linkDown} stopping={stopping} stop={() => void stop()} check={() => {
+        {pcRunsOn && !actionRunning && <PcStepRuns steps={pcRunsHere} busy={stoppingPc} onStop={() => void stopPcHere()} />}
+        {(reply && chats || actionRunning) && <WorkingStrip reply={actionRunning ? null : reply} waiting={!!question} lost={linkDown} stopping={stopping || stoppingPc} stop={() => void stop()}
+          stopPc={pcRunsHere.length ? () => void stopPcHere() : undefined} check={() => {
           if (linkDown) void reconnectAndInspect();
           else chats?.follow();
         }} />}
@@ -4386,7 +4645,9 @@ function ConnectedPortalApp({
           input, conversation, agentName:displayName, commands, setCommandMenu, setInput, composing, conversationVisit,
           typedCommand, enter, sendComposer, face, client, catalog, runScope, link, workspaceBinding,
           libraryStore, canSubmitDraft, renderModelPicker, connectModel, status
-        }} />
+        }} pcMode={!!pcQueue.link?.on && <PcModePicker link={pcQueue.link} conversationId={conversation?.id} lastMessage={Math.max(lastWritten,sentHere)/1000} invoke={invoke}
+          onGoOn={conversation ? () => void submit('Go on',true) : undefined}
+          worked={!idle || !!waking.value?.timers.some(timer=>!!timer.next_due_at) || Object.values(pcQueue.outcomes).some(step => step.conversation_id===conversation?.id && (step.time_ms ?? (step.time ?? 0)*1000)>=lastWritten)} />} />
         </section>
 
         <ActivityPanel {...{
@@ -4396,13 +4657,19 @@ function ConnectedPortalApp({
           visibleActivity, live, wakeLive, waking, selectedAgent, sessionTitle, openConversation, navLocked,
           sessionState, routingOpen, setRoutingOpen, pins, modelEntryLabel, research, face, setFace,
           connectModel, renderModelPicker, locked, storedRouting, setResearch, pin, sentPin, activity,
-          pendingHere, invoke
+          pendingHere, invoke, pcServer:mode==='server', openPcSettings
         }} />
         </>}
+        <PageWindow windows={windows} active={page} covers={pageCovers} replies={idle ? messages.length : 0} fix={fixPage} toLibrary={there => void toLibrary(there)} inLibrary={inLibrary}
+          changes={({conversation:id,reply:shown,steps},turn) => <ChangesPane conversation={id} reply={shown} steps={steps} turn={turn}/>}
+          needs={inlinePcWaiting ? pcWaitingLine : question || conversation && approvalCount(conversation.id) > 0 ? displayName + ' needs your answer' : ''}
+          onNeeds={() => { windows.setFull(false); if (page && pageCovers) windows.update(page, { tucked: true }); if (conversation) void openNeed(conversation.id); }} />
       </Layout>
       </ConnectionDown.Provider>
       </div>
       {builderConversation && conversation && <WorkspaceFilePreview client={client} conversationId={conversation.id} />}
+    </ChangesContext.Provider>
+    </PageWindowContext.Provider>
     </Navigation.Provider>
     </main>
     </WorkspaceFileProvider>

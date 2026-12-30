@@ -66,8 +66,10 @@ async def _call(operation):
     try:
         if workflow_stage.get() is not None:
             raise ExecutionError("timer_stage_denied", 403)
-        if context is None or context["exp"] <= time.time():
+        if context is None:
             raise ExecutionError("timer_context_unavailable", 403)
+        if context["exp"] <= time.time():
+            raise ExecutionError("timer_turn_ended", 403)
         scope = timer_context.scope_from_context(context)
         if scope.credential_epoch != await owner.current_epoch(scope.lane, scope.owner):
             raise ExecutionError("credential_epoch_changed", 403)
@@ -76,6 +78,8 @@ async def _call(operation):
         async with chat_records.POOL.acquire() as conn, conn.transaction():
             now = wake_surface.iso(await conn.fetchval("SELECT clock_timestamp()"))
             state = await wake_surface.verify_scope(conn, STORE, scope)
+            if str(state["active_request_id"]) != context["admission_id"]:  # Stopped, or another turn runs now.
+                raise ExecutionError("timer_turn_ended", 403)
             return {"now": now, **await operation(conn, scope, state, context)}
     except ExecutionError as exc:
         return _error(exc, now)
@@ -101,7 +105,7 @@ async def wake_timer_set(note: str, after_seconds: int | None = None, at: str | 
             max_fires=recurring.max_fires if recurring else None,
             run_kind=condition.kind if condition else None, run_id=condition.id if condition else None,
         )
-        timer = await STORE.create_timer(conn, scope, request_key=key, creator_ref="owner_chat", spec=spec)
+        timer = await STORE.create_timer(conn, scope, request_key=key, creator_ref=context["caller"], spec=spec)
         return {**wake_surface.timer_view(timer, waking=state["waking"], pause_reason=state["pause_reason"],
                                          offset=absolute.tzinfo if absolute is not None and not at.upper().endswith("Z") else None),
                 "replayed": timer["replayed"]}

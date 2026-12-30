@@ -55,6 +55,8 @@ private val strokes = mapOf(
     "add" to "M12 4 V20 M4 12 H20",
     "down" to "M6 9 L12 15 L18 9",
     "back" to "M20 12 H4 L11 5 M4 12 L11 19",
+    "lock" to "M6 11 H18 V20 H6 Z M8 11 V8 A4 4 0 0 1 16 8 V11",
+    "reload" to "M19 12 A7 7 0 1 1 17 7 L19 9 M19 4 V9 H14",
     "right" to "M9 6 L15 12 L9 18",
     "bolt" to "M14 2 L4 14 H11 L10 22 L20 10 H13 Z",
     "folder" to "M3 5 H10 L12 8 H21 V20 H3 Z",
@@ -62,7 +64,19 @@ private val strokes = mapOf(
     "chats" to "M3 4 H21 V20 H3 Z M10 4 V20 M5 8 H8 M5 12 H8 M5 16 H8",
     "window" to "M3 4 H21 V20 H3 Z M3 9 H21 M10 9 V20",
     "server" to "M3 4 H21 V20 H3 Z M3 12 H21 M7 8 H9 M7 16 H9",
-    "books" to "M4 4 V20 M9 4 V20 M14 5 L20 19"
+    "books" to "M4 4 V20 M9 4 V20 M14 5 L20 19",
+    // The same drawings as on the computer.
+    "bot" to "M4 7h16v13H4zM12 7V3M8 12v3m8-3v3M1 12h3m16 0h3",
+    "map" to "M3 5l6-2 6 2 6-2v16l-6 2-6-2-6 2zM9 3v16M15 5v16",
+    "shield" to "M12 2L3 6q0 11 9 16 9-5 9-16z",
+    "moon" to "M20 15A9 9 0 0 1 9 3a9.5 9.5 0 1 0 11 12z",
+    "heart" to "M12 21L3 12C-1 5 7 1 12 7c5-6 13-2 9 5z",
+    "code" to "M7 6l-5 6 5 6m10-12 5 6-5 6M14 3l-4 18",
+    "camera" to "M2 7h5l2-3h6l2 3h5v13H2zM12 10a3.5 3.5 0 1 0 .01 0",
+    "music" to "M8 17V5l12-2v12M8 17a3 3 0 1 1-3-3h3M20 15a3 3 0 1 1-3-3h3",
+    "plane" to "M2 12l20-9-7 18-4-7zM11 14L22 3",
+    "leaf" to "M21 3Q2 3 5 18 21 22 21 3zM3 21l12-12",
+    "mascot" to "M4 7h16v13H4zM12 7V3M8 12v3m8-3v3M1 12h3m16 0h3"
 )
 
 @Composable
@@ -76,9 +90,13 @@ fun Glyph(id: String, color: Color = LocalContentColor.current, size: Dp = 22.dp
 }
 
 @Composable
-fun IconAction(id: String, label: String, onClick: () -> Unit) {
-    Box(Modifier.size(Phone.touch).semantics { contentDescription = label }.clickable(role = Role.Button,onClick = onClick),
-        contentAlignment = Alignment.Center) { Glyph(id,style.muted) }
+fun IconAction(id: String, label: String, onClick: () -> Unit) = IconAction(id,label,Phone.touch,true,onClick)
+@Composable
+fun IconAction(id: String, label: String, size: Dp, onClick: () -> Unit) = IconAction(id,label,size,true,onClick)
+@Composable
+fun IconAction(id: String, label: String, size: Dp, enabled: Boolean, onClick: () -> Unit) {
+    Box(Modifier.size(size).semantics { contentDescription = label }.clickable(enabled,role = Role.Button,onClick = onClick),
+        contentAlignment = Alignment.Center) { Glyph(id,if (enabled) style.muted else style.muted.copy(alpha = .38f)) }
 }
 
 @Composable

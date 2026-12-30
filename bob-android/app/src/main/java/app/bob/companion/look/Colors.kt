@@ -1,5 +1,6 @@
 package app.bob.companion.look
 
+import kotlinx.serialization.json.*
 import kotlin.math.pow
 
 private fun channel(hex: String, start: Int) = hex.substring(start, start + 2).toInt(16)
@@ -98,6 +99,20 @@ fun Look.colors(mode: String, wallpaper: Map<String, String> = emptyMap()): Map<
     derive("dangerTint","canvas","danger",22)
     c.putIfAbsent("userBubbleInk", if (get("userBubble") == get("action")) get("actionInk") else inkFor(get("userBubble")))
     return c.toSortedMap()
+}
+
+// The colour of the buttons, when it is not the recommended one. A look can name it as its accent or among its colours.
+fun Look.accent(system: String): String {
+    val mode = doc.str("theme").takeIf { it in listOf("light","dark") } ?: system
+    return mine.obj("colors").obj(mode).str("action").ifEmpty { doc.str("accent") }
+}
+// Colours that the look names itself come before its accent, so they make way for the new one.
+fun Look.withAccent(hex: String): JsonObject {
+    val named = JsonObject(mine.obj("colors").mapValues { (_,mode) ->
+        JsonObject((mode as? JsonObject ?: empty).filterKeys { it in listOf("action","actionInk","link") }.mapValues { JsonNull })
+    }.filterValues { it.isNotEmpty() })
+    return JsonObject(field("accent",if (hex.isEmpty()) JsonNull else JsonPrimitive(hex)) +
+        if (named.isEmpty()) empty else field("colors",named))
 }
 
 private val wordPairs = listOf(

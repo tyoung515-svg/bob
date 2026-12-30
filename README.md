@@ -13,12 +13,17 @@ under **your** logins and keys. It sends each piece of work to the model that su
 can have a second model review what the first one built, remembers what it learns, and
 lets you set how much it may do to your files, your PC and the network without asking.
 
-> **0.99.2 — source release.** New since 0.99.1: an Android phone and tablet app that you
-> connect by scanning a code, one calendar, project board and Library shared by all your
-> devices, reminders, a look you can change by hand or by asking an agent, replies that you
-> can follow from every device, and a model for each agent.
+> **0.99.2 — source release, updated 31 December 2026.** New since 0.99.1: an Android phone
+> and tablet app that you connect by scanning a code, one calendar, project board and Library
+> shared by all your devices, reminders, a look you can change by hand or by asking an agent,
+> replies that you can follow from every device, and a model for each agent.
 >
-> **This push is the source of 0.99.2.** The ready-made Windows installer on the Releases
+> **New in this update:** the Builder shows what each reply changed, with **Undo** and **Bring
+> it back**, on the computer and on the phone. Agents can work in folders on your Linux or
+> Windows PC when BoB itself runs on a server. Pages, small apps and websites open inside
+> Bob. `CHANGELOG.md` has the whole list.
+>
+> **This is the source of 0.99.2.** The ready-made Windows installer on the Releases
 > page is still **0.99.1**, and it has none of the new parts. There is no ready-made phone
 > app to download yet; you build it. The Windows version of 0.99.2 has not been tested.
 > **Workflows are still a preview:** a run may stop before it finishes. Read `SECURITY.md`
@@ -44,6 +49,11 @@ deny it.
 ![Bob on a computer: a project board with five columns and nine household projects, next to a chat.](docs/screenshots/desktop-board.png)
 
 On the project board you drag a project to its next stage and open it for its tasks and chats.
+
+![Bob on a computer: next to the chat with the Builder, a list of what one reply changed, with the old and new lines of a small budget program and an Undo button.](docs/screenshots/desktop-changes.png)
+
+Under each reply of the Builder stands what it changed. **See changes** shows the lines, and
+**Undo** takes back that one reply.
 
 **On the phone**
 
@@ -76,8 +86,10 @@ What BoB adds comes after "just call an LLM":
 - **Your rules.** You choose how much freedom the Builder has: it proposes changes for
   you to apply (Suggest), asks before each change (Approve), or makes ordinary edits and
   runs ordinary commands on its own (Auto). A fourth mode with no questions exists; it
-  has to be confirmed and switches itself off after two hours at most. Reaching into your Windows
-  PC needs a grant from you first.
+  has to be confirmed and switches itself off after two hours at most. Work on your own PC is
+  off until you switch it on, and it has the same choice: ask, automatic, or no questions.
+- **A way back.** Under a Builder reply stands what it changed. You can look at every line,
+  undo that one reply, or bring it back. What you changed yourself in between stays.
 
 ## Work at the level that fits the job
 
@@ -89,15 +101,16 @@ pick the level for each piece of work, and move between them.
 | **Talk to one agent** | Open a conversation with the Assistant, Planner, Researcher, Builder, Reviewer, Fixer or Orchestrator, and choose the provider and model for it. | Answers on that model, with your memory and projects in reach. |
 | **Hand a job to a crew** | Describe the outcome and start a workflow from the Library. | Runs plan, build, review and fix as separate stages, each with its own agent and model. *(Preview.)* |
 | **Leave it running** | Start the work and do something else. | Carries on in the background and collects anything that needs a decision under **Needs you**, on the PC and on the phone. *(Preview. Agent work you put on the calendar waits for **Run now**; it does not start by itself yet.)* |
-| **Drive it from another agent** | Point an MCP-capable agent, such as Claude Code or Codex, at BoB. | Offers its agents and memory to that agent as tools, within the access you granted. *(From-source installs today.)* |
+| **Drive it from another agent** | Point an MCP-capable agent, such as Claude Code or Codex, at BoB. | Offers its agents, memory, projects and runs to that agent as tools, within the access you granted. The first call, `bob_map`, says what is there and what waits. *(From-source installs today.)* |
 
 ## A library that grows with you
 
 BoB is meant to get more capable the longer you use it. The **Library** is your
 inventory of apps, workflows and tools. Save a workflow that worked, sketch a new one on
 a canvas, keep an app BoB built for you, and open that app on your phone. Each thing you
-add is something you can run again, change, or build the next thing on. Agents can also
-write down a procedure that worked as a **skill** and use it again later.
+add is something you can run again, change, or build the next thing on. Ask for a small
+page or app, and it opens in a window inside Bob, on the computer and on the phone; websites
+that you keep there do too. Agents can also write down a procedure that worked as a **skill** and use it again later.
 
 ## Install
 
@@ -196,21 +209,25 @@ do it.
 
 **Works:** seven agents with several conversations at once; ChatGPT and Claude sign-in and
 API keys; a model per agent and per conversation; Builder writes and commands with
-approvals, and versions you can go back to; memory with a local embedder; a calendar, tasks,
+approvals, a list of changes with Undo under each reply, and versions you can go back to; work
+in chosen folders of a Linux or Windows PC over a server connection; memory with a local embedder; a calendar, tasks,
 a project board and a Library that the PC, the phone and the agents share; replies that
 belong to the server, so every device can follow them; a look you can change; the phone and
 tablet app.
 
 **Checked how:** on Linux, the runtime image and the from-source server were installed, and
 both were updated from 0.99.1. The desktop app and the phone app were built. Most checks of
-the phone app were automated or done on Android's emulator.
+the phone app were automated or done on Android's emulator. Development builds are in daily
+use on a Linux server, a Linux PC, a Windows PC connected to that server, a phone and a tablet.
+Undo was also tried with random work by several people at once; the known gaps are in
+`CHANGELOG.md`.
 
 **Preview:** workflows and unattended runs.
 
 **Not checked yet:**
 
-- The Windows version of 0.99.2: installer, in-app upgrade, the Local page and access to PC
-  files and commands.
+- The Windows version of 0.99.2 as a whole: installer, in-app upgrade and the Local page. The
+  newest changes, among them the list of changes and Undo, have not been built on Windows yet.
 - A reminder ringing on a physical phone. It is built and has automated tests, but nobody
   has confirmed it on a real one.
 

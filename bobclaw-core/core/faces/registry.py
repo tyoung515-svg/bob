@@ -449,13 +449,18 @@ class FaceRegistry:
         permitted = ([t.name for t in WORKFLOW_TOOLS] if face_id in {'assistant', 'planner'}
                      else WORKFLOW_READ_NAMES if face_id == 'orchestrator' else [])
         tools = [name for name in tools if name not in workflow_names or name in permitted]
+        if 'memory_recall' in tools and 'memory_notebook' not in tools:
+            # One read permission: whoever may search the owner's memory may also list its notebook.
+            # Owner-edited agent files on an install name only memory_recall.
+            tools.insert(tools.index('memory_recall') + 1, 'memory_notebook')
         tools.extend(name for name in permitted if name not in tools)
         if "bob_guide" not in tools:
             tools.append("bob_guide")
         from core.lane_config import configured_mode
         if configured_mode():
-            from core.tools.pc_tools import PC_TOOL_NAMES
-            tools.extend(name for name in PC_TOOL_NAMES if name not in tools)
+            from core.tools.pc_tools import PC_TOOL_NAMES, WINDOW_FACES, WINDOW_TOOL_NAMES
+            own = WINDOW_TOOL_NAMES if face_id in WINDOW_FACES else []
+            tools.extend(name for name in [*PC_TOOL_NAMES, *own] if name not in tools)
             from core.linked_server import linked_tools
             tools.extend(t.name for t in linked_tools() if t.name not in tools)
         from core.agent_models import TOOL_NAMES

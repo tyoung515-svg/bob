@@ -95,6 +95,15 @@ async def test_a_tool_use_the_cli_rejects_is_recorded_and_shown(rig):
 
 
 @pytest.mark.asyncio
+async def test_a_wrong_name_for_a_tool_that_ran_is_recorded_but_no_failed_step(rig):
+    refusal = '<tool_use_error>Error: No such tool available: get_server_time</tool_use_error>'
+    await rig.run([announced('toolu_1', 'get_server_time', {'zone': 'x'}), cli_answer('toolu_1', refusal),
+                   {'tools': [{'name': 'get_server_time'}]}, {'text': 'Done'}])
+    assert [p['cli_answer'] for _, kind, p in rig.records if kind == 'tool_unreached'] == [refusal]
+    assert all(e.get('ok') is not False for e in rig.frames if e['type'] == 'tool_activity')
+
+
+@pytest.mark.asyncio
 async def test_a_denied_and_an_unanswered_tool_use_are_told_apart(rig):
     answer = await rig.run([announced('toolu_d', 'mcp__bob__get_server_time'), announced('toolu_n', 'Bash'),
                             {'text': 'Done'}])

@@ -225,7 +225,8 @@ async def test_opens_with_the_waiting_card(db, api, channel_control, yes, at):
             assert yes or item["result"].startswith("You said no")
     look = await opened(api, *ids[1])
     assert look["title"] == look["about"]["title"] == "Change how Bob looks?"
-    assert "private" not in json.dumps(dict(look, data=None)) and look["data"]["details"] == LOOK
+    assert "private" not in json.dumps(dict(look, data=None)) and look["data"]["details"] == {
+        "Changes": "colours, custom styles", "Custom styles": LOOK["patch"]["css"], "Accent": LOOK["patch"]["accent"]}
     assert look["result"] == ("The change was made." if yes else "You said no, so nothing changed.")
     assert await outcome(api, *ids[0]) == (None if yes else "You said no, so nothing ran.", None)
     assert await stored(pool) == before
@@ -265,6 +266,63 @@ async def test_only_what_this_person_decided(db, api):
     for kind, id in ids:
         answer = await call(api, "GET", f"/decided?id={kind}:{id}", status=404)
         assert answer["error"]["code"] == "not_found", (kind, id)
+
+
+async def pc_step(pool, scope, decision, state="done", *, lane=None, phone=None, operation="pc.run", args=None, at=NOW, asked=30):
+    """A finished step on the PC with the answer its signed result names."""
+    id, task = uuid4().hex, uuid4().hex
+    seconds = await pool.fetchval("SELECT extract(epoch FROM $1::text::timestamptz)::float8", at)
+    await pool.execute("INSERT INTO pc_tasks VALUES($1,$2,$3,$4,$3,$5,1,$6)", task, lane or scope.lane, scope.owner, uuid4().hex,
+                       scope.conversation_id, seconds - 60)
+    said = decision and {"decision": decision, "mode": "approve", "channel": None, "decided_at_ms": round(seconds * 1000)}
+    await pool.execute(
+        """INSERT INTO pc_requests(id,task_id,operation,args,args_sha256,request_key,created_at,expires_at,state,receipt,phone_decision)
+        VALUES($1,$2,$3,$4,'x',$1,$5,$6,$7,$8,$9)""",
+        id, task, operation, json.dumps(args or {"shell": "bash", "argv": ["-lc", "wc -l notes/made.md"], "cwd": ".", "timeout_s": 20}),
+        seconds - asked, seconds + 600, state, json.dumps({"payload": {"authorization": said, "result": {}}}) if said else None,
+        json.dumps({"decision": phone, "channel": "app", "decided_at": seconds}) if phone else None)
+    return id
+
+
+async def test_answered_pc_steps_are_listed_and_open(db, api):
+    pool, scope = db
+    allowed = await pc_step(pool, scope, "allow_once")
+    denied = await pc_step(pool, scope, "deny", "denied", operation="pc.write", args={"path": "a.txt", "content": "secret text", "preimage_sha256": None})
+    phoned = await pc_step(pool, scope, None, "denied", phone="deny")
+    for more in (dict(decision="automatic"), dict(decision=None, state="expired"), dict(decision="allow_once", lane="other-lane"),
+                 dict(decision="allow_once", at=OLD)):
+        await pc_step(pool, scope, more.pop("decision"), **more)
+    page = await call(api, "GET", "/decided?date=2026-12-27&zone=UTC")
+    rows = {row["id"]: row for row in page["items"]}
+    assert rows.keys() == {allowed, denied, phoned} and page["total"] == 3
+    assert (rows[allowed]["kind"], rows[allowed]["title"], rows[allowed]["decision"]) == ("pc", "Run a command: wc -l notes/made.md", "approved")
+    assert (rows[denied]["title"], rows[denied]["decision"], rows[phoned]["decision"]) == ("Write a file: a.txt", "denied", "denied")
+    assert all(row.keys() == LISTED and row["conversation_id"] == str(scope.conversation_id) for row in rows.values())
+    item = await opened(api, "pc", allowed)
+    assert item["about"]["title"] == "Run a read-only command?" and "wc -l notes/made.md" in item["data"]["details"]
+    assert item["result"] == "It finished without an error."
+    assert (await outcome(api, "pc", denied))[0] == "You said no, so nothing ran."
+    await pool.execute("UPDATE pc_requests SET undone_at=1 WHERE id=$1", allowed)
+    assert (await outcome(api, "pc", allowed))[0].endswith("You undid it afterwards.")
+
+
+async def test_a_step_at_a_protected_place_is_not_low_risk_afterwards(db, api):
+    pool, scope = db
+    kept, plain = [await pc_step(pool, scope, "allow_once") for _ in range(2)]
+    await pool.execute(
+        """INSERT INTO pc_mode_reports(lane,owner,credential_epoch,observed_at,native_state) VALUES($1,$2,1,1,$3)""",
+        scope.lane, scope.owner, json.dumps({"link": {"guarded": [kept]}}))
+    assert (await opened(api, "pc", kept))["about"]["risk"] == "risky"
+    assert (await opened(api, "pc", plain))["about"]["risk"] == "low"
+
+
+async def test_a_pc_step_answered_days_after_it_was_asked_is_listed_on_that_day(db, api):
+    pool, scope = db
+    late = await pc_step(pool, scope, "allow_once", asked=3 * 86400)
+    page = await call(api, "GET", "/decided?date=2026-12-27&zone=UTC")
+    assert [row["id"] for row in page["items"]] == [late]
+    for day in ("2026-12-24", "2026-12-26", "2026-12-28"):
+        assert (await call(api, "GET", f"/decided?date={day}&zone=UTC"))["items"] == []
 
 
 @pytest.mark.parametrize(

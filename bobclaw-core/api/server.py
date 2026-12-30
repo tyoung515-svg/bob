@@ -133,8 +133,11 @@ def _rough_tokens(text: str) -> int:
 # ─── Handlers ─────────────────────────────────────────────────────────────────
 
 @routes.get("/health")
-async def health(_: web.Request) -> web.Response:
-    """Liveness probe used by docker-compose and the gateway."""
+async def health(request: web.Request) -> web.Response:
+    """Liveness probe, always 200. A core that is only half open says what it still waits for."""
+    from core.execution.api import not_open
+    if waiting := not_open(request.app):
+        return web.json_response({"status": "starting", "ready": False, "waiting_for": waiting})
     return web.json_response({"status": "ok"})
 
 
@@ -1655,6 +1658,7 @@ async def chat(request: web.Request) -> web.StreamResponse:
         # P3: only set when a valid gateway-vouched scope rode in (else None ⇒ today's
         # human-gated behaviour). The Gate (execute/dispatch/worker) reads state["scope"].
         "scope": resolved_scope,
+        "scope_refused": not autonomous_wake and payload.get("scope") is not None and resolved_scope is None,
     }
     thread_id = f"{conversation_id}:{uuid.uuid4().hex[:8]}"
 

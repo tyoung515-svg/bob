@@ -51,6 +51,6 @@ export function WorkspaceFilePreview({ client, conversationId }: { client: Porta
   if (!files.selected || !files.paths.includes(files.selected)) return null;
   return <section className="transcript-file-preview" aria-label="File from answer">
     <button type="button" onClick={() => files.open(null)}>Close file</button>
-    <BuilderPreview key={files.selected} client={client} conversationId={conversationId} initialPath={files.selected} autoLoad readOnlyPath />
+    <BuilderPreview key={files.selected} client={client} conversationId={conversationId} initialPath={files.selected} autoLoad readOnlyPath onWindow={() => files.open(null)} />
   </section>;
 }

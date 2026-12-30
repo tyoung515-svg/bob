@@ -3,10 +3,11 @@ import { toolLabel } from './ActivityTrail';
 import type { ToolActivity } from './conversation-state';
 import { object } from './look/resolve';
 import { useLook } from './look/store';
+import { useTold } from './ChangesView';
 
-export type ReplyStep = { tool?:string; warning?:string; n:number; text:string; ms?:number; ok?:boolean; running?:boolean };
+export type ReplyStep = { tool?:string; warning?:string; n:number; text:string; since?:number; ms?:number; ok?:boolean; running?:boolean };
 const validMs = (ms:unknown) => typeof ms === 'number' && Number.isFinite(ms) && ms >= 0 ? ms : undefined;
-function duration(ms:number) {
+export function duration(ms:number) {
   const seconds = Math.round(ms/1000);
   if (!seconds) return ms ? '<1 s' : '0 s';
   return [seconds >= 60 && Math.floor(seconds/60)+' min', seconds%60 && seconds%60+' s'].filter(Boolean).join(' ');
@@ -19,10 +20,13 @@ export function savedSteps(value:unknown): ReplyStep[] {
     if (!object(step) || step.tool === 'model_wait' || typeof step.text !== 'string' || !step.text.trim()) continue;
     if (/^Saving a version first[.…]*$/i.test(step.text.trim())) continue;
     const n = Number.isSafeInteger(step.n) && step.n > 0 ? step.n : rows.size+1;
-    rows.set(n,{n,tool:typeof step.tool==='string'?step.tool:undefined,text:step.text,warning:typeof step.warning==="string"?step.warning.trim():undefined,ms:validMs(step.ms),ok:typeof step.ok==='boolean'?step.ok:undefined});
+    rows.set(n,{n,tool:typeof step.tool==='string'?step.tool:undefined,text:step.text,warning:typeof step.warning==="string"?step.warning.trim():undefined,since:Date.parse(String(step.since)) || undefined,ms:validMs(step.ms),ok:typeof step.ok==='boolean'?step.ok:undefined});
   }
   return [...rows.values()].sort((a,b)=>a.n-b.n);
 }
+
+/** A command of these steps ended with an error. In Auto most commands have no card. */
+export const commandFailed = (steps:ReplyStep[]) => steps.some(step=>step.ok===false && /^Ran a command/.test(step.text));
 
 export function liveSteps(frames:ToolActivity[], request:string): ReplyStep[] {
   const rows = new Map<number,ReplyStep>();
@@ -89,10 +93,14 @@ export function rememberSteps(owner:string,chat:string,id:string,steps:ReplyStep
     localStorage.setItem(key,JSON.stringify({at:Date.now(),steps,elapsed:validMs(elapsed)}));
   } catch { /* History remains authoritative if device storage is unavailable. */ }
 }
-export function ReplySteps({owner,chat,id,metadata,showChanges,stoppedTool}:{
+export function ReplySteps({owner,chat,id,metadata,showChanges,stoppedTool,saved:savedAt}:{
   owner:string;chat:string;id:string;metadata:Record<string,unknown>;showChanges?:boolean;stoppedTool?:string;
+  /** When the reply was saved: it ended then. */
+  saved?:string;
 }) {
   const {look} = useLook();
+  // The record of changes says it better, and with a way back.
+  const told = useTold(metadata.request_id);
   const saved = savedSteps(metadata.steps);
   const cached = useMemo(()=>{
     if (!owner || Array.isArray(metadata.steps)) return null;
@@ -112,9 +120,13 @@ export function ReplySteps({owner,chat,id,metadata,showChanges,stoppedTool}:{
     }
   }
   const count = steps[steps.length-1].n;
-  const elapsed = validMs(metadata.elapsed_ms) ?? validMs(cached?.elapsed) ??
-    (count === steps.length && steps.every(s=>s.ms!==undefined) ? steps.reduce((sum,s)=>sum+s.ms!,0) : undefined);
-  const changes = showChanges && steps.filter(step=>step.ok!==false && /^(Changed|Deleted|Added|Wrote) /i.test(step.text));
+  // The steps alone are shorter than the work: the model thinks between them. Only the first step kept says when it began.
+  const span = count === steps.length && steps[0].since ? Date.parse(savedAt ?? '')-steps[0].since : undefined;
+  const elapsed = validMs(metadata.elapsed_ms) ?? validMs(cached?.elapsed) ?? validMs(span) ??
+    (count === steps.length && !steps[0].since && steps.every(s=>s.ms!==undefined) ? steps.reduce((sum,s)=>sum+s.ms!,0) : undefined);
+  // Steps on this PC have a list of their own, with the names of the files.
+  const changes = showChanges && !told && steps.filter(step=>step.ok!==false && !/^pc[_.]/.test(step.tool ?? '') && !/ on (this|your) PC$/.test(step.text) &&
+    /^(Changed|Deleted|Added|Wrote) /i.test(step.text));
   return <><details className="reply-steps" open={look.thread.steps.done==='open'}>
     <summary>{count} {count===1?'step':'steps'} taken{elapsed!==undefined && ' · '+duration(elapsed)}</summary>
     {count>steps.length && <small>Showing the last {steps.length} steps</small>}
@@ -133,7 +145,8 @@ function StepWarnings({steps}:{steps:ReplyStep[]}) {
 function StepList({steps}:{steps:ReplyStep[]}) {
   const {look} = useLook();
   return <ol className="step-list">{steps.map(step=><li key={step.n} className={step.running?'running':undefined}>
-    <span>{step.text}{step.running && '…'}{step.ok===false && <strong> · Failed</strong>}</span>
+    <span>{step.text.replace(/^(Ran a command.*) that (did not pass|ended with an error)$/,'$1')}{step.running && '…'}
+      {step.ok===false && <strong> · {/^Ran a command/.test(step.text) ? 'Ended with an error' : 'Failed'}</strong>}</span>
     {look.thread.steps.times && step.ms!==undefined && <small>{duration(step.ms)}</small>}
   </li>)}</ol>;
 }

@@ -581,6 +581,8 @@ enum ModelTarget {
 }
 /// A server round trip adds SSH setup to the runtime's own time.
 const SERVER_MODEL_BUDGET: Duration = Duration::from_secs(45);
+/// Reading the ChatGPT account may first renew an expired sign-in; Bob allows a minute for both.
+const MODEL_LIST_BUDGET: Duration = Duration::from_secs(90);
 static SERVER_LANE: Mutex<Option<(String, String)>> = Mutex::new(None);
 
 fn model_target() -> Result<(String, ModelTarget), String> {
@@ -608,9 +610,11 @@ fn server_lane(server: &portal::ServerAdmin) -> Result<String, String> {
     Ok(lane)
 }
 fn model_run(target: &ModelTarget, words: &[String], secret: Option<String>) -> Result<(bool, Vec<u8>, Option<i32>), String> {
+    let listing = matches!(words.get(1).map(String::as_str), Some("openai-models" | "openai-set-model"));
+    let budget = |usual| if listing { MODEL_LIST_BUDGET } else { usual };
     match target {
-        ModelTarget::Local => admin_run(words, secret, SHORT),
-        ModelTarget::Server(server) => bounded_output(server.command(words)?, secret, SERVER_MODEL_BUDGET),
+        ModelTarget::Local => admin_run(words, secret, budget(SHORT)),
+        ModelTarget::Server(server) => bounded_output(server.command(words)?, secret, budget(SERVER_MODEL_BUDGET)),
     }
 }
 fn model_login_command(target: &ModelTarget, words: &[String]) -> Result<std::process::Command, String> {
@@ -681,17 +685,8 @@ fn model_words(action: &str, lane: &str, value: Option<&str>) -> Result<Vec<Stri
             model_providers_receipt(MODEL_PROVIDERS)?;
             command.push(provider)
         }
-        ("claude-set-model", Some(model @ ("default" | "fable" | "opus" | "sonnet"))) => command.push(model),
-        ("set-default" | "openai-set-model", Some(backend))
-            if !backend.is_empty()
-                && backend.len() <= 128
-                && !backend.starts_with('-')
-                && backend
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)) =>
-        {
-            command.push(backend)
-        }
+        // Bob checks the name against its own list, which grows without an app update.
+        ("set-default" | "openai-set-model" | "claude-set-model", Some(name)) if valid_model_slug(name) => command.push(name),
         _ => return Err("invalid model action or provider".into()),
     }
     Ok(command.into_iter().map(String::from).collect())
@@ -850,6 +845,18 @@ fn valid_model_slug(value: &str) -> bool {
     !value.is_empty() && value.len() <= 128 && !value.starts_with('-')
         && value.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
 }
+fn receipt_time(value: &Value) -> Option<String> {
+    value.as_str()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|time| time.with_timezone(&chrono::Utc).to_rfc3339())
+}
+/// What the last reading added or lost. A receipt that does not say so says nothing.
+fn model_change_receipt(value: &Value) -> Value {
+    let Some(at) = receipt_time(&value["at"]) else { return Value::Null };
+    let slugs = |list: &Value| list.as_array().into_iter().flatten().filter_map(Value::as_str)
+        .filter(|s| valid_model_slug(s)).take(32).map(String::from).collect::<Vec<_>>();
+    json!({"at":at,"new":slugs(&value["new"]),"gone":slugs(&value["gone"])})
+}
 fn chatgpt_state_receipt(value: &Value) -> Result<Value, String> {
     let signed_in = value["signed_in"].as_bool().ok_or("Invalid ChatGPT state")?;
     let required = value["model_selection_required"].as_bool().ok_or("Invalid ChatGPT state")?;
@@ -858,10 +865,7 @@ fn chatgpt_state_receipt(value: &Value) -> Result<Value, String> {
         Value::String(s) if valid_model_slug(s) => Some(s.as_str()),
         _ => return Err("Invalid ChatGPT model".into()),
     };
-    let refreshed = value["last_refresh"].as_str()
-        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-        .map(|time| time.with_timezone(&chrono::Utc).to_rfc3339());
-    Ok(json!({"signed_in":signed_in,"selected_model":selected,"last_refresh":refreshed,"model_selection_required":required}))
+    Ok(json!({"signed_in":signed_in,"selected_model":selected,"last_refresh":receipt_time(&value["last_refresh"]),"model_selection_required":required}))
 }
 fn chatgpt_models_receipt(bytes: &[u8], lane: &str) -> Result<Value, String> {
     let mut value: Value = serde_json::from_slice(bytes).map_err(|_| "Invalid ChatGPT models JSON")?;
@@ -894,6 +898,11 @@ fn chatgpt_models_receipt(bytes: &[u8], lane: &str) -> Result<Value, String> {
     receipt["backend"] = json!("openai_codex");
     receipt["account_default"] = json!(default);
     receipt["models"] = json!(models);
+    // Older servers send none of these three.
+    receipt["read_at"] = json!(receipt_time(&value["read_at"]));
+    receipt["problem"] = json!(value["problem"].as_str()
+        .filter(|s| matches!(*s, "ChatGPT asks you to sign in again." | "ChatGPT could not be reached.")));
+    receipt["change"] = model_change_receipt(&value["change"]);
     if value["ok"] == false {
         let code = value["error"]["code"].as_str().ok_or("Invalid ChatGPT model error")?;
         let detail = match code {
@@ -930,15 +939,13 @@ pub async fn runtime_model_openai_set_model(window: tauri::WebviewWindow, model:
 fn claude_state_receipt(value: &Value) -> Result<Value, String> {
     let signed_in = value["signed_in"].as_bool().ok_or("Invalid Claude state")?;
     let required = value["model_selection_required"].as_bool().ok_or("Invalid Claude state")?;
-    let selected = match &value["selected_model"] {
+    // `selected` is any name of the full list; `selected_model` only ever names the first four.
+    let selected = match value.get("selected").filter(|v| !v.is_null()).unwrap_or(&value["selected_model"]) {
         Value::Null => None,
-        Value::String(s) if matches!(s.as_str(), "default" | "fable" | "opus" | "sonnet") => Some(s.as_str()),
+        Value::String(s) if valid_model_slug(s) => Some(s.as_str()),
         _ => return Err("Invalid Claude model".into()),
     };
-    let checked = value["last_checked"].as_str()
-        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-        .map(|t| t.with_timezone(&chrono::Utc).to_rfc3339());
-    Ok(json!({"signed_in":signed_in, "selected_model":selected, "last_checked":checked, "model_selection_required":required}))
+    Ok(json!({"signed_in":signed_in, "selected_model":selected, "last_checked":receipt_time(&value["last_checked"]), "model_selection_required":required}))
 }
 fn claude_request_receipt(bytes: &[u8], action: &str) -> Result<Value, String> {
     let value: Value = serde_json::from_slice(bytes).map_err(|_| "Invalid Claude receipt")?;
@@ -956,14 +963,30 @@ fn claude_request_receipt(bytes: &[u8], action: &str) -> Result<Value, String> {
     if value["list_source"] != "declared_cli_options" || value["account_default"] != "default" {
         return Err("Invalid Claude model list".into());
     }
-    let rows = value["models"].as_array().filter(|r| r.len() == 4).ok_or("Invalid Claude model list")?;
     let mut models = Vec::new();
-    for slug in ["default", "fable", "opus", "sonnet"] {
-        let row = rows.iter().find(|r| r["slug"] == slug).ok_or("Invalid Claude model choice")?;
+    let mut add = |slug: &str, row: &Value| {
         let label = row["label"].as_str().filter(|s| !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control)).ok_or("Invalid Claude model label")?;
         models.push(json!({"slug":slug, "label":label}));
+        Ok::<(), String>(())
+    };
+    if let Some(rows) = value.get("choices") {
+        let rows = rows.as_array().filter(|r| (1..=64).contains(&r.len())).ok_or("Invalid Claude model list")?;
+        let mut seen = std::collections::HashSet::new();
+        for row in rows {
+            let slug = row["slug"].as_str().filter(|s| seen.insert(*s)).ok_or("Invalid Claude model choice")?;
+            if valid_model_slug(slug) { add(slug, row)?; }
+        }
+    } else {
+        // Servers without the full list send exactly these four.
+        let rows = value["models"].as_array().filter(|r| r.len() == 4).ok_or("Invalid Claude model list")?;
+        for slug in ["default", "fable", "opus", "sonnet"] {
+            add(slug, rows.iter().find(|r| r["slug"] == slug).ok_or("Invalid Claude model choice")?)?;
+        }
     }
-    Ok(json!({"ok":true, "models":models, "account_default":"default", "list_source":"declared_cli_options"}))
+    let version = |field: &str| value["program"][field].as_str()
+        .filter(|s| !s.is_empty() && s.len() <= 32 && s.bytes().all(|c| c.is_ascii_digit() || c == b'.'));
+    let newer = version("newest").filter(|_| value["program"]["newer_available"] == true);
+    Ok(json!({"ok":true, "models":models, "program":version("installed"), "newer_program":newer, "account_default":"default", "list_source":"declared_cli_options"}))
 }
 async fn claude_request(window: tauri::WebviewWindow, action: &'static str, model: Option<String>) -> Result<Value, String> {
     main_window(&window)?;
@@ -2097,8 +2120,12 @@ mod tests {
             assert_eq!(model_words(action, "owner", None).unwrap(), ["bob-model", action, "owner"]);
             assert!(model_words(action, "../owner", None).is_err());
         }
-        assert!(model_words("claude-set-model", "owner", Some("opus")).is_ok());
-        assert!(model_words("claude-set-model", "owner", Some("invented")).is_err());
+        for name in ["opus", "haiku", "claude-opus-5-6"] {
+            assert_eq!(model_words("claude-set-model", "owner", Some(name)).unwrap(), ["bob-model", "claude-set-model", "owner", name]);
+        }
+        for bad in ["", "-x", "a b", "a;b", "a/b", "a\nb", "模型", &"a".repeat(129)] {
+            assert!(model_words("claude-set-model", "owner", Some(bad)).is_err(), "{bad:?}");
+        }
     }
     fn au8_claude_child(after_submit: bool) -> std::process::Command {
         #[cfg(windows)]
@@ -2179,6 +2206,66 @@ sys.exit(1)"#
         let models = json!({"ok":true,"list_source":"declared_cli_options","account_default":"default","models":[{"slug":"sonnet","label":"sonnet"},{"slug":"default","label":"Account default"},{"slug":"opus","label":"opus"},{"slug":"fable","label":"fable"}],"token":"FAKE_SECRET"});
         let receipt = claude_request_receipt(&serde_json::to_vec(&models).unwrap(), "claude-models").unwrap();
         assert_eq!(receipt["models"][0]["label"], "Account default"); assert!(!receipt.to_string().contains("FAKE_SECRET"));
+        assert!(receipt["program"].is_null() && receipt["newer_program"].is_null());
+    }
+    #[test]
+    fn current_chatgpt_list_says_when_it_was_read_what_changed_and_why_not() {
+        let value = json!({"ok":true,"lane":"owner","backend":"openai_codex","signed_in":true,"selected_model":"gpt-old",
+            "last_refresh":null,"model_selection_required":false,"account_default":"gpt-new",
+            "models":[{"slug":"gpt-new","account_default":true,"selected":false,"reasoning_efforts":["low"]}],
+            "read_at":"2026-12-29T10:30:00Z","checked_at":"2026-12-29T10:30:00Z","problem":null,
+            "change":{"at":"2026-12-29T10:30:00Z","new":["gpt-new","bad name",7],"gone":["gpt-old"],"token":"FAKE_SECRET"}});
+        let read = |v: &Value| chatgpt_models_receipt(&serde_json::to_vec(v).unwrap(), "owner").unwrap();
+        let clean = read(&value);
+        assert_eq!(clean["read_at"], "2026-12-29T10:30:00+00:00"); assert!(clean["problem"].is_null());
+        assert_eq!(clean["change"], json!({"at":"2026-12-29T10:30:00+00:00","new":["gpt-new"],"gone":["gpt-old"]}));
+        let mut failed = value.clone();
+        failed["ok"] = json!(false); failed["error"] = json!({"code":"chatgpt_models_unavailable","detail":"FAKE_SECRET"});
+        failed["problem"] = json!("ChatGPT asks you to sign in again.");
+        let clean = read(&failed);
+        assert_eq!(clean["problem"], "ChatGPT asks you to sign in again."); assert_eq!(clean["models"][0]["slug"], "gpt-new");
+        assert!(!clean.to_string().contains("FAKE_SECRET"));
+        for odd in [json!("FAKE_SECRET"), json!(7), json!({"at":"FAKE_SECRET","new":["gpt-new"]})] {
+            let mut bad = value.clone();
+            for field in ["read_at", "problem", "change"] { bad[field] = odd.clone(); }
+            let clean = read(&bad);
+            assert!(clean["read_at"].is_null() && clean["problem"].is_null() && clean["change"].is_null());
+        }
+        let mut long = value.clone(); long["change"]["new"] = json!((0..99).map(|n| format!("gpt-{n}")).collect::<Vec<_>>());
+        assert_eq!(read(&long)["change"]["new"].as_array().unwrap().len(), 32);
+        let mut old = value.clone();
+        for field in ["read_at", "checked_at", "problem", "change"] { old.as_object_mut().unwrap().remove(field); }
+        let clean = read(&old);
+        assert_eq!(clean["models"][0]["slug"], "gpt-new"); assert!(clean["read_at"].is_null() && clean["change"].is_null());
+    }
+    #[test]
+    fn full_claude_list_and_any_chosen_name_are_accepted_within_bounds() {
+        let state = json!({"signed_in":true,"selected_model":null,"selected":"claude-opus-5-6","last_checked":null,"model_selection_required":false});
+        assert_eq!(claude_state_receipt(&state).unwrap()["selected_model"], "claude-opus-5-6");
+        for bad in [json!(7), json!("a b"), json!("x".repeat(129))] {
+            let mut odd = state.clone(); odd["selected"] = bad; assert!(claude_state_receipt(&odd).is_err());
+        }
+        let four = json!([{"slug":"default","label":"Account default"},{"slug":"fable","label":"Fable"},{"slug":"opus","label":"Opus"},{"slug":"sonnet","label":"Sonnet"}]);
+        let value = json!({"ok":true,"list_source":"declared_cli_options","account_default":"default","models":four,
+            "choices":[{"slug":"opus","label":"Opus (now Opus 5.6)","exact":"claude-opus-5-6","token":"FAKE_SECRET"},
+                {"slug":"haiku","label":"Haiku (now Haiku 5.5)"},{"slug":"odd[1m]","label":"Odd"},{"slug":"claude-opus-5-6","label":"Opus 5.6"}],
+            "program":{"installed":"2.1.358","newest":"FAKE_SECRET","newer_available":true}});
+        let read = |v: &Value| claude_request_receipt(&serde_json::to_vec(v).unwrap(), "claude-models");
+        let clean = read(&value).unwrap();
+        assert_eq!(clean["models"], json!([{"slug":"opus","label":"Opus (now Opus 5.6)"},{"slug":"haiku","label":"Haiku (now Haiku 5.5)"},{"slug":"claude-opus-5-6","label":"Opus 5.6"}]));
+        assert_eq!(clean["program"], "2.1.358"); assert!(clean["newer_program"].is_null()); assert!(!clean.to_string().contains("FAKE_SECRET"));
+        for (newer, shown) in [(json!(true), json!("2.1.360")), (json!(false), Value::Null), (json!("yes"), Value::Null)] {
+            let mut next = value.clone(); next["program"]["newest"] = json!("2.1.360"); next["program"]["newer_available"] = newer;
+            assert_eq!(read(&next).unwrap()["newer_program"], shown);
+        }
+        for version in [json!(null), json!("2.1 FAKE_SECRET"), json!("1".repeat(33))] {
+            let mut odd = value.clone(); odd["program"]["installed"] = version; assert!(read(&odd).unwrap()["program"].is_null());
+        }
+        let row = |slug: &str| json!({"slug":slug,"label":"Name"});
+        for bad in [json!([]), json!({}), json!([row("opus"), row("opus")]), json!([{"slug":7,"label":"Name"}]), json!([{"slug":"opus","label":"a\nb"}]),
+            json!((0..65).map(|n| row(&format!("m{n}"))).collect::<Vec<_>>())] {
+            let mut odd = value.clone(); odd["choices"] = bad; assert!(read(&odd).is_err());
+        }
     }
     #[test]
     fn wsl_status_uses_hresult_and_handles_utf16_errors() {

@@ -46,6 +46,8 @@ fun RowData.dueDate(long: Boolean = false): String {
         else -> date.format(DateTimeFormatter.ofPattern(if (long) "EEE d MMM" else "d MMM"))
     }
 }
+// Empty without a priority, and with a Bob that does not send one yet.
+fun RowData.priorityWords() = str("priority").let { if (it.isBlank()) "" else teamName(it) + " priority" }
 fun RowData.people(agents: List<Agent>): List<Agent> = ids("faces").ifEmpty { listOf(str("default_face_id","assistant")) }
     .mapNotNull { id -> agents.find { it.id == id } }
 
@@ -74,6 +76,21 @@ private fun WorkStore.placeCard(p: RowData, stage: String, before: String?, labe
         p.str("name") + (if (p.stage()==stage) " moved" else " moved to $label$note"),p)
 }
 
+fun WorkStore.setPriority(p: RowData, key: String?) = change("/projects/${pathId(p.id())}","POST",row("priority" to key),
+    p.str("name") + " now has ${key ?: "no"} priority",p)
+
+// One tap for each. Nothing is shown with a Bob that does not know priorities yet.
+@Composable fun PriorityRow(w: WorkStore, p: RowData) {
+    if ("priority" !in p) return
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.heightIn(min = Phone.touch),contentAlignment = Alignment.CenterStart) { Small("Priority") }
+        for (key in listOf("high","medium","low",null)) {
+            val current = p.str("priority")==key.orEmpty()
+            Choice(teamName(key ?: "none"),current) { if (!current && !w.busy) w.setPriority(p,key) }
+        }
+    }
+}
+
 internal fun List<RowData>.boardMatches(query: String) = if (query.isBlank()) emptyMap() else
     filter { it.str("project_id").isNotBlank() && it.str("title").contains(query,true) }.groupBy { it.str("project_id") }
 
@@ -83,6 +100,7 @@ internal fun RowData.matchesBoard(query: String, matches: Map<String,List<RowDat
 @Composable fun BoardPage(session: Session,projects: List<RowData>,tasks: List<RowData>,agents: List<Agent>,query: String,go: (String) -> Unit) {
     val s = style
     val work = session.client.work
+    val openApp = rememberOpener(work)
     val write = work.canWrite()
     val columns = s.look.stages()
     val matches = remember(tasks,query) { tasks.boardMatches(query) }
@@ -226,8 +244,10 @@ internal fun RowData.matchesBoard(query: String, matches: Map<String,List<RowDat
                             Column(Modifier.fillMaxWidth().semantics { contentDescription = p.str("name") }
                                 .clickable { expanded = if (open) "" else id }
                                 .heightIn(min = 74.dp).padding(start = 12.dp,end = 4.dp,top = if (write && !s.text.large) 0.dp else 10.dp,bottom = 6.dp)) {
+                                val priority = p.priorityWords()
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {
+                                        if (s.text.large && priority.isNotEmpty()) Tiny(priority)
                                         if (s.text.large && p.dueDate().isNotBlank()) Tiny(p.dueDate(),color = if (p.dueDate().startsWith("Late")) s.color("danger") else s.faint)
                                         Text(p.str("name"),Modifier.clearAndSetSemantics { },fontWeight = FontWeight.Medium,maxLines = 2,overflow = TextOverflow.Ellipsis)
                                     }
@@ -238,7 +258,8 @@ internal fun RowData.matchesBoard(query: String, matches: Map<String,List<RowDat
                                     work.requestFor(session,p,go)
                                 } else Modifier),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     p.people(agents).firstOrNull()?.let { Disc(it,26.dp) }
-                                    ActivityLine(p,p.obj("next_task").str("title","No open tasks"))
+                                    Box(Modifier.weight(1f)) { ActivityLine(p,p.obj("next_task").str("title","No open tasks")) }
+                                    if (!s.text.large && priority.isNotEmpty()) Tiny(priority,Modifier.padding(end = 8.dp))
                                 }
                             }
                             val hits = matches[id].orEmpty()
@@ -262,7 +283,7 @@ internal fun RowData.matchesBoard(query: String, matches: Map<String,List<RowDat
                                     val done = p.obj("tasks").num("done")
                                     Box(Modifier.heightIn(min = Phone.touch),contentAlignment = Alignment.CenterStart) { Tiny("$done of ${done+p.obj("tasks").num("open")} done") }
                                     LinkButton("Open project") { go("project:$id") }
-                                    if (connected && app.str("opens")=="anywhere") LinkButton("Open app") { work.preview = app }
+                                    if (app.opens() && (connected || app.isSite())) LinkButton("Open app") { openApp(app) }
                                 }
                             }
                         }
@@ -338,6 +359,7 @@ internal fun RowData.matchesBoard(query: String, matches: Map<String,List<RowDat
             val label = s.word("board." + target.stage())
             WorkRow(target.str("name"),label,click = { w.placeCard(p,target.stage(),target.str("id"),label) })
         }
+        if (write) PriorityRow(w,p)
     }
 }
 

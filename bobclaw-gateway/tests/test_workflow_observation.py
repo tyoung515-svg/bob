@@ -3,6 +3,7 @@ import asyncio
 import json
 import threading
 import time
+from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
 
 from aiohttp import web
@@ -96,6 +97,36 @@ async def test_gateway_issues_separate_signed_workflow_context(monkeypatch, face
     for other_face in ('builder', 'fixer', 'researcher', 'reviewer'):
         assert 'workflow_context' not in await chat_work_fields(claims, 'conversation', other_face)
     assert not await chat_work_fields({**claims, 'session_kind': 'owner_stepup'}, 'conversation', face)
+
+
+@pytest.mark.parametrize('who,seconds', [('owner', 4*3600), ('agent', 600), ('phone', 600), ('member', 600)])
+async def test_only_the_owners_own_turn_keeps_its_tools_as_long_as_the_pc(monkeypatch, who, seconds):
+    from routers import execution
+    from core.execution import chat_context
+    from core.tools import workflow_context
+    from config import config
+    monkeypatch.setattr(config, 'BOBCLAW_SECRET', 'long-turn-signature')
+    monkeypatch.setattr('core.execution.owner.owner_mapping', lambda owner: owner == 'owner')
+    monkeypatch.setattr('core.execution.owner.current_epoch', AsyncMock(return_value=3))
+    monkeypatch.setattr('channel_auth.principal', lambda claims: 'phone')
+    claims = {'sub': 'somebody' if who == 'member' else 'owner', 'exp': int(time.time())+30*86400,
+              'token_type': {'agent': 'agent', 'phone': 'channel'}.get(who, 'portal'),
+              'channel_kind': 'app', 'channel_generation': 'g', 'approvals': 'decide'}
+    fields = await execution.chat_work_fields(claims, 'conversation', 'orchestrator')
+    for name, module in (('work_context', chat_context), ('workflow_context', workflow_context)):
+        value, proof = fields[name], fields[name+'_vouch']
+        assert value['exp']-value['iat'] == seconds
+        def valid(value=value, proof=proof, **changed):
+            return module.valid(value, proof, config.BOBCLAW_SECRET,
+                **{'owner': claims['sub'], 'conversation': 'conversation', 'face': 'orchestrator', **changed})
+        assert valid() and not valid(conversation='other') and not valid(owner='other')
+        longer = {**value, 'exp': value['iat']+4*3600+1}
+        assert not valid(longer) and not valid(longer, module.signature(longer, config.BOBCLAW_SECRET))
+        with monkeypatch.context() as later:
+            later.setattr(module, 'time', NS(time=lambda: value['exp']-1))
+            assert valid()
+            later.setattr(module, 'time', NS(time=lambda: value['exp']))
+            assert not valid()
 
 
 def test_watch_long_polls_and_survives_rate_limit_without_cancelling(broker):

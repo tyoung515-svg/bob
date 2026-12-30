@@ -1,0 +1,9 @@
+#!/bin/sh
+# The project's own Python when it has one, else the workshop's.
+if [ "$1 $2" = '-m pip' ]; then shift 2; exec /opt/bob/.venv/workshop/bin/pip "$@"; fi
+for folder in "$PWD" "$BOB_PROJECT"; do
+    for name in .venv venv; do
+        if [ -n "$folder" ] && [ -x "$folder/$name/bin/python" ]; then exec "$folder/$name/bin/python" "$@"; fi
+    done
+done
+exec /opt/bob/.venv/workshop/python/bin/python "$@"

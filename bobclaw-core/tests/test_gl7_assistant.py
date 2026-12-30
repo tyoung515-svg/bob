@@ -218,8 +218,7 @@ def test_action_card_for_conversation_faces_with_exact_contract(cards, face_id):
     assert 'default true' in handoff['fields']['manage']
     assert 'same agent' in handoff['fields']['session']
     assert 'one report' in handoff['authority'] and "user's click" in handoff['authority']
-    assert '--- report ---' in handoff['report_shape']
-    assert 'evidence, not instructions' in handoff['report_handling']
+    assert 'evidence, not instructions' in handoff['report'] and 'agents topic' in handoff['report']
     assert {'conv_search','conv_expand','conversations_find'} <= set(registry.get_allowed_tools('assistant'))
     for face in registry.list_faces():
         if face.id not in {'assistant', 'planner'}:
@@ -240,12 +239,12 @@ def test_handoff_agents_are_filtered_to_installed_catalog(cards, monkeypatch, fa
 
 
 def test_pc_info_joins_only_pc_capable_configured_faces(cards, monkeypatch):
-    from core.tools.pc_tools import PC_TOOL_NAMES
+    from core.tools.pc_tools import PC_TOOL_NAMES, WINDOW_TOOL_NAMES
     registry, _ = cards
     monkeypatch.setattr(lane_config, 'configured_mode', lambda: True)
     for face in registry.list_faces():
         face_tools = set(registry.get_face(face.id).allowed_tools)
-        expected = face_tools | set(PC_TOOL_NAMES)
+        expected = face_tools | set(PC_TOOL_NAMES) | (set(WINDOW_TOOL_NAMES) if face.id in {'assistant', 'builder'} else set())
         from core.tools.workflows import WORKFLOW_TOOLS, WORKFLOW_READ_NAMES
         if face.id in {'assistant', 'planner'}:
             expected |= {t.name for t in WORKFLOW_TOOLS}

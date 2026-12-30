@@ -21,7 +21,16 @@ bob-runtime upgrade --payload /root/new-runtime.tar.gz --expected-sha256 HEX
 bob-runtime upgrade --status
 bob-runtime upgrade --resume UPGRADE_ID
 bob-runtime upgrade --rollback UPGRADE_ID
+bob-runtime cli update codex
 ```
+
+The last line is a release step of its own, because Codex is not in the payload. Run it
+after an upgrade to a release that names a newer Codex in cli-pins.json. A server that
+still has Codex 0.166.0 needs it once; until then Bob's lists show no Codex version.
+
+Going back behind that release takes two steps in this order: `bob-runtime cli undo codex`,
+then `--rollback`. An older Bob starts Codex with `-p gpt`, which Codex 0.180.0 refuses,
+and it has no `cli` command to take the newer Codex back.
 
 `--force` overrides the same-version/downgrade gate only; all integrity, path,
 space, isolation, health and migration-hash checks remain enforced. Only the latest
@@ -55,13 +64,27 @@ hashed, transactionally recorded migration runner. Its order is compatible with
 core startup's execution migration order. Already recorded SQL is skipped;
 changing an applied migration is refused.
 
-Before SQL is attempted, failures restore files and start the original units.
-Once SQL is attempted (including a partial batch), rollback restores files and
-**replaces the entire `bobclaw` database from `bob.dump`**: it drops/recreates this
-fixed-name database, then uses `pg_restore --single-transaction --exit-on-error`.
-Recreation removes objects introduced by the failed release; `pg_restore --clean`
-alone would leave them behind. Changes since that snapshot are lost, including
-changes made after a successful upgrade if manual rollback is used later.
+Before the SQL phase, failures restore files and start the original units.
+Then, before any SQL runs, the upgrade compares `init.sql` and `migrations/` of the new
+release with `bob_runtime_migrations` and records the missing names once in the
+journal as `migrations_pending`; a resumed upgrade does not look again.
+
+- **Nothing pending:** the database is not changed by the upgrade, and rollback leaves
+  it alone, also weeks later. Chats, tasks and pairings written since then stay. The
+  old release reads what the new one wrote, so a release that writes a new kind of
+  value without a migration must say so in its notes.
+- **Something pending** (even if only part of it was applied): rollback restores files and
+  **replaces the entire `bobclaw` database from `bob.dump`**: it drops/recreates this
+  fixed-name database, then uses `pg_restore --single-transaction --exit-on-error`.
+  Recreation removes objects introduced by the failed release; `pg_restore --clean`
+  alone would leave them behind. Changes since that snapshot are lost, including
+  changes made after a successful upgrade if manual rollback is used later.
+
+A journal of an older engine has no `migrations_pending`. If its SQL phase was
+reached, rollback replaces the database as before. `bob-runtime upgrade` runs the
+engine that is already installed, so the record starts with the upgrade after the one
+that brings it.
+
 Database restore failure leaves a durable `rollback_failed` receipt and boot
 inhibition, and can be retried. Do not delete the journal or backup to clear it.
 
@@ -106,12 +129,13 @@ acceptance must run on Linux/WSL before promotion; offline tests do not prove th
 
 ## CC1 Claude Code pin and payload (2026-11-18)
 
-The image installs the unmodified official glibc linux-x64 Claude Code 2.1.327
+The image installs the unmodified official glibc linux-x64 Claude Code 2.1.358
 binary root:root, mode 0755, at /usr/local/bin/claude using fetch-checked.sh.
-The exact URL, SHA-256, 372,904,464 binary bytes and proprietary-license note
+The exact URL, SHA-256, 326,460,080 binary bytes and proprietary-license note
 are in deploy/runtime/cli-pins.json and the Containerfile build arguments.
 This binary is now an explicit runtime-payload root, so upgrades and rollback
-include it. Codex's existing pin and binary upgrade coverage are unchanged.
+include it. Codex is not in the payload: an installed server keeps its Codex until
+`bob-runtime cli update codex` is run (see below).
 Claude is not covered by Bob's source license: see the linked Anthropic product
 preinstallation conditions and applicable Commercial/Consumer Terms.
 
@@ -128,3 +152,46 @@ build options. For an uncommitted candidate, set BOB_RUNTIME_WORKTREE=1 before
 build.sh (its default builds HEAD and would omit the changes). Compare docker
 image inspect --format '{{.Size}}' IMAGE and stat -c %s on both exported .tar.gz
 files. Full operator commands and live acceptance are in CC1-REPORT.md.
+
+
+## Newer Claude Code or Codex without a Bob update (2026-12-29)
+
+    bob-runtime cli status
+    bob-runtime cli update claude      # or codex
+    bob-runtime cli undo claude        # or codex
+
+Root only. It asks only downloads.claude.ai/claude-code-releases and
+github.com/openai/codex/releases, and takes no address or version from the caller.
+A new program is used only when the publisher's SHA-256 matches and the program,
+started as nobody in an empty home without a sign-in, still accepts Bob's own turn
+flags. Claude Code also names the exact model behind each short name; that list
+lies beside the program and is the one Bob offers. `bob-core` needs no restart.
+
+Programs lie in /usr/local/lib/bob-cli/<name>/<version>, and /usr/local/bin/<name>
+becomes a link that is switched in one step while no turn of that program runs. The
+current and the previous version are kept; the image's own program is the first
+previous one. A Bob update that carries an older Claude Code leaves the newer one that
+was in use; a version taken back with `undo` stays away. A Bob update that carries a
+newer Claude Code replaces it. A new container starts with the image's programs again.
+
+Codex 0.180.0 needs codex-code-mode-host beside it, or its models cannot call Bob's
+tools. A server installed before this release has Codex 0.166.0 without that helper:
+run `bob-runtime cli update codex` once after the update.
+
+An answer with ok=false names the reason in `error.code`: publisher_unreachable,
+checksum_mismatch, contract_changed, program_busy, no_space, nothing_to_undo,
+in_progress. The old program stays in every one of these cases.
+
+
+## Model lists that stay current (2026-12-29)
+
+Core reads the ChatGPT account's list at start and once a day (an hour later when the
+connection failed), and when the owner or their Assistant asks. An expired sign-in is
+renewed through the same lock and code as a chat turn. A renewal spends the old token,
+so none starts while the worker side cannot save the new one, and one that has started
+ends before core stops. The list lies in the lane's
+model-lists.json, written by core; lane.env stays root's. A new list applies without
+a restart, and the chosen model never changes by itself. A failed reading keeps the old
+list with its date and the reason.
+
+`sonnet` now means Sonnet 5.6 and `opus` Opus 5.6, because the newer Claude Code says so.

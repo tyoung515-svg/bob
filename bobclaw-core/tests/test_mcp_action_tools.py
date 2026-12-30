@@ -117,8 +117,6 @@ class TestActionToolProxies(unittest.TestCase):
         return f"x.{_b64({'faces': []})}.y"
 
     def test_list_faces_proxies_gateway(self):
-        from core.mcp.server import chat_with_face_impl  # noqa: F401  (import sanity)
-
         cfg = _cfg(self._token(), str(self._server.make_url("/")))
         server = build_server(cfg)
         tools = {t.name: t for t in server._tool_manager.list_tools()}

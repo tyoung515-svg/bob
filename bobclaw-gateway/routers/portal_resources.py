@@ -1,8 +1,9 @@
-"""Portal-only owner reads. Domain code runs in-process, without a core HTTP hop.
+"""Portal-only owner reads. Domain code runs in-process where the gateway may open the files.
 
-There is consequently no unsigned gateway-to-core owner field: the gateway
-derives owner/lane from deployment configuration and passes verified scope to
-the core library, which re-evaluates scope for each resource on every request.
+The gateway derives owner/lane from deployment configuration and passes verified
+scope to the core library, which re-evaluates scope for each resource on every
+request. On an installed server project folders are open to core alone, so those
+reads go through the signed envelope of routers/execution.py and are judged there.
 """
 import asyncio
 import json
@@ -15,9 +16,8 @@ from aiohttp import web
 from app_state import POSTGRES_POOL_KEY
 from core.paths import family_root, memory_sqlite_path
 from core.permissions import Scope
-from core.portal_resources import (ResourceError, Snapshots, browse_file, integer,
-                                   load_folders, owned_memory, scope_allows, safe_open,
-                                   relative_parts, KINDS)
+from core.portal_resources import (ResourceError, Snapshots, integer, owned_memory,
+                                   project_folders, scope_allows, KINDS)
 
 router = web.RouteTableDef()
 SNAPSHOTS = web.AppKey('portal_read_snapshots', Snapshots)
@@ -96,59 +96,26 @@ async def memory_list(request):
     return request.app[SNAPSHOTS].page(key, rows, coverage, args.get('cursor'), limit)
 
 
-async def attachments(request, owner, lane):
-    pool = request.app.get(POSTGRES_POOL_KEY)
-    registered = await asyncio.to_thread(load_folders, lane)
-    result = []
-    for row in registered:
-        if row.get('owner') != owner:
-            continue
-        if pool is None:
-            raise ResourceError('projects_unavailable', 503)
-        project = await pool.fetchrow(
-            'SELECT id FROM projects WHERE id = $1 AND user_id = $2 AND is_archived = FALSE',
-            row['project_id'], owner)
-        if project is not None:
-            result.append(row)
+async def folders(request, operation, args):
+    owner, lane, scope = authority(request)
+    try:
+        return await project_folders(request.app.get(POSTGRES_POOL_KEY), lane, owner, scope, operation, args)
+    except ResourceError as exc:
+        if exc.code != 'permission_denied':
+            raise
+    # Where every service has its own user, only core may open these folders. It checks owner and scope again.
+    from .execution import proxy
+    response = await proxy(request, operation, args)
+    result = json.loads(response.body)
+    if response.status != 200:
+        raise ResourceError(result['error']['code'], response.status)
     return result
-
-
-async def attachment(request, owner, lane, args):
-    aid = args.get('attachment_id')
-    if not isinstance(aid, str) or not aid or len(aid) > 100:
-        raise ResourceError('invalid_args')
-    rows = await asyncio.to_thread(load_folders, lane)
-    row = next((r for r in rows if r['attachment_id'] == aid and r['owner'] == owner), None)
-    if row is None:
-        raise ResourceError('not_found', 404)
-    pool = request.app.get(POSTGRES_POOL_KEY)
-    if pool is None:
-        raise ResourceError('projects_unavailable', 503)
-    project = await pool.fetchrow(
-        'SELECT id FROM projects WHERE id = $1 AND user_id = $2 AND is_archived = FALSE',
-        row['project_id'], owner)
-    if project is None:
-        raise ResourceError('not_found', 404)
-    return row
 
 
 @router.get('/files/roots')
 @endpoint
 async def files_roots(request):
-    owner, lane, scope = authority(request)
-    rows = await attachments(request, owner, lane)
-    visible = []
-    for row in rows:
-        if not scope_allows(scope, lane / row['path']):
-            continue
-        try:
-            with safe_open(lane, relative_parts(row['path']), directory=True):
-                visible.append({k: row[k] for k in ('attachment_id', 'project_id', 'label')} |
-                               {'read_only': True})
-        except ResourceError as exc:
-            if exc.status != 404:
-                raise
-    return {'items': visible}
+    return await folders(request, 'files.roots', {})
 
 
 @router.post('/files/list')
@@ -156,21 +123,15 @@ async def files_roots(request):
 async def files_list(request):
     owner, lane, scope = authority(request)
     args = await arguments(request, ('attachment_id', 'path', 'cursor'))
-    row = await attachment(request, owner, lane, args)
-    path = args.get('path', '')
+    cursor, place = args.pop('cursor', None), [args.get('attachment_id'), args.get('path', '')]
     # Re-open/recheck the registered root even when continuing a directory snapshot.
-    entries = await asyncio.to_thread(browse_file, lane, row, scope, path, listing=True)
-    key = binding(owner, lane, scope, 'files.list', [row, path])
-    page = request.app[SNAPSHOTS].page(key, entries, {}, args.get('cursor'), 100)
+    entries = (await folders(request, 'files.list', args))['items']
+    page = request.app[SNAPSHOTS].page(binding(owner, lane, scope, 'files.list', place), entries, {}, cursor, 100)
     return {k: page[k] for k in ('items', 'next_cursor')}
 
 
 @router.post('/files/read')
 @endpoint
 async def files_read(request):
-    owner, lane, scope = authority(request)
-    args = await arguments(request, ('attachment_id', 'path', 'offset', 'max_bytes'))
-    row = await attachment(request, owner, lane, args)
-    offset = integer(args.get('offset'), 0, 16 * 1024 * 1024)
-    size = integer(args.get('max_bytes'), 65536, 65536, 1)
-    return await asyncio.to_thread(browse_file, lane, row, scope, args.get('path'), offset=offset, max_bytes=size)
+    authority(request)
+    return await folders(request, 'files.read', await arguments(request, ('attachment_id', 'path', 'offset', 'max_bytes')))

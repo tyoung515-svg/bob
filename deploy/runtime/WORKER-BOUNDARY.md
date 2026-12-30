@@ -294,7 +294,7 @@ Worker jobs and models cannot issue or extend it. The firewall stays unchanged.
 Key-file enrollment needs no network. Root account-model GETs and service HTTP
 refresh keep their current network path. CLI refresh inside a job keeps its
 existing job proxy lease. See BUILDER-NETWORK.md for the live boundary check.
-Authenticated proxy support in Codex 0.166.0 device login and real sign-in
+Authenticated proxy support in Codex 0.180.0 device login and real sign-in
 completion remain unverified until the owner runs the installed-runtime check.
 
 POSIX reads walk ancestors without following symlinks, open relative to a pinned

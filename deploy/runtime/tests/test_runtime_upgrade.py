@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 import tarfile
 from types import SimpleNamespace
@@ -61,6 +62,7 @@ class FakeOperations:
     def __init__(self, root, failure=None):
         self.root, self.failure = root, failure
         self.calls, self.db, self.active = [], 'old-db', True
+        self.pending = ['migrations/2026-12-29_new.sql']
 
     def event(self, name):
         self.calls.append(name)
@@ -104,8 +106,13 @@ class FakeOperations:
     def enable(self, folder, state, persist):
         self.event('enable')
 
+    def pending_migrations(self):
+        self.event('pending')
+        return list(self.pending)
+
     def migrate(self):
-        self.db = 'new-db'
+        if self.pending:
+            self.pending, self.db = [], 'new-db'
         self.event('migrate')
 
     def restore_db(self, folder):
@@ -226,6 +233,110 @@ def test_upgrade_success_and_manual_post_migration_rollback(tmp_path, modules, i
     assert not (installed / 'usr/local/bin/bob-runtime').exists()
 
 
+def undo(engine):
+    folder = engine.journal(engine.status()['upgrade']['id'])
+    return engine.rollback(folder, json.loads((folder / 'state.json').read_text()))
+
+
+def test_undo_keeps_the_database_when_the_upgrade_changed_nothing_in_it(tmp_path, modules, installed):
+    _, upgrade = modules
+    archive, digest, _ = package(tmp_path, modules)
+    ops = FakeOperations(installed)
+    ops.pending = []
+    engine = upgrade.Upgrade(installed, ops)
+    receipt = engine.run(archive, digest)
+    assert receipt['upgrade']['outcome'] == 'completed' and 'migrate' in ops.calls
+    state = json.loads((engine.journal(receipt['upgrade']['id']) / 'state.json').read_text())
+    assert state['migrations_pending'] == [] and state['migrations_started'] is False
+    ops.db = 'written after the update'
+    ops.failure = 'health'  # Also when the first try to go back is cut off.
+    with pytest.raises(ValueError):
+        undo(engine)
+    restored = undo(engine)
+    assert restored['upgrade']['outcome'] == 'rolled_back' and restored['installed']['build_id'] == 'c4'
+    assert 'pg_restore' not in ops.calls and ops.db == 'written after the update'
+    assert (installed / 'opt/bob/code.py').read_text() == 'old-code'
+
+
+@pytest.mark.parametrize('failure', ['pending', 'migrate', 'hooks', 'health'])
+def test_failed_upgrade_without_database_change_goes_back_without_touching_it(tmp_path, modules, installed, failure):
+    _, upgrade = modules
+    archive, digest, _ = package(tmp_path, modules)
+    ops = FakeOperations(installed, failure)
+    ops.pending = []
+    receipt = upgrade.Upgrade(installed, ops).run(archive, digest)
+    assert receipt['upgrade']['outcome'] == 'rolled_back'
+    assert 'pg_restore' not in ops.calls and ops.active
+
+
+class PowerCut(BaseException):
+    pass
+
+
+def cut_off(state, exc):
+    raise exc
+
+
+@pytest.mark.parametrize('pending', [[], ['migrations/2026-12-29_new.sql']])
+@pytest.mark.parametrize('moment', ['pending', 'migrate'])
+def test_crash_around_the_sql_keeps_the_first_record_of_what_was_pending(
+        tmp_path, modules, installed, monkeypatch, pending, moment):
+    _, upgrade = modules
+    archive, digest, _ = package(tmp_path, modules)
+    ops = FakeOperations(installed)
+    ops.pending = list(pending)
+    engine = upgrade.Upgrade(installed, ops)
+    real = getattr(ops, 'pending_migrations' if moment == 'pending' else 'migrate')
+    def cut(*args):
+        real(*args)  # The work is done, its receipt is not.
+        raise PowerCut
+    with monkeypatch.context() as broken:
+        broken.setattr(ops, real.__name__, cut)
+        broken.setattr(upgrade, 'record_failure', cut_off)
+        with pytest.raises(PowerCut):
+            engine.run(archive, digest)
+    assert engine.status()['upgrade']['phase'] == 'migrations'
+    assert engine.run(archive, digest)['upgrade']['outcome'] == 'completed'
+    ops.db = 'written after the update'
+    undo(engine)
+    assert ops.db == ('old-db' if pending else 'written after the update')
+
+
+@pytest.mark.parametrize('phase', ['migrations', 'health', 'done'])
+def test_journal_of_an_older_engine_still_restores_the_database(tmp_path, modules, installed, phase):
+    _, upgrade = modules
+    archive, digest, _ = package(tmp_path, modules)
+    ops = FakeOperations(installed)
+    engine = upgrade.Upgrade(installed, ops)
+    folder, state = engine.prepare(archive, digest, False)
+    ops.preflight(folder, state)
+    engine.backup(folder, state)
+    engine.swap(folder, state)
+    state.update(phase=phase, quiesced=True, migrations_started=True)
+    engine.save(folder, state)
+    ops.pending, ops.db = [], 'new-db'
+    if phase != 'done':
+        assert engine.run(archive, digest)['upgrade']['outcome'] == 'completed'
+    ops.db = 'written after the update'
+    undo(engine)
+    assert 'pg_restore' in ops.calls and ops.db == 'old-db'
+
+
+@pytest.mark.parametrize('table,applied,expected', [
+    ('t', 'init.sql\nmigrations/a.sql\nmigrations/b.sql\nmigrations/gone.sql', []),
+    ('t', 'init.sql\nmigrations/a.sql', ['migrations/b.sql']),
+    ('f', None, ['init.sql', 'migrations/a.sql', 'migrations/b.sql'])])
+def test_pending_migrations_compares_the_new_files_with_the_database(
+        tmp_path, modules, monkeypatch, table, applied, expected):
+    for name in ('init.sql', 'migrations/b.sql', 'migrations/a.sql', 'migrations/README.md'):
+        file(tmp_path, name, 'SELECT 1;')
+    def psql(sql, database='postgres'):
+        assert database == 'bobclaw'
+        return table if 'to_regclass' in sql else applied
+    monkeypatch.setitem(sys.modules, 'firstboot', SimpleNamespace(psql=psql))
+    assert modules[1].LinuxOperations().pending_migrations(tmp_path) == expected
+
+
 @pytest.mark.parametrize('failure,restore', [('enable', False), ('migrate', True), ('hooks', True), ('health', True)])
 def test_failure_rolls_back_files_units_and_db_as_required(tmp_path, modules, installed, failure, restore):
     _, upgrade = modules
@@ -288,6 +399,72 @@ def test_rollback_failure_is_durable_and_manual_retry_resumes(tmp_path, modules,
     ops.restore_db = native
     engine.rollback(folder, json.loads((folder / 'state.json').read_text()))
     assert engine.status()['upgrade']['outcome'] == 'rolled_back'
+
+
+@pytest.mark.parametrize('undone', [False, True])
+def test_going_back_can_be_cut_at_any_moment(tmp_path, modules, installed, monkeypatch, undone):
+    """A shutdown while the files change places: Bob's folder is whole or not there, and the next try brings the old one."""
+    _, upgrade = modules
+    archive, digest, _ = package(tmp_path, modules)
+    file(installed, 'opt/bob/more.py', 'old-more')
+    code, cuts = installed / 'opt/bob', 0
+    while True:
+        ops = FakeOperations(installed, None if undone else 'start')
+        engine = upgrade.Upgrade(installed, ops)
+        if undone:
+            engine.run(archive, digest)
+        left = [cuts]
+        def dark(real, before):
+            def step(*args):
+                if (engine.status()['upgrade'] or {}).get('phase') == 'rollback':
+                    left[0] -= 1
+                    if left[0] < 0:
+                        before(*args)
+                        raise PowerCut
+                return real(*args)
+            return step
+        with monkeypatch.context() as broken:
+            broken.setattr(upgrade.os, 'rename', dark(os.rename, lambda *_: None))
+            broken.setattr(upgrade.shutil, 'rmtree', dark(shutil.rmtree, lambda path: next(p for p in path.rglob('*.py')).unlink()))
+            try:
+                undo(engine) if undone else engine.run(archive, digest)
+                cut = False
+            except PowerCut:
+                cut = True
+        if cut:
+            assert not code.exists() or (code / 'code.py').read_text() == 'new-code' or (code / 'more.py').exists()
+            result = engine.run(archive, digest)
+        assert engine.status()['upgrade']['outcome'] == 'rolled_back'
+        assert sorted((p.name, p.read_text()) for p in code.iterdir()) == [('code.py', 'old-code'), ('more.py', 'old-more')]
+        assert not list(installed.glob('opt/.bob*')) and ops.active
+        if not cut:
+            break
+        cuts += 1
+    assert cuts > 4
+
+
+def test_undo_does_not_trust_a_spare_that_a_cut_left_half_deleted(tmp_path, modules, installed):
+    _, upgrade = modules
+    archive, digest, _ = package(tmp_path, modules)
+    engine = upgrade.Upgrade(installed, FakeOperations(installed))
+    identifier = engine.run(archive, digest)['upgrade']['id']
+    (installed / f'opt/.bob-{identifier}.old').mkdir()
+    undo(engine)
+    assert (installed / 'opt/bob/code.py').read_text() == 'old-code' and not list(installed.glob('opt/.bob*'))
+
+
+def test_going_back_finds_modules_that_were_missing_when_it_began(tmp_path, modules, installed, monkeypatch):
+    _, upgrade = modules
+    archive, digest, _ = package(tmp_path, modules)
+    file(installed, 'opt/bob/bob_late_part.py', 'here = True')
+    engine = upgrade.Upgrade(installed, FakeOperations(installed))
+    identifier = engine.run(archive, digest)['upgrade']['id']
+    os.rename(installed / 'opt/bob', installed / f'opt/.bob-{identifier}.gone')  # Cut between the two renames.
+    monkeypatch.syspath_prepend(str(installed / 'opt/bob'))
+    assert importlib.util.find_spec('bob_late_part') is None
+    engine.ops.restore_db = lambda folder: importlib.import_module('bob_late_part')
+    assert undo(engine)['upgrade']['outcome'] == 'rolled_back'
+    assert 'bob_late_part' in sys.modules
 
 
 def test_firstboot_and_upgrade_share_transactional_ordered_sql_runner(tmp_path, monkeypatch):
@@ -530,10 +707,20 @@ def test_root_cli_status_resume_and_rollback_use_the_existing_journal(tmp_path, 
     capsys.readouterr()
     assert upgrade.main(['--status']) == 0
     assert json.loads(capsys.readouterr().out)['upgrade']['phase'] == 'health'
+    # While an import of old data is half done nothing is touched; when only the lanes are still off, going back is fine.
+    note = file(installed, 'var/lib/bob-migrate/UNFINISHED', json.dumps({'changed': True, 'done': False}))
+    calls, receipt = list(ops.calls), (folder / 'state.json').read_bytes()
+    for args in (['--resume', state['id']], ['--rollback', state['id']], ['--payload', str(archive), '--expected-sha256', digest]):
+        with pytest.raises(SystemExit, match='bob-migrate status'):
+            upgrade.main(args)
+    assert ops.calls == calls and (folder / 'state.json').read_bytes() == receipt
+    note.unlink()
     assert upgrade.main(['--resume', state['id']]) == 0
     assert engine.status()['upgrade']['outcome'] == 'completed'
+    note.write_text(json.dumps({'changed': True, 'done': True}))
     assert upgrade.main(['--rollback', state['id']]) == 0
     assert engine.status()['upgrade']['outcome'] == 'rolled_back'
+    note.unlink()
     ops.failure = 'migrate'
     assert upgrade.main(['--payload', str(archive), '--expected-sha256', digest]) == 1
     assert engine.status()['upgrade']['outcome'] == 'rolled_back'
@@ -556,8 +743,8 @@ def test_persistent_systemd_gates_are_idempotent_and_removed_only_for_activation
     engine = upgrade.Upgrade(installed, FakeOperations(installed))
     folder, state = engine.prepare(archive, digest, False)
     state['units'] = ['bob-core@owner.service', 'bob-worker@abc.socket']
-    monkeypatch.setitem(sys.modules, 'common', SimpleNamespace(
-        root_directory=lambda path: path.mkdir(parents=True, exist_ok=True)))
+    monkeypatch.setitem(sys.modules, 'common', None)  # It needs Bob's own folder, which a cut can take away.
+    (installed / 'etc/systemd/system').mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(upgrade, 'Path', lambda value: installed / Path(value).relative_to('/'))
     ops = upgrade.LinuxOperations()
     reloads = []
@@ -568,6 +755,7 @@ def test_persistent_systemd_gates_are_idempotent_and_removed_only_for_activation
     assert state['gates'].count('bob-core@owner.service') == 1
     guard = installed / 'etc/systemd/system/bob-core@owner.service.d/bob-runtime-upgrade.conf'
     assert guard.read_text() == '[Unit]\nConditionPathExists=!/var/lib/bob-upgrades/pending\n'
+    assert guard.parent.stat().st_mode & 0o777 == 0o755
     assert 'bob-core@.service' in state['gates']
     assert len(reloads) == 2
     ops.unblock(state)

@@ -34,6 +34,9 @@ async def builder(pg,tmp_path,monkeypatch):
     project=uuid.uuid4();conversation=uuid.uuid4()
     await pg.execute("INSERT INTO projects(id,user_id,name) VALUES($1,$2,'Fixture')",project,'owner')
     await pg.execute('INSERT INTO conversations(id,user_id,project_id) VALUES($1,$2,$3)',conversation,'owner',project)
+    # These tests are about cards: this person chose "New chats start in: Ask first".
+    await pg.execute('''INSERT INTO builder_modes(lane,owner,conversation_id,mode,revision,session_id,session_until)
+        VALUES('lane','owner',$1,'approve',2,'',0)''',uuid.UUID(int=0))
     root=tmp_path/'projects'/str(project);root.mkdir(parents=True)
     (tmp_path/'project-folders.json').write_text(json.dumps([{'attachment_id':str(uuid.uuid4()),'owner':'owner',
         'project_id':str(project),'path':'projects/'+str(project),'label':'Fixture'}]),encoding='utf-8')

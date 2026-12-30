@@ -8,6 +8,12 @@ export function localMessageTime(value: string, now = new Date(), clock = 'auto'
     : `${date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })} · ${time}`;
 }
 
+/** The day where this PC is, which late in the evening is not the day in the saved time. */
+export function localDay(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(+date) ? value : date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
 export function localSessionTime(date = new Date()): string {
   return date.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }

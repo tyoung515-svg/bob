@@ -40,6 +40,7 @@ def test_list_is_sanitized_and_read_only(runtime):
     assert listing == {'ok': True, 'lane': 'new-lane', 'backend': 'openai_codex',
         'signed_in': True, 'selected_model': None, 'last_refresh': '2026-11-17T12:34:56Z',
         'model_selection_required': True, 'account_default': 'account-default',
+        'read_at': None, 'checked_at': None, 'problem': None, 'change': None,
         'models': [{'slug': s, 'account_default': i == 0, 'selected': False}
                    for i, s in enumerate(['account-default', 'gpt-6.1-sol', 'account-cheaper'])]}
     assert {p: p.read_bytes() for p in before} == before
@@ -93,6 +94,38 @@ def test_unreadable_catalog_keeps_signin_and_requires_model(runtime, monkeypatch
     assert (root / 'lane.env').read_bytes() == before and model.restarts == []
 
 
+def test_failed_reading_shows_the_old_list_with_its_date(runtime, monkeypatch):
+    model, root = signed_in(runtime)
+    monkeypatch.setattr(model.model_lists, 'now', lambda: '2026-12-01T00:00:00Z')
+    model.set_openai_model('new-lane', 'gpt-6.1-sol')
+
+    def unavailable(root):
+        model.model_lists.claude_state.update(root, '', lambda state: state.update(openai={
+            'checked_at': '2026-12-02T00:00:00Z', 'problem': 'signin_expired'}), name=model.model_lists.NAME)
+        raise CodexProviderError('fake-private-provider-body', 401)
+    monkeypatch.setattr(model, 'visible_openai_models', unavailable)
+    listing = model.openai_models('new-lane')
+    assert not listing['ok'] and listing['selected_model'] == 'gpt-6.1-sol'
+    assert listing['error'] == {'code': 'chatgpt_models_unavailable', 'detail': 'ChatGPT asks you to sign in again.'}
+    assert [m['slug'] for m in listing['models']] == ['account-default', 'gpt-6.1-sol', 'account-cheaper']
+    assert (listing['read_at'], listing['checked_at']) == ('2026-12-01T00:00:00Z', '2026-12-02T00:00:00Z')
+
+
+def test_choosing_after_a_renewed_session_is_the_same_account(runtime, monkeypatch):
+    model, root = signed_in(runtime)
+    path = root / 'codex-home/auth.json'
+
+    def renewing(root, account='fake-private-account'):
+        auth = json.loads(path.read_text())
+        auth['tokens'].update(access_token='fake-renewed', refresh_token='fake-rotated', account_id=account)
+        path.write_text(json.dumps(auth))
+        return [{'slug': 'account-default'}, {'slug': 'gpt-6.1-sol'}]
+    monkeypatch.setattr(model, 'visible_openai_models', renewing)
+    assert model.set_openai_model('new-lane', 'gpt-6.1-sol')['ok']
+    monkeypatch.setattr(model, 'visible_openai_models', lambda root: renewing(root, 'fake-other-account'))
+    assert model.set_openai_model('new-lane', 'account-default')['error']['code'] == 'chatgpt_models_unavailable'
+
+
 def test_signed_out_status_and_missing_refresh_timestamp(runtime, monkeypatch):
     model, _, root = runtime
     assert model.status('new-lane')['chatgpt'] == {'signed_in': False, 'selected_model': None,
@@ -103,6 +136,26 @@ def test_signed_out_status_and_missing_refresh_timestamp(runtime, monkeypatch):
     (home / 'auth.json').write_text(json.dumps({'tokens': {'refresh_token': 'fake-private'},
                                               'last_refresh': 'fake-private'}))
     assert model.status('new-lane')['chatgpt']['last_refresh'] is None
+
+
+def test_reading_runs_as_the_lanes_own_service_user(runtime, monkeypatch, tmp_path):
+    import sys
+    from types import ModuleType
+    model, root = signed_in(runtime)
+    (root / 'core.env').write_text('BOB_SETTINGS_ID="fake-id"\nDEEPSEEK_API_KEY="fake-key"\n')
+    worker = ModuleType('worker')
+    worker.load_identity = lambda name: {'service_uid': 11, 'service_gid': 12, 'worker_gid': 13}
+    monkeypatch.setitem(sys.modules, 'worker', worker)
+    seen = {}
+
+    def run(argv, **options):
+        seen.update(options, argv=argv)
+        return SimpleNamespace(stdout='{"problem": null, "checked_at": "now"}')
+    monkeypatch.setattr(model.subprocess, 'run', run)
+    assert model.read_as_core(root)['checked_at'] == 'now'
+    assert (seen['user'], seen['group'], seen['extra_groups']) == (11, 12, [13])
+    assert seen['env'] == {'PATH': '/usr/local/bin:/usr/bin:/bin', 'BOB_LANE_ROOT': str(root),
+        'BOB_EXECUTION_BOUNDARY': 'worker', 'BOB_SERVICE_ROLE': 'core', 'BOB_SETTINGS_ID': 'fake-id'}
 
 
 async def test_catalog_definitions_and_workflow_bindings_have_identity_and_family(runtime, monkeypatch):

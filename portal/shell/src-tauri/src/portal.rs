@@ -178,6 +178,7 @@ pub const PORTAL_COMMANDS: &[&str] = &[
     "portal_projects_delete",
     "portal_projects_restore",
     "portal_projects_board",
+    "portal_projects_merge",
     "portal_tasks_list",
     "portal_calendar_list",
     "portal_calendar_run",
@@ -832,7 +833,7 @@ fn is_write_op(op: &str) -> bool {
             | "conversations.waking.timer.cancel"
             | "conversations.assign_project"
             | "approvals.decide"
-            | "projects.board" | "work.import" | "work.undo"
+            | "projects.board" | "projects.merge" | "work.import" | "work.undo"
             | "tasks.create" | "tasks.change" | "tasks.delete"
             | "calendar.create" | "calendar.change" | "calendar.delete" | "calendar.run"
             | "library.create" | "library.change" | "library.delete" | "library.picture_set"
@@ -1131,6 +1132,24 @@ fn read_settings_document(root: &Path) -> Result<Value, String> {
 
 pub(crate) fn connected_to_this_pc() -> Result<bool, String> {
     Ok(read_connection(&data_root())?.mode == "this_pc")
+}
+
+/// The server entry this app is connected to, or None for "Bob on this PC".
+pub(crate) fn server_identity() -> Result<Option<Value>, String> {
+    let connection = read_connection(&data_root())?;
+    if connection.mode == "this_pc" || connection.require_server().is_err() { return Ok(None); }
+    Ok(Some(json!({"user": connection.user, "host": connection.host, "broker": connection.broker})))
+}
+
+/// Who the server said is signed in, at the last hello.
+static SIGNED_IN: Mutex<String> = Mutex::new(String::new());
+fn signed_in(hello: &Value) {
+    *SIGNED_IN.lock().unwrap_or_else(|e| e.into_inner()) = hello["identity"]["sub"].as_str().unwrap_or_default().into();
+}
+/// This person on this Bob. What a website saved for one is never there for another.
+pub(crate) fn person() -> String {
+    let place = read_connection(&data_root()).map(|c| [c.mode, c.user, c.host, c.broker, c.lane].join("\n")).unwrap_or_default();
+    format!("{place}\n{}", SIGNED_IN.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 pub(crate) fn local_model_lane() -> Result<String, String> {
@@ -1653,6 +1672,8 @@ pub struct PortalState {
     /// 3863271). Held across the spawn AND the ping probe, so a waiter reuses
     /// the link the first caller proved live instead of creating a second one.
     spawn: Mutex<()>,
+    /// The one that is being tried now, under that guard.
+    trying: Mutex<Option<Arc<Link>>>,
     closed: AtomicBool,
 }
 
@@ -1673,13 +1694,22 @@ impl PortalState {
         if let Ok(mut slot)=self.link.lock(){if slot.as_ref().is_some_and(|old|Arc::ptr_eq(old,&link)){*slot=None;}}
         self.link_for(true,false).and_then(|next|next.call("hello",json!({}),false)).is_ok()
     }
-    #[cfg(windows)]
     pub(crate) fn pc_has_live_link(&self) -> bool {
+        #[cfg(test)]
+        if std::env::var_os("BOB_PC_TEST_DOOR").is_some() { return true; }
         self.link.lock().is_ok_and(|slot| slot.as_ref().is_some_and(|link| !link.is_dead()))
     }
     pub(crate) fn pc_call(&self,op:&str,args:Value,write:bool)->Reply{
         if !matches!(op,"pc.pending"|"pc.claim"|"pc.receipt"|"pc.end"){return Err(bad("No PC approval operation exists in the broker"));}
+        #[cfg(test)]
+        if let Some(answer)=crate::pc_link::engine::door(op,&args){return answer;}
         self.link_for(false,write)?.call(op,args,false)
+    }
+    /// The list of PC steps changed: the window looks again at once.
+    pub(crate) fn pc_changed(&self) {
+        if let Some(app) = self.app.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            let _ = app.emit("pc://changed", ());
+        }
     }
     pub fn attach(&self, app: &AppHandle) {
         let mut slot = self.app.lock().unwrap_or_else(|e| e.into_inner());
@@ -1761,13 +1791,14 @@ impl PortalState {
         };
         let mut last: Option<String> = None;
         for (target, command) in attempts {
+            if self.closed.load(Ordering::SeqCst) { break; }
             #[cfg(all(windows, not(test)))]
             if connection.mode == "this_pc" {
                 if let Err(error) = open_runtime_session(&command) { last = Some(error); continue; }
             }
             let sink = self.sink()?;
             match Link::spawn_argv(&command.program, &command.args, &target, &command.context, &root, sink, DEADLINE, LONG_DEADLINE) {
-                Ok(link) => match link.call("ping", json!({}), false) {
+                Ok(link) => match self.try_link(&link) {
                     Ok(_) => {
                         // The app accepts this link now: from here on its death
                         // must reach the window (R7-1).
@@ -1808,11 +1839,23 @@ impl PortalState {
         Err(last)
     }
 
+    /// The first answer of a new link. Closing Bob gives it up.
+    fn try_link(&self, link: &Arc<Link>) -> Reply {
+        *self.trying.lock().unwrap_or_else(|e| e.into_inner()) = Some(link.clone());
+        if self.closed.load(Ordering::SeqCst) { link.shutdown(); }
+        let answer = link.call("ping", json!({}), false);
+        self.trying.lock().unwrap_or_else(|e| e.into_inner()).take();
+        answer
+    }
+
     /// Permanent window teardown, serialized with startup so a pending IPC
     /// cannot leave a newly spawned transport behind after destruction.
     pub fn close(&self) {
-        let _guard = self.spawn.lock().unwrap_or_else(|e| e.into_inner());
         self.closed.store(true, Ordering::SeqCst);
+        // Without a network an attempt takes long, and the window would stand still until it ends.
+        let trying = self.trying.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(link) = trying { link.shutdown(); }
+        let _guard = self.spawn.lock().unwrap_or_else(|e| e.into_inner());
         self.shutdown();
     }
 
@@ -2047,11 +2090,12 @@ fn op_for(command: &str) -> Option<(&'static str, bool, &'static [&'static str])
             &["approval_id", "decision", "edit_content"],
         ),
         "portal_projects" => ("projects.list", true, &["limit", "offset", "q", "known", "archived"]),
-        "portal_projects_create" => ("projects.create", true, &["id", "name", "description", "instructions", "default_face_id", "default_backend", "board_column"]),
-        "portal_projects_update" => ("projects.update", true, &["id", "name", "description", "instructions", "default_face_id", "default_backend"]),
+        "portal_projects_create" => ("projects.create", true, &["id", "name", "description", "instructions", "priority", "default_face_id", "default_backend", "board_column"]),
+        "portal_projects_update" => ("projects.update", true, &["id", "name", "description", "instructions", "priority", "default_face_id", "default_backend"]),
         "portal_projects_delete" => ("projects.delete", true, &["id"]),
         "portal_projects_restore" => ("projects.restore", true, &["id"]),
         "portal_projects_board" => ("projects.board", true, &["id", "column", "before_id"]),
+        "portal_projects_merge" => ("projects.merge", true, &["id", "into", "name", "description", "instructions", "priority"]),
         "portal_tasks_list" => ("tasks.list", true, &["q", "project_id", "done", "limit", "offset", "known"]),
         "portal_calendar_list" => ("calendar.list", true, &["from", "to", "zone", "kind", "limit", "offset", "known"]),
         "portal_calendar_run" => ("calendar.run", true, &["id", "date", "run_id"]),
@@ -2069,8 +2113,8 @@ fn op_for(command: &str) -> Option<(&'static str, bool, &'static [&'static str])
         "portal_calendar_create" => ("calendar.create", true, &["id", "project_id", "conversation_id", "title", "notes", "start", "zone", "who", "agent", "minutes", "repeat", "every", "until", "remind"]),
         "portal_calendar_change" => ("calendar.change", true, &["id", "project_id", "conversation_id", "title", "notes", "start", "zone", "who", "agent", "minutes", "repeat", "every", "until", "remind", "revision"]),
         "portal_calendar_delete" => ("calendar.delete", true, &["id"]),
-        "portal_library_create" => ("library.create", true, &["id", "name", "kind", "status", "summary", "icon", "project_id", "has_command", "used_at"]),
-        "portal_library_change" => ("library.change", true, &["id", "name", "kind", "status", "summary", "icon", "project_id", "has_command", "used_at", "revision"]),
+        "portal_library_create" => ("library.create", true, &["id", "name", "kind", "status", "summary", "icon", "project_id", "has_command", "used_at", "url"]),
+        "portal_library_change" => ("library.change", true, &["id", "name", "kind", "status", "summary", "icon", "project_id", "has_command", "used_at", "url", "saved", "revision"]),
         "portal_library_delete" => ("library.delete", true, &["id"]),
         "portal_project_get" => ("projects.get", false, &["id", "full", "known"]),
         "portal_memory_status" => ("memory.status", false, &[]),
@@ -2414,7 +2458,6 @@ fn validate_builder_payload(op: &str, args: &Value) -> Result<(), String> {
 }
 
 const BUILDER_PREVIEW_CAP: usize = 5 * 1024 * 1024;
-const RUNNABLE_EXTERNAL_PREVIEW_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; connect-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src 'none'; media-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
 fn builder_decode_base64(text: &str) -> Result<Vec<u8>, String> {
     if text.len() > BUILDER_PREVIEW_CAP.div_ceil(3) * 4 || text.len() % 4 != 0 { return Err(bad("invalid preview encoding")); }
@@ -2439,25 +2482,8 @@ fn builder_decode_base64(text: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn builder_html_escape(value: &str) -> String {
-    value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#39;")
-}
-
-// Only viewer extensions can reach an OS handler (HTML is sandbox-wrapped). Caller bytes, filenames,
+// Only viewer extensions can reach an OS handler; web pages open in Bob's own window. Caller bytes, filenames,
 // local paths and executable extensions are never accepted through native IPC.
-// Installed before any document scripts, with separate stores for each frame/tab.
-const PREVIEW_STORAGE_SHIM: &str = r#"<script>(function(){for(const name of ['localStorage','sessionStorage']){try{const s=window[name];s.setItem('__bob_probe__','1');s.removeItem('__bob_probe__');continue;}catch(_){}const data=new Map();const api={getItem:k=>data.has(String(k))?data.get(String(k)):null,setItem:(k,v)=>{data.set(String(k),String(v));},removeItem:k=>{data.delete(String(k));},clear:()=>data.clear(),key:i=>Array.from(data.keys())[Number(i)]??null,get length(){return data.size;}};const store=new Proxy(api,{get:(o,k)=>k in o?Reflect.get(o,k):data.get(String(k)),set:(o,k,v)=>{data.set(String(k),String(v));return true;},deleteProperty:(o,k)=>data.delete(String(k))||true,ownKeys:()=>Array.from(data.keys()),getOwnPropertyDescriptor:(o,k)=>data.has(String(k))?{configurable:true,enumerable:true,value:data.get(String(k)),writable:true}:undefined});Object.defineProperty(window,name,{value:store,configurable:true});}})();</script>"#;
-fn builder_external_html(text: &str) -> String {
-    let csp = builder_html_escape(RUNNABLE_EXTERNAL_PREVIEW_CSP);
-    // Keep an initial doctype ahead of the shim so standards mode is preserved.
-    let trimmed = text.trim_start();
-    let at = if trimmed.to_ascii_lowercase().starts_with("<!doctype") {
-        trimmed.find('>').map(|i| text.len() - trimmed.len() + i + 1).unwrap_or(0)
-    } else { 0 };
-    let framed = format!("{}{}{}", &text[..at], PREVIEW_STORAGE_SHIM, &text[at..]);
-    format!("<!doctype html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\"><title>BoB workspace preview</title></head><body><p>Preview: scripts, forms and dialogs run here. Nothing the page saves is kept after this tab closes, and it has no network access.</p><iframe title=\"Workspace preview\" sandbox=\"allow-scripts allow-forms allow-modals\" referrerpolicy=\"no-referrer\" style=\"width:100%;height:90vh;border:0\" srcdoc=\"{}\"></iframe></body></html>", builder_html_escape(&framed))
-}
-
 fn builder_temp_content(preview: &Value, requested: &str) -> Result<(String, Vec<u8>), String> {
     if preview["path"].as_str() != Some(requested) || preview["truncated"] != false { return Err(bad("preview changed or is truncated")); }
     let encoded = preview["bytes_b64"].as_str().ok_or_else(|| bad("preview bytes unavailable"))?;
@@ -2472,17 +2498,13 @@ fn builder_temp_content(preview: &Value, requested: &str) -> Result<(String, Vec
         _ => None,
     };
     if let Some(extension) = image { return Ok((extension.to_string(), bytes)); }
-    if !(mime.starts_with("text/") || matches!(mime, "application/json" | "application/xml" | "application/javascript")) { return Err(bad("unsupported preview type")); }
+    if mime == "text/html" || !(mime.starts_with("text/") || matches!(mime, "application/json" | "application/xml" | "application/javascript")) { return Err(bad("unsupported preview type")); }
     let text = String::from_utf8(bytes).map_err(|_| bad("preview is not UTF-8 text"))?;
-    if mime == "text/html" {
-        let html = builder_external_html(&text);
-        return Ok(("html".into(), html.into_bytes()));
-    }
     Ok(("txt".into(), text.into_bytes()))
 }
 
 fn write_builder_temp(extension: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-    if !["txt", "html", "png", "jpg", "gif", "webp"].contains(&extension) || bytes.len() > BUILDER_PREVIEW_CAP * 6 { return Err(bad("invalid preview copy")); }
+    if !["txt", "png", "jpg", "gif", "webp"].contains(&extension) || bytes.len() > BUILDER_PREVIEW_CAP { return Err(bad("invalid preview copy")); }
     // UUID directory + create_new prevents pre-existing files/symlinks from
     // redirecting this write. No user-supplied path components are used.
     let dir = std::env::temp_dir().join(format!("bob-builder-preview-{}", uuid::Uuid::new_v4()));
@@ -2493,19 +2515,20 @@ fn write_builder_temp(extension: &str, bytes: &[u8]) -> Result<PathBuf, String> 
     Ok(path)
 }
 
-fn open_builder_temp(path: &Path) -> Result<(), String> {
+/// A file or web address in the program this PC uses for it.
+pub(crate) fn open_outside(target: &std::ffi::OsStr) -> Result<(), String> {
     #[cfg(windows)] {
         use std::os::windows::ffi::OsStrExt;
         use std::ffi::c_void;
         #[link(name = "shell32")]
         extern "system" { fn ShellExecuteW(hwnd: *mut c_void, operation: *const u16, file: *const u16, parameters: *const u16, directory: *const u16, show: i32) -> *mut c_void; }
-        let file: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let file: Vec<u16> = target.encode_wide().chain(Some(0)).collect();
         let operation: Vec<u16> = "open".encode_utf16().chain(Some(0)).collect();
         let result = unsafe { ShellExecuteW(std::ptr::null_mut(), operation.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), 1) };
         if result as isize <= 32 { return Err(bad("default preview handler unavailable")); }
     }
     #[cfg(not(windows))] {
-        Command::new("xdg-open").arg(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|_| bad("default preview handler unavailable"))?;
+        Command::new("xdg-open").arg(target).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|_| bad("default preview handler unavailable"))?;
     }
     Ok(())
 }
@@ -2520,7 +2543,7 @@ fn normalize(command: &str, raw: Value) -> Result<(&'static str, bool, Value), S
     // Null clears a field (including a link or reminder). Keep it distinct
     // from an omitted PATCH field, and keep imported IDs exactly as written.
     if op.starts_with("tasks.") || op.starts_with("calendar.") || op.starts_with("library.")
-        || matches!(op, "projects.create" | "projects.update" | "projects.delete" | "projects.restore" | "projects.board"
+        || matches!(op, "projects.create" | "projects.update" | "projects.delete" | "projects.restore" | "projects.board" | "projects.merge"
             | "work.import" | "work.undo" | "today" | "decided.list" | "decided.open") {
         let fields = raw.as_object().ok_or_else(|| bad("Check the item."))?;
         if fields.keys().any(|k| !keys.contains(&k.as_str())) {
@@ -2528,7 +2551,7 @@ fn normalize(command: &str, raw: Value) -> Result<(&'static str, bool, Value), S
         }
         if op == "decided.open" {
             let valid = raw["id"].as_str().and_then(|s| s.split_once(':')).is_some_and(|(kind, id)|
-                matches!(kind, "approval" | "builder" | "question" | "job") && (1..=80).contains(&id.chars().count()));
+                matches!(kind, "approval" | "builder" | "question" | "job" | "pc") && (1..=80).contains(&id.chars().count()));
             if !valid { return Err(bad("Choose a decision.")); }
         } else if keys.contains(&"id") && !raw["id"].as_str().is_some_and(|s| (1..=80).contains(&s.chars().count())) {
             return Err(bad("Choose an item."));
@@ -3228,11 +3251,11 @@ fn targeted_stop(id: &str, result: Reply, revoke: impl FnOnce(&str)) -> Reply {
 }
 
 pub fn dispatch(state: &PortalState, app: &AppHandle, command: &str, args: Value) -> Reply {
-    if matches!(command,"portal_owner_logout_v2"|"portal_owner_lock_v2"|"portal_connection_set"|"portal_auth_change_password_v2") {crate::pc::revoke_all();}
+    if matches!(command,"portal_owner_logout_v2"|"portal_owner_lock_v2"|"portal_connection_set"|"portal_auth_change_password_v2") {crate::pc::revoke_all();if command!="portal_owner_lock_v2"{crate::pc_link::end_yolo();}}
     if (command == "portal_stop" && args.get("request_id").is_none())
         || matches!(command, "portal_builder_task_end_v2" | "portal_builder_mode_set_v2") {
         if let Some(id)=args["conversation_id"].as_str(){crate::pc::revoke_conversation(id);}
-        else if command=="portal_stop"{crate::pc::revoke_all();}
+        else if command=="portal_stop"{crate::pc::revoke_all();if crate::pc_link::is_on(){crate::pc_link::stop(None);}}
     }
     if !PORTAL_COMMANDS.contains(&command) {
         return Err(error_json(
@@ -3283,6 +3306,7 @@ pub fn dispatch(state: &PortalState, app: &AppHandle, command: &str, args: Value
             let link = state.link_for(true, false)?;
             return link
                 .call("hello", json!({}), false)
+                .inspect(signed_in)
                 .map(|value| json!({"target": link.target, "hello": value}));
         }
         _ => {}
@@ -3336,7 +3360,7 @@ pub fn dispatch(state: &PortalState, app: &AppHandle, command: &str, args: Value
         let preview = state.link_for(false, false)?.call(op, payload.clone(), false)?;
         let (extension, bytes) = builder_temp_content(&preview, payload["path"].as_str().unwrap())?;
         let path = write_builder_temp(&extension, &bytes)?;
-        open_builder_temp(&path)?;
+        open_outside(path.as_os_str())?;
         return Ok(json!({"opened":true}));
     }
     if op == "auth.change_password" {
@@ -3360,6 +3384,7 @@ pub fn dispatch(state: &PortalState, app: &AppHandle, command: &str, args: Value
     if matches!(op, "policy.get" | "policy.set") {
         return link.call(op, payload, long).and_then(|value| policy_result(value, op == "policy.set"));
     }
+    if op == "hello" { return link.call(op, payload, long).inspect(signed_in); }
     link.call(op, payload, long)
 }
 #[cfg(test)]
@@ -3612,11 +3637,8 @@ mod tests {
         assert_eq!(builder_temp_content(&preview("text/plain", "TVouLi4=", 5), "run.exe").unwrap().0, "txt");
         assert!(builder_temp_content(&preview("application/octet-stream", "TVouLi4=", 5), "run.exe").is_err());
         assert!(builder_temp_content(&preview("image/png", "TVouLi4=", 5), "run.exe").is_err());
-        let html = builder_temp_content(&preview("text/html", "PHNjcmlwdD4=", 8), "run.exe").unwrap();
-        assert_eq!(html.0, "html");
-        let content = String::from_utf8(html.1).unwrap();
-        assert!(content.contains("sandbox=\"allow-scripts allow-forms allow-modals\"")); assert!(content.contains("frame-src &#39;none&#39;"));
-        assert!(!content.contains("<script>")); assert!(content.contains("&lt;script&gt;"));
+        // A web page opens in Bob's window, never as a file in the browser.
+        assert!(builder_temp_content(&preview("text/html", "PHNjcmlwdD4=", 8), "run.exe").is_err());
         let mut invalid = preview("text/plain", "aGk=", 2); invalid["truncated"] = json!(true); assert!(builder_temp_content(&invalid, "run.exe").is_err());
         assert!(builder_temp_content(&preview("text/plain", "aGk=", 3), "run.exe").is_err());
         assert!(builder_temp_content(&preview("text/plain", "aGk=", 2), "other").is_err());
@@ -3629,26 +3651,13 @@ mod tests {
         assert!(MAX_REPLY > BUILDER_PREVIEW_CAP.div_ceil(3)*4);
     }
 
-
     #[test]
-    fn external_preview_script_sandbox_csp_and_attribute_escape() {
-        let page = "\"><script>parent.document.body.innerHTML='escaped'</script><img onerror=\"alert(1)\" src=\"x\">&";
-        let html = builder_external_html(page);
-        assert!(html.contains("sandbox=\"allow-scripts allow-forms allow-modals\""));
-        assert!(html.contains("referrerpolicy=\"no-referrer\""));
-        assert!(!html.contains("allow-same-origin"));
-        assert!(!html.contains("<script"));
-        assert!(html.contains(&builder_html_escape(PREVIEW_STORAGE_SHIM)));
-        assert!(html.find(&builder_html_escape(PREVIEW_STORAGE_SHIM)).unwrap() < html.find(&builder_html_escape(page)).unwrap());
-        for token in ["allow-popups", "allow-downloads", "allow-top-navigation"] { assert!(!html.contains(token)); }
-        assert!(html.contains("&quot;&gt;&lt;script&gt;"));
-        assert!(html.contains("&amp;"));
-        for directive in ["default-src 'none'", "script-src 'unsafe-inline'", "connect-src 'none'", "img-src data:", "style-src 'unsafe-inline'", "font-src 'none'", "media-src 'none'", "frame-src 'none'", "object-src 'none'", "base-uri 'none'", "form-action 'none'"] {
-            assert!(html.contains(&builder_html_escape(directive)), "{directive}");
-        }
-        assert_eq!(RUNNABLE_EXTERNAL_PREVIEW_CSP, "default-src 'none'; script-src 'unsafe-inline'; connect-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src 'none'; media-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'");
-        assert!(builder_external_html("<!doctype html><html><script>localStorage.x=1</script>").contains("&lt;!doctype html&gt;&lt;script&gt;"));
-        assert_eq!(RUNNABLE_EXTERNAL_PREVIEW_CSP.split(';').count(), 11);
+    fn what_websites_saved_belongs_to_who_is_signed_in() {
+        let who = |hello: Value| { signed_in(&hello); person() };
+        let sam = who(json!({"identity": {"sub": "sam"}}));
+        assert!(sam.ends_with("\nsam"));
+        assert_ne!(who(json!({"identity": {"sub": "robin"}})), sam);
+        assert!(who(json!({"identity": {}})).ends_with('\n'), "nobody is not the last one");
     }
 
     #[test]
@@ -4477,6 +4486,21 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn closing_does_not_wait_for_a_connection_that_does_not_come() {
+        let state = Arc::new(PortalState::default());
+        let silent = || Link::spawn_argv("sleep", &["60".into()], "silent", "", &double_dir("silent"), sink_channel().0, Duration::from_secs(20), Duration::from_secs(20)).unwrap();
+        let (trying, link) = (state.clone(), silent());
+        let attempt = std::thread::spawn(move || { let _one = trying.spawn.lock().unwrap(); trying.try_link(&link) });
+        while state.trying.lock().unwrap().is_none() { std::thread::sleep(Duration::from_millis(5)); }
+        let began = Instant::now();
+        state.close();
+        assert!(attempt.join().unwrap().is_err());
+        assert!(state.try_link(&silent()).is_err(), "nor for one that begins after it");
+        assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn linux_data_root_prefers_absolute_xdg_and_falls_back_to_home() {
         assert_eq!(unix_data_root(Some("/private/xdg".into()), Some("/home/owner".into())), PathBuf::from("/private/xdg/bob-portal"));
         for xdg in [None, Some("relative".into()), Some("".into())] {
@@ -4595,7 +4619,7 @@ mod tests {
             count += 1;
         }
         let includes_open = examples["routes"].as_array().unwrap().iter().any(|r| r["op"] == "decided.open");
-        assert_eq!(count, 36 + usize::from(includes_open));
+        assert_eq!(count, 40 + usize::from(includes_open));
         let query = json!({"id":"question:q-12", "known":"previous"});
         let (op, _, args) = normalize("portal_decided_open", query.clone()).unwrap();
         assert_eq!(op, "decided.open");
@@ -4603,6 +4627,7 @@ mod tests {
         assert_eq!(args, query);
         assert!(PORTAL_COMMANDS.contains(&"portal_decided_open"));
         assert!(normalize("portal_decided_open", json!({"id":"question:"})).is_err());
+        assert!(normalize("portal_decided_open", json!({"id":"pc:0123456789abcdef0123456789abcdef"})).is_ok());
         let patch = json!({"id":"a","due":null,"project_id":null,"revision":12});
         assert_eq!(normalize("portal_tasks_change", patch.clone()).unwrap().2, patch);
         assert!(normalize("portal_work_import", json!({"library":[{"command":"private"}]})).is_err());

@@ -33,26 +33,30 @@ import java.util.Base64
         if (action.isNotBlank()) LinkButton(action,click)
     }
 }
-private fun RowData.openLabel() = when (str("opens")) {
-    "anywhere" -> "Open"
-    "pc" -> "Opens on your PC"
+private fun RowData.openLabel() = when {
+    opens() -> "Open"
+    str("opens") == "pc" -> "Opens on your PC"
     else -> "Nothing to open yet"
 }
 @Composable private fun Cover(w: WorkStore,app: RowData,width: Dp) {
     val sha = app.str("picture_sha256")
     val path = "/library/${pathId(app.str("id"))}/picture"
     val connected = w.client.connected()
-    val picture by produceState<android.graphics.Bitmap?>(null,path,sha,connected) {
+    val picture by key(path,sha) { produceState<android.graphics.Bitmap?>(null,connected) {
         if (sha.isEmpty()) return@produceState
         val data = w.picture(path,sha)
         if (data != null) value = withContext(Dispatchers.Default) {
             runCatching { val bytes = Base64.getDecoder().decode(data.str("bytes_b64")); decodePicture(bytes,512) }.getOrNull()
         }
-    }
+    } }
     Box(Modifier.width(width).aspectRatio(118f/141).clip(MaterialTheme.shapes.large)
         .background(style.color("raised")).border(1.dp,style.color("line"),MaterialTheme.shapes.large),contentAlignment = Alignment.Center) {
-        picture?.let { Image(it.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale = ContentScale.Crop) }
-            ?: Text(app.str("name").take(2).uppercase(),color = style.muted,style = MaterialTheme.typography.titleMedium)
+        // The whole width of the page. A tall one shows its top, a wide one stands in the middle, clear of the round corners.
+        picture?.let {
+            val tall = it.width*141 <= it.height*118
+            Image(it.asImageBitmap(),null,Modifier.fillMaxSize(),if (tall) Alignment.TopCenter else Alignment.Center,ContentScale.FillWidth)
+        }
+            ?: Glyph(app.str("icon").ifBlank { "window" },style.muted,minOf(width / 2,34.dp))
     }
 }
 @Composable fun ProjectPage(session: Session,p: RowData,agents: List<Agent>,tasks: List<RowData>,go: (String) -> Unit) {
@@ -76,20 +80,24 @@ private fun RowData.openLabel() = when (str("opens")) {
                 Column(Modifier.weight(1f)) {
                     if (p.dueDate(true).isNotEmpty()) Small(p.dueDate(true),color = if (p.dueDate().startsWith("Late")) s.color("danger") else s.muted)
                     if (all.isNotEmpty()) Small("${all.size-open.size} of ${all.size} tasks done")
+                    if (!write && p.priorityWords().isNotEmpty()) Small(p.priorityWords())
                 }
             }
+            if (write) PriorityRow(w,p)
         }
         if (p.needs()) item { LinkButton("Needs you") { w.requestFor(session,p,go) } }
         if (app.isNotEmpty()) item {
+            val open = rememberOpener(w)
             Panel {
                 Row(verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Cover(w,app,44.dp)
                     Column(Modifier.weight(1f)) {
                         Text(app.str("name"),fontWeight = FontWeight.Medium)
-                        Small(if (app.str("opens")=="anywhere") "App" else app.openLabel())
+                        Small(if (app.isSite()) siteName(app.str("url")) else if (app.opens()) "App" else app.openLabel())
                     }
-                    if (app.str("opens")=="anywhere" && online) Choice("Open",false) { w.preview = app }
+                    if (app.opens() && (online || app.isSite() || w.typed[app.id()]!=null)) Choice("Open",false,touch = Phone.tap) { open(app) }
                 }
+                FoundAddress(w,app)
             }
         }
         if (all.isEmpty()) item {
@@ -141,7 +149,14 @@ private fun RowData.openLabel() = when (str("opens")) {
         Row(Modifier.padding(horizontal = 16.dp).horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (k in listOf("all")+labels) Choice(if (k=="all") "All" else s.word("library.$k").removeSuffix(" to Bob"),filter==k) { filter = k }
         }
-        key(filter) {
+        if (filter in listOf("all","apps")) w.typed.deleted.take(3).forEach { key(it.id) { DeletedApp(w,it) } }
+        // The app that was opened last comes first. The row shows it.
+        val row = rememberLazyListState()
+        val first = apps.firstOrNull()?.id().orEmpty()
+        var shown by rememberSaveable { mutableStateOf(first) }
+        LaunchedEffect(first) { if (first != shown) { row.scrollToItem(0); shown = first } }
+        key(filter) { BoxWithConstraints {
+            val room = maxWidth - 32.dp
             LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp)) {
                 fun group(k: String,size: Int) {
                     item { Section(s.word("library.$k"),if (filter=="all" && size>0) "All $size" else "") { filter = k } }
@@ -150,17 +165,15 @@ private fun RowData.openLabel() = when (str("opens")) {
                 if (filter in listOf("all","apps")) {
                     group("apps",apps.size)
                     if (filter=="apps") {
-                        val count = if (s.text.large) 2 else 3
+                        val count = tilesAcross(room.value,s.text.large)
+                        val width = (room-10.dp*(count-1))/count
                         items(apps.chunked(count)) { row ->
-                            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                                val width = (maxWidth-10.dp*(count-1))/count
-                                Row(Modifier.padding(bottom = 10.dp),horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    row.forEach { AppTile(session,it,width,connected,go) }
-                                }
+                            Row(Modifier.padding(bottom = 10.dp),horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                row.forEach { AppTile(session,it,width,connected,go) }
                             }
                         }
                     } else item {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        LazyRow(state = row,horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             items(apps,key = { it.id() }) { AppTile(session,it,118.dp,connected,go) }
                         }
                     }
@@ -202,16 +215,24 @@ private fun RowData.openLabel() = when (str("opens")) {
                     if (write) item { LinkButton("+ Add a project") { w.edit("projects") } }
                 }
             }
-        }
+        } }
     }
 }
 
+/** Three in a row on a phone, two with large text, and more of the same size where there is room. */
+internal fun tilesAcross(room: Float, large: Boolean) = maxOf(if (large) 2 else 3,((room+10)/(if (large) 180 else 150)).toInt())
 @Composable private fun AppTile(session: Session,app: RowData,width: Dp,connected: Boolean,go: (String) -> Unit) {
     val w = session.client.work
-    Column(Modifier.width(width).clickable(enabled = connected || app.needs()) {
+    val open = rememberOpener(w)
+    val sites = rememberSites(w.client)
+    // A website needs only the internet, and a page that was open before is also on this device.
+    val enabled = connected || app.needs() || app.isSite() || w.typed[app.id()]!=null
+    Column(Modifier.width(width).combinedClickable(enabled = enabled,
+        onLongClickLabel = "More about this app",onLongClick = if (app.knowsPages()) ({ w.about = app }) else null) {
         when {
             app.needs() -> w.requestFor(session,app,go)
-            app.str("opens")=="anywhere" -> w.preview = app
+            app.opens() -> open(app)
+            app.knowsPages() -> w.about = app
             else -> w.message = app.openLabel()
         }
     }) {
@@ -220,9 +241,58 @@ private fun RowData.openLabel() = when (str("opens")) {
         Tiny(when {
             app.needs() -> "Needs you"
             app.obj("activity").str("is")=="working" -> "Being changed"
-            app.str("opens")!="anywhere" -> app.openLabel()
+            !app.opens() -> if (app.str("found_url").isNotBlank()) "Has a web address" else app.openLabel()
+            app.isSite() && sites.inBrowser(app.id()) -> "In your browser"
             app.time("used_at")>0 -> "Used " + clockText(app.time("used_at"))
+            app.isSite() -> siteName(app.str("url"))
             else -> "Ready"
         })
+    }
+}
+
+/** It is not in the list any more, but this device still has something that was typed in it. */
+@Composable private fun DeletedApp(w: WorkStore, page: Typed) {
+    var ask by rememberSaveable(page.id) { mutableStateOf(false) }
+    Small("“${page.name}” was deleted. What you typed is still on this device.",Modifier.padding(horizontal = 16.dp).padding(top = 10.dp),style.ink)
+    FlowRow(Modifier.padding(start = 4.dp)) {
+        LinkButton("Show") { w.preview = row("id" to page.id,"name" to page.name) }
+        LinkButton("Throw away") { ask = true }
+    }
+    if (ask) AlertDialog(onDismissRequest = { ask = false },title = { Text("Throw away your text?") },
+        text = { Text("What you typed in “${page.name}” and Bob does not have yet is then gone.") },
+        confirmButton = { LinkButton("Throw away") { ask = false; w.typed.drop(page.id) } },
+        dismissButton = { LinkButton("Cancel") { ask = false } })
+}
+/** An older record: the link stands only in its text. */
+@Composable private fun FoundAddress(w: WorkStore, app: RowData) {
+    val found = app.str("found_url")
+    if (found.isBlank() || app.opens()) return
+    Small("This app has a web address in its text: ${siteName(found)}")
+    if (w.canWrite()) Box(Modifier.offset(x = (-12).dp)) {
+        LinkButton("Use this address") {
+            w.about = null
+            w.change("/library/${pathId(app.id())}","PATCH",row("url" to found,"revision" to app["revision"]),"${app.str("name")} opens ${siteName(found)} now")
+        }
+    }
+}
+@Composable fun AppSheet(w: WorkStore, app: RowData, go: (String) -> Unit) {
+    val open = rememberOpener(w)
+    val sites = rememberSites(w.client)
+    val close = { w.about = null }
+    val browser = sites.inBrowser(app.id())
+    Sheet(app.str("name"),close,if (app.isSite()) siteName(app.str("url")) else "") {
+        if (app.str("summary").isNotBlank()) Text(app.str("summary"))
+        if (!app.opens() && app.str("found_url").isBlank())
+            Small(if (app.str("opens")=="pc") "This app opens on your PC." else "This app has no page and no web address yet.")
+        FoundAddress(w,app)
+        if (app.isSite()) FlowRow(Modifier.padding(vertical = 6.dp),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Choice("Opens in Bob",!browser,touch = Phone.tap) { sites.inBrowser(app.id(),false) }
+            Choice("Opens in my browser",browser,touch = Phone.tap) { sites.inBrowser(app.id(),true) }
+        }
+        FlowRow(Modifier.offset(x = (-12).dp)) {
+            if (app.opens()) LinkButton("Open") { close(); open(app) }
+            if (w.canWrite()) LinkButton("Edit") { close(); w.edit("library",app) }
+            if (app.str("project_id").isNotBlank()) LinkButton("Open project") { close(); go("project:" + app.str("project_id")) }
+        }
     }
 }

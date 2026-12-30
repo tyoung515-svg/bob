@@ -170,6 +170,8 @@ async def test_every_card_same_sentences_and_no_buttons(phone,item,monkeypatch):
     monkeypatch.setattr(phone_cards.time,'time',lambda:1000)
     phone.pair()
     phone.transport.announcer.recovering=False
+    if item['kind']=='builder' and item['data'].get('status'):  # Only a card that was asked here is told of later.
+        await phone.transport.announcer.deliver(1,{**item,'data':{'summary':item['data']['summary'],'status':'pending'}})
     await phone.transport.announcer.deliver(1,item)
     assert phone.messages[-1].text==describe(item,prefix='!'), 'Discord card changed shared sentences'
     assert phone.transport.announcer.buttons is False, 'Discord registered buttons'

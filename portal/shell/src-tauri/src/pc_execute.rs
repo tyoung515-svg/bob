@@ -1,4 +1,4 @@
-//! Windows effects, called only after a native claim and local permission check.
+//! Effects on this PC, called only after a native claim and local permission check.
 use crate::{
     pc_policy::{checked_path, in_root},
     pc_sign::digest,
@@ -58,7 +58,16 @@ fn read_file_capped(path: &Path, cap: usize) -> Result<Vec<u8>, String> {
         use std::os::windows::fs::OpenOptionsExt;
         options.custom_flags(0x00200000).share_mode(1);
     }
+    #[cfg(unix)]
+    {
+        // A pipe would hold this step, and Stop with it, until somebody writes to it.
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
     let mut file = options.open(path).map_err(|_| "File could not be opened")?;
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return Err("This is not an ordinary file (a folder, pipe, socket or device), so it cannot be read".into());
+    }
     #[cfg(windows)]
     {
         use std::os::windows::io::AsRawHandle;
@@ -110,6 +119,10 @@ fn replace(source: &Path, target: &Path) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
+        // The new file keeps the mode of the old one (a script stays runnable).
+        if let Ok(meta) = fs::metadata(target) {
+            let _ = fs::set_permissions(source, meta.permissions());
+        }
         fs::rename(source, target).map_err(|_| "Atomic replacement failed".into())
     }
 }
@@ -159,6 +172,8 @@ fn perform(
             if !in_root(&path, root) {
                 return Err("Open is outside the native task folder".into());
             }
+            // Windows would look for a program with a similar name.
+            if !path.exists() { return Err("This file or folder is not there".into()); }
         }
         #[cfg(windows)]
         {
@@ -187,12 +202,13 @@ fn perform(
         }
         #[cfg(not(windows))]
         {
-            return Err("PC opens require Windows".into());
+            hand_over("xdg-open", &[raw]).map_err(|missing| if missing { "This PC has no program to open files with (xdg-open)" } else { "No program on this PC could open this" })?;
+            return Ok(json!({"status":"done","detail":"Handed to the default app of this PC. Whether it shows correctly was not checked."}));
         }
     }
     let raw = args[if operation == "pc.run" { "cwd" } else { "path" }]
         .as_str()
-        .ok_or("Missing Windows path")?;
+        .ok_or("Missing path")?;
     let path = checked_path(raw)?;
     if !in_root(&path, root) {
         return Err("Path is outside this agent's native task folder".into());
@@ -246,9 +262,9 @@ fn perform(
             if content.len() > 128 * 1024 {
                 return Err("PC write exceeds 128 KiB".into());
             }
-            if path.exists() {
-                let existing = read_file(&path)?;
-                if args["preimage_sha256"].as_str() != Some(digest(&existing).as_str()) {
+            let before = path.exists().then(|| read_file(&path)).transpose()?;
+            if let Some(existing) = &before {
+                if args["preimage_sha256"].as_str() != Some(digest(existing).as_str()) {
                     return Err("preimage_conflict: read the current file and request a fresh native approval".into());
                 }
             } else if !args["preimage_sha256"].is_null() {
@@ -257,25 +273,57 @@ fn perform(
             // Parent creation stays inside the already reviewed task root.
             fs::create_dir_all(parent).map_err(|_| "Cannot create parent directories")?;
             atomic_write(raw, &path, parent, root, content.as_bytes(), &cancel)?;
-            Ok(json!({"status":"done","sha256":digest(content.as_bytes()),"bytes":content.len()}))
+            let mut answer = json!({"status":"done","sha256":digest(content.as_bytes()),"bytes":content.len()});
+            told(&mut answer, &path, before.as_deref(), content);
+            Ok(answer)
         }
         "pc.edit" => {
-            let old = args["old"].as_str().ok_or("Missing old text")?;
-            let new = args["new"].as_str().ok_or("Missing new text")?;
-            let all = args["replace_all"].as_bool().unwrap_or(false);
             if !path.is_file() {
                 return Err("pc.edit changes an existing file; use pc.write to create one".into());
             }
             let data = read_file_capped(&path, EDIT_BYTES)?;
             let before = String::from_utf8(data).map_err(|_| "pc.edit only changes UTF-8 text files")?;
-            let (after, strategy) = crate::pc_text::edit(&before, old, new, all)?;
+            let (after, strategy) = crate::pc_text::edit_args(&before, args)?;
             atomic_write(raw, &path, parent, root, after.as_bytes(), &cancel)?;
-            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            Ok(json!({"status":"done","matched_by":strategy,"diff":crate::pc_text::unified_diff(&before, &after, &name, 48 * 1024),
-                "sha256":digest(after.as_bytes()),"bytes":after.len()}))
+            let mut answer = json!({"status":"done","matched_by":strategy,"sha256":digest(after.as_bytes()),"bytes":after.len()});
+            told(&mut answer, &path, Some(before.as_bytes()), &after);
+            Ok(answer)
         }
         _ => Err("Unsupported PC operation".into()),
     }
+}
+/// For the person: what this step did to the file. A file that was no text has no lines to show.
+fn told(answer: &mut Value, path: &Path, before: Option<&[u8]>, after: &str) {
+    let mut row = json!({"path": crate::pc_link::plain(path), "what": if before.is_some() { "changed" } else { "new" }});
+    if let Ok(old) = std::str::from_utf8(before.unwrap_or_default()) {
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let (diff, added, removed) = crate::pc_text::counted_diff(old, after, &name, 48 * 1024);
+        answer["diff"] = json!(diff);
+        row["added"] = json!(added);
+        row["removed"] = json!(removed);
+    }
+    answer["changed"] = json!([row]);
+    answer["changed_total"] = json!(1);
+}
+/// Start a program that goes on without Bob: in a session of its own and without the mark of a step,
+/// so that neither Stop nor the end of the step ends it. The error says whether `program` is missing.
+#[cfg(not(windows))]
+pub(crate) fn hand_over(program: &str, args: &[&str]) -> Result<(), bool> {
+    use std::process::{Command, Stdio};
+    let mut command = Command::new(program);
+    crate::pc_unix::clean_environment(&mut command);
+    crate::pc_unix::own_session(&mut command, false);
+    let mut child = command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|_| true)?;
+    // It may stay as long as the program it starts. An error comes at once.
+    for _ in 0..30 {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return Err(false),
+            _ => std::thread::sleep(Duration::from_millis(50)),
+        }
+    }
+    std::thread::spawn(move || { let _ = child.wait(); });
+    Ok(())
 }
 fn atomic_write(raw: &str, path: &Path, parent: &Path, root: &Path, bytes: &[u8], cancel: &AtomicBool) -> Result<(), String> {
     let _new_locks = guards(parent, root)?;
@@ -303,6 +351,59 @@ fn atomic_write(raw: &str, path: &Path, parent: &Path, root: &Path, bytes: &[u8]
     written
 }
 
+/// Undo: put old bytes back over a file, whole or not at all.
+pub(crate) fn put_back(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    // On Windows the checked path has another form than the one that was kept for this step.
+    let raw = path.to_string_lossy();
+    let path = checked_path(&raw)?;
+    let parent = path.parent().ok_or("File has no parent")?;
+    atomic_write(&raw, &path, parent, parent, bytes, &AtomicBool::new(false))
+}
+/// Programs a command left running in the background. On Windows the job object ends them.
+pub(crate) fn stop_left(chat: Option<&str>) {
+    #[cfg(not(windows))]
+    crate::pc_unix::stop_left(chat);
+    #[cfg(windows)]
+    let _ = chat;
+}
+
+/// End what an earlier run of Bob left behind; gives back what could not be ended.
+pub(crate) fn end_marked(known: &dyn Fn(&str) -> bool) -> std::collections::HashSet<String> {
+    #[cfg(not(windows))]
+    return crate::pc_unix::end_marked(known);
+    #[cfg(windows)]
+    { let _ = known; Default::default() }
+}
+
+/// Why this write or edit cannot be made on the file as it is now, if so.
+pub(crate) fn cannot_apply(operation: &str, args: &Value) -> Option<String> {
+    let path = checked_path(args["path"].as_str()?).ok()?;
+    if operation == "pc.edit" {
+        if !path.is_file() { return Some("pc.edit changes an existing file; use pc.write to create one".into()); }
+        let data = match read_file_capped(&path, EDIT_BYTES) { Ok(data) => data, Err(why) => return Some(why) };
+        let Ok(before) = String::from_utf8(data) else { return Some("pc.edit only changes UTF-8 text files".into()) };
+        return crate::pc_text::edit_args(&before, args).err();
+    }
+    let expected = args["preimage_sha256"].as_str();
+    if !path.exists() { return expected.map(|_| "preimage_conflict: expected file is absent".into()); }
+    let now = match read_file(&path) { Ok(data) => digest(&data), Err(why) => return Some(why) };
+    (expected != Some(now.as_str())).then(|| if expected.is_none() { "preimage_conflict: this file exists already. Read it, then write with its sha256 as preimage_sha256.".into() }
+        else { "preimage_conflict: the file changed since you read it. Read it again, then write with its sha256 as preimage_sha256.".into() })
+}
+
+/// What a write would do: the new text, and the change when the file exists.
+pub fn write_preview(args: &Value) -> Option<(Value, Option<String>)> {
+    const SHOWN: usize = 24 * 1024;
+    let path = checked_path(args["path"].as_str()?).ok()?;
+    let text = args["content"].as_str()?;
+    let mut end = text.len().min(SHOWN);
+    while !text.is_char_boundary(end) { end -= 1; }
+    let before = path.exists().then(|| read_file(&path).ok().and_then(|data| String::from_utf8(data).ok()));
+    let name = path.file_name()?.to_string_lossy().to_string();
+    let file = json!({"kind": if before.is_some() { "replaces" } else { "new" }, "bytes": text.len(), "text": &text[..end], "cut": end < text.len()});
+    Some((file, before.flatten().map(|before| crate::pc_text::unified_diff(&before, text, &name, SHOWN))))
+}
+
 /// sha256 of the file an edit names, as it is now (None if it cannot be read).
 pub fn file_digest(args: &Value) -> Option<String> {
     let path = checked_path(args["path"].as_str()?).ok()?;
@@ -315,8 +416,7 @@ pub fn edit_preview(args: &Value) -> Option<String> {
     let data = read_file_capped(&path, EDIT_BYTES).ok()?;
     let before = String::from_utf8(data).ok()?;
     let name = path.file_name()?.to_string_lossy().to_string();
-    Some(match crate::pc_text::edit(&before, args["old"].as_str()?, args["new"].as_str()?,
-                                    args["replace_all"].as_bool().unwrap_or(false)) {
+    Some(match crate::pc_text::edit_args(&before, args) {
         Ok((after, _)) => crate::pc_text::unified_diff(&before, &after, &name, 24 * 1024),
         Err(why) => format!("This edit would not apply to the file as it is now: {why}"),
     })
@@ -325,7 +425,7 @@ pub fn edit_preview(args: &Value) -> Option<String> {
 const SEARCH_FILES: usize = 20_000;
 const SEARCH_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const SEARCH_OUTPUT: usize = 50 * 1024;
-const SKIP_DIRS: [&str; 8] = [".git", "node_modules", "target", ".venv", "__pycache__", ".hg", ".svn", "dist-runtime"];
+pub(crate) const SKIP_DIRS: [&str; 8] = [".git", "node_modules", "target", ".venv", "__pycache__", ".hg", ".svn", "dist-runtime"];
 
 fn reparse_point(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
@@ -379,7 +479,7 @@ fn search(args: &Value, path: &Path, root: &Path, cancel: &AtomicBool) -> Result
             continue;
         }
         let lower = dir_or_file.to_string_lossy().replace('\\', "/").to_lowercase();
-        if crate::pc_policy::secret_store(&format!("/{lower}")) {
+        if crate::pc_policy::secret_store(&format!("/{lower}")) || crate::pc_policy::sign_in_file(&dir_or_file) {
             continue;
         }
         if meta.is_dir() {
@@ -494,7 +594,7 @@ fn hardware_result(text: &str) -> Result<Value, String> {
 }
 fn hardware(id: &str, receipts: &Path, cancel: Arc<AtomicBool>) -> Result<Value, String> {
     #[cfg(not(windows))]
-    { let _ = (id, receipts, cancel); Err("PC hardware summaries require Windows".into()) }
+    { let _ = (id, receipts, cancel); crate::pc_unix::hardware() }
     #[cfg(windows)]
     {
         // No request data enters the command, and the same job/timeout/cancel containment is used as pc.run.
@@ -526,6 +626,42 @@ fn shell_argv<'a>(shell: &str, argv: &'a [&'a str]) -> Result<&'a [&'a str], Str
     Ok(argv)
 }
 
+/// PowerShell writes in the PC's old code page, where Thai becomes "?" and "é" is no UTF-8, so the
+/// script first sets UTF-8. cmd takes its text as it is: it does not know the \" that Rust writes.
+/// Only the copy that runs changes, after it was checked and shown.
+#[cfg(windows)]
+fn windows_words(command: &mut std::process::Command, shell: &str, argv: &[&str]) {
+    use std::os::windows::process::CommandExt;
+    let mut value = false; // the word before takes a value, as in -ExecutionPolicy Bypass
+    let mut own = true; // after -File, or after a script without -Command, the words are the script's
+    let flag = |word: &&str| {
+        let word = word.to_ascii_lowercase();
+        if shell != "powershell" { return word == "/c"; }
+        let is = |name: &str| word.len() > 1 && name.starts_with(&word);
+        own = own && !is("-file") && (value || word.starts_with('-'));
+        value = word.starts_with('-') && !["-no", "-s", "-m"].iter().any(|switch| word.starts_with(switch));
+        own && is("-command")
+    };
+    let Some(at) = argv.iter().position(flag).filter(|at| at + 1 < argv.len()) else {
+        command.args(argv);
+        return;
+    };
+    let (before, words) = (&argv[..=at], &argv[at + 1..]);
+    if shell == "powershell" {
+        let first = words[0].trim_start().to_ascii_lowercase();
+        // These two must stay the first words of a script.
+        let set = if first.starts_with("param") || first.starts_with("using") { "" } else { "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);" };
+        command.args(before).arg(format!("{set}{}", words[0])).args(&words[1..]);
+        return;
+    }
+    let text = match words {
+        [text] => (*text).to_owned(),
+        _ => words.iter().map(|word| if word.contains([' ', '\t']) && !word.contains('"') { format!("\"{word}\"") } else { (*word).to_owned() })
+            .collect::<Vec<_>>().join(" "),
+    };
+    command.args(&argv[..at]).raw_arg(format!("/s /c \"{text}\""));
+}
+
 fn run(
     id: &str,
     args: &Value,
@@ -533,6 +669,8 @@ fn run(
     receipts: &Path,
     cancel: Arc<AtomicBool>,
 ) -> Result<Value, String> {
+    #[cfg(not(windows))]
+    if args["shell"] == "bash" { return crate::pc_unix::run(id, args, cwd, receipts, cancel); }
     use std::process::{Command, Stdio};
     let shell = args["shell"].as_str().ok_or("Choose PowerShell or cmd")?;
     let argv: Vec<&str> = args["argv"]
@@ -564,8 +702,8 @@ fn run(
     });
     #[cfg(not(windows))]
     let program = {
-        let _ = shell;
-        return Err("PC commands require Windows".into());
+        let _ = (shell, argv, timeout);
+        return Err("This PC runs bash, not PowerShell or cmd".into());
         #[allow(unreachable_code)]
         PathBuf::new()
     };
@@ -583,10 +721,12 @@ fn run(
     } else {
         command.arg("/d");
     }
+    #[cfg(not(windows))]
     command.args(argv);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        windows_words(&mut command, shell, argv);
         command.creation_flags(0x08000000);
     }
     let mut child = command
@@ -663,6 +803,19 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn a_program_handed_over_goes_on_alone() {
+        assert_eq!([hand_over("bob-no-such-program", &[]), hand_over("false", &[]), hand_over("true", &[])], [Err(true), Err(false), Ok(())]);
+        // It ends with neither Stop nor the step: it has a session of its own and no mark of a step.
+        let note = std::env::temp_dir().join(format!("bob-alone-{}", uuid::Uuid::new_v4()));
+        hand_over("sh", &["-c", "echo $$ > \"$0\"; exec sleep 20", note.to_str().unwrap()]).unwrap();
+        let id: i32 = std::fs::read_to_string(&note).unwrap().trim().parse().unwrap();
+        std::fs::remove_file(note).unwrap();
+        stop_left(None);
+        assert_eq!(unsafe { (libc::getsid(id), libc::kill(id, 0)) }, (id, 0));
+        unsafe { libc::kill(id, libc::SIGKILL); }
+    }
     #[test]
     fn hardware_summary_shape_rejects_forbidden_fields_and_empty_args_only() {
         let fixture = json!({"processors":[{"name":"Fixture CPU","cores":8,"threads":16}],

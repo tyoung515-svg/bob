@@ -1,10 +1,12 @@
 """Owner-facing descriptions only. No decision, execution or external lookups."""
 import re
 import shlex
+from urllib.parse import urlsplit
 
-from core.builder.policy import read_only_command
+from core.builder.policy import GIT_ASKS, read_only_command
 from core.inspection import redact
 from core.permissions import task_requires_approval
+from core.work import words
 
 UNKNOWN = ('risky', 'Bob could not tell what this does.')
 READ = ('low', 'This only reads information.')
@@ -59,7 +61,7 @@ def _text(value, limit=300, *, multiline=False, middle=False):
 def _card(title, assessment=UNKNOWN, *facts, raw=True):
     risk, reason = assessment
     return {'v': 1, 'title': _text(title, 120),
-            'facts': [{'label': label, 'value': text} for label, value in facts
+            'facts': [{'label': label, 'value': text} for label, value in filter(None, facts)
                       if (text := _text(value, middle=True))][:6],
             'risk': risk, 'risk_reason': reason, 'raw': raw}
 
@@ -253,40 +255,36 @@ def _look_changes(detail):
     return ', '.join(parts) or ('saved look' if detail.get('saved_name') else 'appearance settings')
 
 
-_WORK_LABELS = {
-    'agent.task': 'Task', 'agent.team': 'Team', 'agent.workflow': 'Workflow', 'agent.max_calls': 'Calls',
-    'title': 'Title', 'name': 'Name', 'who': 'For', 'start': 'Start', 'zone': 'Time zone',
-    'minutes': 'Minutes', 'repeat': 'Repeat', 'every': 'Every', 'until': 'Until',
-    'remind': 'Minutes before', 'notes': 'Notes', 'project_id': 'Project', 'conversation_id': 'Chat',
-    'done': 'Done', 'due': 'Due', 'before_id': 'Before', 'place': 'Position',
-    'kind': 'Type', 'status': 'Status', 'summary': 'Summary', 'icon': 'Icon',
-}
+def _work_lines(detail):
+    """What a work proposal does, whole: rows of (label, new, old or None), in three groups. First what and when, then
+    what an agent will do, then the rest. The card and its details both come from here."""
+    first, plan, rest = [], [], []
+    for key, label, new, old in words.lines(detail):
+        if key == 'title' and detail.get('action') == 'create':
+            continue  # the first line says it
+        (plan if key.startswith('agent.') else first if key in ('merged', 'start', 'due') else rest).append((label, new, old))
+    summary = _required(detail['summary'])
+    if any((detail.get('changes') or {}).get(key, (None, None))[1] for key in ('start', 'due')):
+        summary = words.without_when(summary)
+    return [('What', summary.removesuffix('.'), None), *first], plan, rest
 
 
-def _work_value(key, value):
-    if value is None or value == '':
-        return 'the end' if key == 'before_id' else 'nothing'
-    if type(value) is bool:
-        return 'yes' if value else 'no'
-    if key == 'who':
-        return 'you' if value == 'person' else 'an agent'
-    return _text(value, middle=True) or 'nothing'
+def _one_line(text):
+    """A card has short lines. The details keep the line breaks."""
+    return ' / '.join(filter(None, (line.strip() for line in text.splitlines())))
+
+
+def _was(new, old):
+    return new if old is None else f'{new} (was {old})'
 
 
 def _work_facts(detail):
-    changes = detail.get('changes') or {}
-    facts, extra = [], []
-    for key, label in _WORK_LABELS.items():
-        if key not in changes:
-            continue
-        old, new = changes[key]
-        pair = (label, _work_value(key, new), _work_value(key, old) if old != new else None)
-        (facts if key.startswith('agent.') else extra).append(pair)
-    summary = ('Change', _text(_required(detail['summary']), middle=True), None)
-    if len(extra) > 5 - len(facts):
-        extra.insert(0, summary)
-    else:
-        facts.append(summary)
+    clean = lambda row: (row[0], *(None if v is None else _text(_one_line(v), middle=True) or 'nothing' for v in row[1:]))
+    facts, plan, rest = ([clean(row) for row in rows] for rows in _work_lines(detail))
+    # Every line its own fact while there is room. The last ones share what is left.
+    room = 6 - len(facts)
+    alone = len(plan) if len(plan) + bool(rest) <= room else room - 1
+    facts, extra = facts + plan[:alone], plan[alone:] + rest
 
     def shorten(value, limit):
         if limit >= 30 or len(value) <= limit:
@@ -298,10 +296,10 @@ def _work_facts(detail):
         if old is None:
             return shorten(new, limit)
         # Shorten each side separately so the change itself stays visible.
-        size = limit - len(' (was: )')
+        size = limit - len(' (was )')
         left = max(size // 2, size - len(old))
         right = max(size // 2, size - len(new))
-        return f'{shorten(new, left)} (was: {shorten(old, right)})'
+        return _was(shorten(new, left), shorten(old, right))
 
     # Keep the card's six-fact limit. Share remaining space among all labels,
     # grouping only secondary details and never truncating an entire group.
@@ -320,10 +318,64 @@ def _work_facts(detail):
                                         for label, new, old in group)
 
 
+def _look_lines(patch, path=()):
+    """Every setting of a look patch as (words, value). A device keeps its place in the list, not its id."""
+    for key, value in patch.items():
+        if key == 'devices' and not path and isinstance(value, dict):
+            for n, device in enumerate(value.values(), 1):
+                where = 'on one device' if len(value) == 1 else f'on device {n}'
+                if isinstance(device, dict) and isinstance(device.get('look'), dict):
+                    yield from _look_lines(device['look'], (where,))
+                else:
+                    yield where, "back to Bob's own"
+            continue
+        name = 'custom styles' if key == 'css' else re.sub(r'(?<=[a-z])(?=[A-Z])|_', ' ', str(key)).lower()
+        here = (*path, name)
+        if isinstance(value, dict) and value:
+            yield from _look_lines(value, here)
+            continue
+        if isinstance(value, list):
+            value = ', '.join(str(next((v[k] for k in ('label', 'title', 'name', 'text', 'id') if v.get(k)), 'one more')
+                                  if isinstance(v, dict) else v) for v in value) or 'none'
+        elif value is None or value == {}:
+            value = "back to Bob's own"
+        elif type(value) is bool:
+            value = 'on' if value else 'off'
+        yield ', '.join(here), value
+
+
+# Bob's own bookkeeping in a stored approval. It says nothing about what will happen.
+_BOOKKEEPING = {'thread_id', 'session_id', 'conversation_id', 'critic_backend'}
+
+
+def readable(action, details):
+    """What "Show the details" lists. A work or look change becomes {label: words}; the others keep their own fields.
+
+    For showing only: what is applied is always the stored record.
+    """
+    try:
+        if action == 'work_change':
+            rows = [(label, _was(new, old)) for group in _work_lines(details) for label, new, old in group]
+            author = (details.get('author') or {}).get('name')
+            rows += [('Asked by', author)] if author else []
+        elif action == 'look_change':
+            rows = [('Changes', _look_changes(details)), *_look_lines(details['patch'])]
+        else:
+            return {k: v for k, v in details.items() if k not in _BOOKKEEPING}
+        found = {}
+        for label, value in rows:
+            value = _text(value, 10**6, multiline=True)
+            label = label[:1].upper() + label[1:]
+            found[label] = found[label] + '\n' + value if label in found else value
+        return found
+    except Exception:
+        return details
+
+
 def _approval(data, detail):
     action = data.get('action_type', data.get('action'))
     if action == 'work_change':
-        subject = {'calendar':'calendar','app':'Library','task':'tasks','project':'board'}[detail['kind']]
+        subject = {'calendar':'calendar','app':'Library','task':'tasks','project':'projects'}[detail['kind']]
         return _card('Change your '+subject+'?', ('low', 'You can undo recent changes.'),
                      *_work_facts(detail), raw=True)
     if action == 'look_change':
@@ -344,7 +396,7 @@ def _approval(data, detail):
         assessment = UNKNOWN
         if task and task_requires_approval(task):
             assessment = ('risky', 'The request may send information, spend money or change files.')
-        return _card('Allow this task to continue?', assessment, ('Request', task))
+        return _card('Allow this task to continue?', assessment, ('Request', task and _one_line(task)))
     if action == 'shell_dangerous':
         return _command(detail)
     if action in ('email_send', 'email_reply'):
@@ -398,10 +450,18 @@ def _builder(data, detail):
         # The event projection has the command, folder and network flag.
         # Keep this identical across all reads, including stored approvals.
         card = _command({k: args.get(k) for k in ('command', 'cwd', 'network')})
+        if detail.get('exact_only_reason') == GIT_ASKS:
+            card.update(title='Run this command?', risk='risky', risk_reason='The settings of this repository can start a program.')
+        if detail.get('asks'):
+            card.update(risk='risky', risk_reason=detail['asks'])
+        if detail.get('commits'):
+            from core.builder.display import COMMITS
+            card['facts'].append({'label':COMMITS.partition(': ')[0], 'value':COMMITS.partition(': ')[2].capitalize()})
         if detail.get('copy_warning'):
             card['facts'].append({'label':'Going back', 'value':_text(detail['copy_warning'])})
-        if detail.get('no_backup'):
-            card['facts'].append({'label':'Going back', 'value':detail.get('version_notice') or 'There is no way back for this one.'})
+        notice = detail.get('no_backup') and (detail.get('version_notice') or 'There is no way back for this one.')
+        if notice and notice not in (detail.get('copy_warning') or ''):
+            card['facts'].append({'label':'Going back', 'value':notice})
         return card
     if op == 'network_request':
         title, assessment = 'Allow network access?', NETWORK
@@ -412,21 +472,22 @@ def _builder(data, detail):
         return _card(title, assessment, ('Host', args.get('domain')),
                      ('Method', args.get('method')), ('Command', args.get('command')))
     if op in ('workspace_create', 'workspace_mount'):
-        return _card('Create a new workspace?' if op == 'workspace_create' else 'Switch workspaces?',
-                     ('low', 'Existing files are kept and new changes need approval.'),
+        return _card('Create a new workspace?' if op == 'workspace_create' else 'Work in this workspace?',
+                     ('low', 'Existing files are kept and the mode of this chat stays.'),
                      ('Workspace', _required(args.get('name') or args.get('root_label'))))
     if op == 'checkpoint_restore':
         summary = detail.get('restore', {})
         from core.builder.display import restore_lines
         facts = [('Files', line) for line in restore_lines(summary)]
         return _card('Restore a previous version of the workspace?', CHANGE, *facts)
-    if op in ('fs_write', 'fs_edit', 'fs_delete'):
+    if op in ('fs_write', 'fs_edit', 'fs_delete', 'fs_move'):
         from core.builder.display import file_size
         diff = args.get('diff', '').splitlines()
         added = sum(line.startswith('+') and not line.startswith('+++') for line in diff)
         removed = sum(line.startswith('-') and not line.startswith('---') for line in diff)
-        return _card({'fs_write': 'Write a file?', 'fs_edit': 'Edit a file?', 'fs_delete': 'Delete a file?'}[op],
+        return _card({'fs_write': 'Write a file?', 'fs_edit': 'Edit a file?', 'fs_delete': 'Delete a file?', 'fs_move': 'Move a file?'}[op],
                      DELETE if op == 'fs_delete' else CHANGE, ('File', _required(args.get('path'))),
+                     ('New name', args.get('to')),
                      ('Size', file_size(args['size']) if op=='fs_delete' and 'size' in args else None),
                      ('Going back', detail.get('copy_warning')),
                      ('Lines added', added or None), ('Lines removed', removed or None))
@@ -440,12 +501,99 @@ _PC_OPERATIONS = {
     'pc.read': ('Read a file on your PC?', READ), 'pc.list': ('List files on your PC?', READ),
     'pc.search': ('Search files on your PC?', READ), 'pc.write': ('Write a file on your PC?', CHANGE),
     'pc.edit': ('Edit a file on your PC?', CHANGE), 'pc.open': ('Open a file or link on your PC?', UNKNOWN),
+    'pc.window': ('Show something in Bob’s window on your PC?', UNKNOWN),
+    'pc.app': ('Open or close a program on your PC?', UNKNOWN),
+    'pc.files': ('Move, copy or delete files on your PC?', UNKNOWN),
 }
+OPENS = ('low', 'This opens it in the program you normally use.')
+# The same endings as `runs` in pc_policy.rs of the PC app: there it asks, here the card says why.
+_RUNS = re.compile(r'(?i)\.(?:exe|bat|cmd|ps1|msi|scr|lnk|reg|js|vbs|hta|sh|desktop|'
+                   r'com|pif|msp|msc|cpl|jse|vbe|wsf|wsh|jar|appimage|run|url)$')
+_SYSTEM_TOOL = re.compile(
+    r'(?i)command prompt|powershell|terminal|konsole|registry|disk management|partition|task scheduler|'
+    r'services|group policy|computer management|installer|setup')
+
+
+def _website(address):
+    return ('low', f"This opens {_text(urlsplit(address).hostname, 100) or 'a website'}.")
+
+
+def files_short(args):
+    """How many files a step takes, where they go and the first names: all that fits a card."""
+    paths = args.get('paths') or []
+    return {**{k: args[k] for k in ('action', 'to', 'name', 'list') if args.get(k)},
+            'count': args.get('count', len(paths) or None),
+            'names': [re.split(r'[\\/]', path.rstrip('\\/'))[-1][:80] for path in paths[:8]]}
+
+
+def _files_card(args, ask, where):
+    short, action = files_short(args), args['action']
+    count = short['count']
+    what = 'the files in a list' if not count else '1 item' if count == 1 else f'{count} items'
+    assessment = {'move': ('low', 'Nothing is overwritten. It can be undone on the PC.') if ask.get('reason') == 'change' else
+                          ('risky', 'This moves files. Nothing is overwritten.'),
+                  'copy': ('low', 'This makes copies. Nothing is overwritten.'),
+                  'delete': ('risky', 'They go to the Recycle Bin and can be restored from there.')}[action]
+    note = (ask.get('note') or '').split('\n')
+    told = {k: line[len(k) + 2:] for line in note for k in ('From', 'Names') if line.startswith(k + ': ')}
+    said = ' '.join(line for line in note if not line.startswith(('From: ', 'Names: ')))
+    names = ', '.join(short['names']) or told.get('Names')  # of a list only the PC knows the names
+    return _card(f'{action.title()} {what} on your PC?', assessment, where and (where['label'], where['value']),
+                 ('On the PC', said), ('To', short.get('to')), ('New name', short.get('name')), ('From', told.get('From')),
+                 ('First', names) if names else ('List', short.get('list')))
 
 
 def _pc(data):
+    card = _pc_card(data)
+    ask = data.get('ask') or {}
+    if (data.get('operation') in ('pc.edit', 'pc.write') and ask.get('reason') == 'change'
+            and (card['risk'], card['risk_reason']) == CHANGE):
+        # Over the link the change is shown and the PC keeps the file as it was.
+        card['risk'], card['risk_reason'] = 'low', 'This changes one file. It can be undone on the PC.'
+    if card['risk'] == 'low' and ask.get('reason') in ('protected', 'system'):
+        # The PC asks this in every mode: a place with keys or Bob's own data, or what can break the PC. Its last line says why.
+        why = (ask.get('note') or '').split('\n')[-1]
+        card['risk'], card['risk_reason'] = 'risky', _text(why) or 'For safety the PC asks about this every time.'
+    return card
+
+
+# Bob changes himself with bob-self. The server takes only these exact commands; the PC says what an undo costs.
+_SELF = re.compile(r'bob-self (?:(?P<word>install|undo) (?P<version>v\d+\.\d+\.\d+-dev-[0-9a-f]{7}|app-[0-9a-f]{7})'
+                   r'|program (?P<program>update|undo) (?P<which>claude|codex)(?: (?P<to>\d+(?:\.\d+)+))?)')
+_SELF_LIKE = re.compile(r'bob[-_]self(?:\.py)?\W+(?:install|undo|program)\b')
+_FAMILY = ('risky', 'It is for the whole family: everyone’s Bob is away for about a minute.')
+
+
+def _self(command, ask):
+    found = _SELF.fullmatch(command)
+    if not found or found['program'] and (found['program'] == 'update') != bool(found['to']):
+        return _card('Run a command that changes Bob himself?', ('risky', 'It is not the plain command, so the server refuses it.'),
+                     ('Command', command)) if _SELF_LIKE.search(command) else None
+    undo = ('Undo', ask.get('note'))
+    if found['program']:
+        name = {'claude': 'Claude Code', 'codex': 'Codex'}[found['which']]
+        risk = ('risky', 'It is for the whole family. Bob waits until nobody is getting an answer from it.')
+        if found['program'] == 'undo':
+            return _card(f'Go back to the {name} the server had before?', risk, undo)
+        return _card(f'Install a newer {name} on the server?', risk, ('Version', found['to']), undo)
+    app, version = found['version'].startswith('app-'), ('Version', found['version'])
+    back = ('If it does not work', 'The old one comes back by itself.')
+    if app:
+        risk = ('low', 'Only this PC. It changes when you close Bob there and open him again.')
+        return (_card('Install this new Bob app on your PC?', risk, version, back, undo) if found['word'] == 'install' else
+                _card('Go back to the Bob app before this one?', risk, ('Taken back', found['version']), undo))
+    if found['word'] == 'install':
+        return _card('Install this new version of Bob?', _FAMILY, version, back, undo)
+    return _card('Go back to the version of Bob before this one?', _FAMILY, ('Taken back', found['version']), ('What is lost', ask.get('note')))
+
+
+def _pc_card(data):
     op = data.get('operation')
     args = data.get('args', data)
+    ask = data.get('ask') or {}
+    where = None
+    if ask.get('reason') == 'outside':
+        where = {'label': 'Outside the allowed folders', 'value': _text(ask.get('path') or ask.get('note') or 'yes', middle=True)}
     if args is None:
         # Oversized requests are deliberately omitted from the phone feed.
         title, risk = _PC_OPERATIONS[op]
@@ -466,13 +614,34 @@ def _pc(data):
             return _command(args)
         if not isinstance(argv, list) or not all(isinstance(a, str) for a in argv):
             raise ValueError
-        flags = {'cmd': (['/c'],), 'powershell': (['-command'], ['-c'], ['-noprofile', '-command'], ['-noprofile', '-c'])}
+        flags = {'cmd': (['/c'],), 'bash': (['-lc'], ['-c']),
+                 'powershell': (['-command'], ['-c'], ['-noprofile', '-command'], ['-noprofile', '-c'])}
         if [a.lower() for a in argv[:-1]] in flags.get(args.get('shell'), ()):
-            return _command({**args, 'command': argv[-1]})
-        return _card(*_PC_OPERATIONS[op], ('Shell', args.get('shell')),
+            card = _self(argv[-1], ask) or _command({**args, 'command': argv[-1]})
+            if where:
+                card['facts'] = [where, *card['facts']][:6]
+            return card
+        return _card(*_PC_OPERATIONS[op], where and (where['label'], where['value']), ('Shell', args.get('shell')),
                      ('Arguments', shlex.join(argv)), ('Folder', args.get('cwd')))
     if op == 'pc.info':
         return _card(*_PC_OPERATIONS[op])
+    if op == 'pc.files':
+        return _files_card(args, ask, where)
+    if op == 'pc.app':
+        if args['action'] == 'close':
+            return _card('Close a program on your PC?', ('low', 'The program can still ask about unsaved work.'))
+        name = _required(args.get('name'))
+        return _card('Open a program on your PC?', UNKNOWN if _SYSTEM_TOOL.search(name) else ('low', 'This opens the program.'),
+                     ('Program', name))
+    if op == 'pc.window':
+        if args['action'] == 'close':
+            return _card('Close Bob’s window on your PC?', ('low', 'This closes what Bob shows there.'))
+        page = _required(args.get('page'))
+        site = re.match(r'https?://', page, re.I)
+        assessment = (CREDENTIAL if _sensitive(page) else _website(page) if site else
+                      NETWORK if page.startswith(('\\\\', '//')) else ('low', 'This shows it in Bob’s window.'))
+        return _card('Show a website on your PC?' if site else 'Show this on your PC?', assessment,
+                     where and (where['label'], where['value']), ('App', data['app']) if data.get('app') else ('Page', page))
     if op == 'pc.local':
         action = args['action']
         title, assessment = {
@@ -490,8 +659,9 @@ def _pc(data):
     path = _required(args.get('path'))
     if op == 'pc.search':
         _required(args.get('pattern'))
-    if op == 'pc.open' and re.match(r'https?://', path, re.I):
-        assessment = NETWORK
+    if op == 'pc.open':
+        assessment = (_website(path) if re.match(r'https?://', path, re.I) else
+                      UNKNOWN if _RUNS.search(path.rstrip('. ')) else OPENS)
     if path.startswith(('\\\\', '//')):
         assessment = NETWORK
     if any(_sensitive(args.get(k)) for k in ('path', 'pattern', 'glob')):
@@ -499,9 +669,11 @@ def _pc(data):
     size = args.get('size_bytes')
     if op == 'pc.write' and isinstance(args.get('content'), str):
         size = len(args['content'].encode())
-    return _card(title, assessment, ('Folder' if op in ('pc.list', 'pc.search') else 'Path', path),
+    return _card(title, assessment, where and (where['label'], where['value']),
+                 ('Folder' if op in ('pc.list', 'pc.search') else 'Path', path),
                  ('Search for', args.get('pattern')), ('Files', args.get('glob')),
-                 ('Replace', args.get('old')), ('With', args.get('new')), ('Bytes', size),
+                 *[fact for n, edit in enumerate(args.get('edits') or [args], 1) for fact in (
+                     (f'Replace {n}' if n > 1 else 'Replace', edit.get('old')), ('With', edit.get('new')))][:40], ('Bytes', size),
                  ('Matches', 'Every match' if args.get('replace_all') else None))
 
 

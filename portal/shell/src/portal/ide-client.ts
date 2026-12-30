@@ -5,8 +5,12 @@ import type { ServerRoot, ServerEntry, ServerFileChunk } from './portal-protocol
 // PC commands stay local; owner server reads use only opaque registered roots.
 
 export type IdeEntry = { name: string; path: string; dir: boolean; size: number };
-export type IdeFile = { path: string; content: string; binary: boolean; too_large: boolean };
-export type IdeGit = { repo: boolean; branch: string; changes: Record<string, string>; top: string };
+/** `stamp` tells one text from another, `seen` is size and time of the file. */
+export type IdeFile = { path: string; content: string; binary: boolean; too_large: boolean; stamp: string; seen: string };
+/** `disk` null: the file is no longer there. */
+export type IdeDisk = { path: string; disk: IdeFile | null };
+export type IdeSaved = { saved: boolean; disk: IdeFile | null };
+export type IdeGit = { repo: boolean; branch: string; changes: Record<string, string>; top: string; root: string; prefix: string };
 export type TermFrame = { id: string; data: string | null; exit: boolean };
 
 export const TERM_EVENT = 'ide://term';
@@ -21,7 +25,9 @@ export function createIdeClient(invoke: NativeInvoke) {
     pickFolder: () => invoke<string | null>('ide_pick_folder'),
     listDir: (path: string) => invoke<IdeEntry[]>('ide_list_dir', { path }),
     readFile: (path: string) => invoke<IdeFile>('ide_read_file', { path }),
-    writeFile: (path: string, content: string) => invoke<null>('ide_write_file', { path, content }),
+    /** Writes only over the text with this stamp (null: over no file), else answers what is there. */
+    writeFile: (path: string, content: string, known: string | null) => invoke<IdeSaved>('ide_write_file', { path, content, known }),
+    filesChanged: (files: { path: string; stamp: string; seen: string }[]) => invoke<IdeDisk[]>('ide_files_changed', { files }),
     gitStatus: (root: string) => invoke<IdeGit>('ide_git_status', { root }),
     gitHead: (path: string) => invoke<string | null>('ide_git_head', { path }),
     termOpen: (cwd: string, cols: number, rows: number) => invoke<string>('ide_term_open', { cwd, cols, rows }),
@@ -66,4 +72,27 @@ export async function readServerText(client: IdeClient, attachment: string, path
 
 export function errorText(error: unknown): string {
   return portalMessage(error);
+}
+
+/** Windows writes paths with "\\", and so do the names from there. On Linux "\\" is a letter like any other. */
+const windowsPath = (path: string) => /^[A-Za-z]:([\\/]|$)|^\\\\/.test(path);
+export function slashes(path: string): string {
+  return windowsPath(path) ? path.replace(/\\/g, '/') : path;
+}
+export function baseName(path: string): string {
+  return slashes(path).replace(/\/+$/, '').split('/').pop() || path;
+}
+/** A typed folder without the last slash; the top of a drive keeps it. */
+export function folderPath(typed: string): string {
+  const path = typed.trim(), cut = path.replace(windowsPath(path) ? /[\\/]+$/ : /\/+$/, '');
+  return /^[A-Za-z]:$/.test(cut) ? cut + '\\' : cut || '/';
+}
+/** The letter beside a changed file. Git names it from the top of the project, with "/" on every system. */
+export function gitMark(git: IdeGit | null, path: string): string | null {
+  if (!git?.repo) return null;
+  const top = slashes(git.root).replace(/\/+$/, '') + '/', file = slashes(path);
+  if (!file.startsWith(top)) return null;
+  const code = git.changes[git.prefix + file.slice(top.length)];
+  if (!code) return null;
+  return code.includes('?') ? 'U' : code.trim().slice(0, 1) || 'M';
 }

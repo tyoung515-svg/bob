@@ -35,7 +35,7 @@ class Vault(context: Context) {
 
     @Synchronized
     fun clear(keep: String = "") {
-        dir.listFiles()?.filter { it.name.startsWith("picture:") }?.forEach { it.delete() }
+        for (kind in listOf("picture:","typed:","page:")) names(kind).forEach(::delete)
         listOf("workDrafts","calendarCopy","link","work","workPages","workStep","reminders","outbox","snapshot","pair","answered","seen","titles","chatFlags","answers","pendingDecisions","awaited").filter { it != keep }.forEach { file(it).delete() }
     }
 
@@ -46,6 +46,8 @@ class Vault(context: Context) {
     }
 
     fun delete(name: String) = file(name).delete()
+    // A name ends in .new while it is being written.
+    fun names(prefix: String) = dir.list().orEmpty().filter { it.startsWith(prefix) }.map { it.removeSuffix(".new").removeSuffix(".bak") }.distinct()
 
     @Synchronized
     fun read(name: String): JsonElement? {

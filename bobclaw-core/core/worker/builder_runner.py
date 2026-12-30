@@ -4,15 +4,15 @@ import os
 from pathlib import Path
 import sys
 
-from core.portal_resources import relative_parts, safe_open, filesystem_stage
+from core.portal_resources import ResourceError, relative_parts, safe_open, filesystem_stage
 from core.execution.models import ExecutionError
-from core.builder.files import read, search, file_parts
+from core.builder.files import EDIT_CAP, read, search, file_parts
+from core.builder.textedit import apply_edit
 
 ADAPTER = 'builder-command/1'
 
 
-def put(root, path, data):
-    parts = file_parts(path)
+def folders(root, parts):
     # Create ancestors through checked dirfds, never recursive path-following.
     for n in range(1, len(parts)):
         with safe_open(root, parts[:n-1], directory=True) as (fd, parent, _):
@@ -29,6 +29,11 @@ def put(root, path, data):
                     pass
         with safe_open(root, parts[:n], directory=True):
             pass
+
+
+def put(root, path, data, check=None):
+    parts = file_parts(path)
+    folders(root, parts)
     from core.worker.workspace import write
     # workspace.write checks the parent with no-follow traversal, and replaces
     # the final directory entry atomically rather than following a final link.
@@ -53,6 +58,8 @@ def put(root, path, data):
                         stream.write(data)
                         stream.flush()
                         os.fsync(stream.fileno())
+                if check:
+                    check()  # Once more: writing the new text took a moment, and somebody may have used it.
                 with filesystem_stage('replace'):
                     os.replace(name, parts[-1], src_dir_fd=fd, dst_dir_fd=fd)
             finally:
@@ -75,16 +82,39 @@ def remove(root, path, *, directory=False):
             os.unlink(parts[-1], dir_fd=fd)
 
 
+def move(root, path, to, check):
+    """Give a file or folder its new name. Never over something that is there."""
+    source, target = file_parts(path), file_parts(to)
+    folders(root, target)
+    if check:
+        check()  # Once more, after the folders are there.
+    if os.name == 'nt':  # test host only
+        root.joinpath(*source).rename(root.joinpath(*target))
+        return
+    from .builder_restore import move_new
+    with safe_open(root, source[:-1], directory=True) as (old, _, _), safe_open(root, target[:-1], directory=True) as (new, _, _):
+        with filesystem_stage('move'):
+            move_new(old, source[-1], target[-1], to=new)
+
+
+def told(root, path, before, after):
+    """What the answer says about the new text. The file is written; nothing here may turn that into a failure."""
+    from core.builder.syntax import facts, look
+    return look(lambda: facts(root, path, before, after))
+
+
 def execute(payload, root):
     root = Path(root).absolute()
     operation, args = payload['operation'], payload['args']
-    if operation in {'fs_write','fs_edit','fs_delete'} and '_preimage' in args:
+    check = None
+    if operation in {'fs_write','fs_edit','fs_delete','fs_move'} and '_preimage' in args:
         from core.builder.files import check_preimage
-        check_preimage(root, operation, args['path'], args['_preimage'])
+        check = lambda: check_preimage(root, operation, args['path'], args['_preimage'], args.get('to'))
+        check()
     if operation == 'shell_run':
         if os.name != 'posix':
             raise ExecutionError('isolated_linux_worker_required', 503)
-        env = dict(os.environ)
+        proxy = None
         if payload.get('network'):
             from urllib.parse import urlsplit
             proxy = payload.get('proxy_url','')
@@ -92,37 +122,41 @@ def execute(payload, root):
             if (url.scheme != 'http' or url.hostname != '127.0.0.1' or url.username != 'bob'
                     or not url.password or len(url.password)!=64 or not url.port or url.path):
                 raise ExecutionError('invalid_builder_proxy',503)
-            for key in ('HTTP_PROXY','HTTPS_PROXY','http_proxy','https_proxy','ALL_PROXY','all_proxy'):
-                env[key] = proxy
-            env['NO_PROXY'] = env['no_proxy'] = ''
-            env['npm_config_audit'] = 'false'
-        else:
-            for key in list(env):
-                if key.lower().endswith('_proxy'):
-                    env.pop(key)
+        from .builder_env import environment
+        env, note = environment(dict(os.environ), root, args['command'], proxy)
         parts = relative_parts(args.get('cwd', ''), empty=True)
         with safe_open(root, parts, directory=True) as (fd, path, _):
             os.fchdir(fd) if fd is not None else os.chdir(path)
+        if note:
+            print(note, end='', file=sys.stderr, flush=True)
         os.execve('/bin/sh', ['/bin/sh', '-c', args['command']], env)
     if operation == 'fs_search':
         return search(root, args['pattern'], args.get('glob', '*'),
             read_scope=args.get('_read_scope'), inspection=bool(args.get('_inspection')))
-    if operation == 'fs_write':
-        data = args['content'].encode('utf-8')
-        if len(data) > 256 * 1024:
+    if operation in {'fs_write', 'fs_edit'}:
+        try:
+            data, size = read(root, args['path'], 0, EDIT_CAP)
+        except ResourceError as exc:
+            if exc.status != 404 or operation == 'fs_edit':
+                raise
+            data, size = None, 0
+        if operation == 'fs_edit':
+            if size > len(data):
+                raise ExecutionError('edit_too_large', 413)
+            before = text = data.decode('utf-8')
+            for edit in args.get('edits') or [args]:
+                text = apply_edit(text, edit)
+        else:
+            text = args['content']
+            before = data.decode('utf-8', 'replace') if data is not None and size == len(data) else None
+        data = text.encode('utf-8')
+        if len(data) > (EDIT_CAP if operation == 'fs_edit' else 256 * 1024):
             raise ExecutionError('write_too_large', 413)
-        put(root, args['path'], data)
-        return {'path': args['path'], 'bytes': len(data)}
-    if operation == 'fs_edit':
-        data, size = read(root, args['path'])
-        if size > len(data):
-            raise ExecutionError('edit_too_large', 413)
-        text = data.decode('utf-8')
-        old = args['old']
-        if not old or text.count(old) != 1:
-            raise ExecutionError('edit_match_not_unique', 409)
-        return execute({'operation': 'fs_write', 'args': {'path': args['path'],
-                       'content': text.replace(old, args['new'], 1)}}, root)
+        put(root, args['path'], data, check)
+        return {'path': args['path'], 'bytes': len(data), **told(root, args['path'], before, text)}
+    if operation == 'fs_move':
+        move(root, args['path'], args['to'], check)
+        return {'path': args['path'], 'to': args['to'], 'moved': True}
     if operation == 'fs_delete':
         remove(root, args['path'])
         return {'path': args['path'], 'deleted': True}
@@ -171,6 +205,9 @@ def execute(payload, root):
 
 def main():
     payload = json.load(sys.stdin)
+    if os.name == 'posix':
+        # The order is read. A command that finds a file as its input searches that and not the project (rg).
+        os.dup2(os.open('/dev/null', os.O_RDONLY), 0)
     try:
         result = execute(payload, Path.cwd())
         identity = {'stage':'finished','errno':None}

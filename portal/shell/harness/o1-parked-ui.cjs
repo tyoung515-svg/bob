@@ -91,6 +91,20 @@ function helperChecks() {
   assert.deepEqual(mergeQuestions([live,...byConversation.get('a')],[],new Set([parkedQuestion.id])).map(q=>q.question_id),['live']);
   assert.deepEqual(mergeQuestions(byConversation.get('a'),byConversation.get('a'),new Set([parkedQuestion.id])).length,1,'no duplicates');
 }
+async function answeredElsewhere() {
+  // The chat is not in the list of this window (an older one). Its card was the last word of Needs you until the app was opened again.
+  reset(true);parked.items=[{...parkedApproval,conversation_id:'old'}];records.old=[{...approvalRecord,conversation_id:'old'}];
+  await mount();await click(needs());
+  assert.equal(cards().length,1);
+  assert.equal(cards()[0].dataset.needId,'approval:'+parkedApproval.id,'the card itself, not only a line about it');
+  // Answered on the phone. Nobody presses "Check again" and no reply ends here.
+  parked.items=[];records.old=[{...approvalRecord,conversation_id:'old',state:'allowed',execution_state:'completed',outcome:'done',result:{status:'completed'}}];
+  now+=16000;
+  for(let round=0;round<4;round++) await flush(async()=>{for(const [id,fn] of [...timers]) if(id.due<=now){timers.delete(id);fn();}});
+  await flush();
+  assert.equal(cards().length,0);assert.equal(page().querySelector('h1').textContent,'Nothing needs you right now.');
+  await unmount();
+}
 async function olderServer() {
   reset(false);parked.items=[parkedQuestion];await mount();await click(needs());
   assert.equal(count('portal_parked_list'),0,'an older server is not asked');
@@ -133,6 +147,7 @@ async function parkedChecks() {
   helperChecks();
   await olderServer();
   await parkedChecks();
+  await answeredElsewhere();
   console.log('o1 parked waits ui: ok');
   process.exit(0);
 })().catch(e=>{console.error(e);process.exit(1);});

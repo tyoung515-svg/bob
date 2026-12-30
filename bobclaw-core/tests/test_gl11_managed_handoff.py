@@ -161,7 +161,7 @@ async def test_invalid_finish_report_is_refused_before_closing_allowance(monkeyp
     end.assert_not_awaited()
 
 
-async def test_owned_project_without_registry_root_points_to_create_without_approval_or_dispatch(monkeypatch):
+async def test_an_owned_project_without_a_folder_points_to_mount_without_dispatch(monkeypatch):
     project = uuid.uuid4()
     pool = SimpleNamespace(fetchrow=AsyncMock(return_value={'id': project, 'name': 'Daily Planner Test'}), execute=AsyncMock())
     builder = Builder(pool)
@@ -169,10 +169,10 @@ async def test_owned_project_without_registry_root_points_to_create_without_appr
     builder.worker = AsyncMock()
     monkeypatch.setattr(builder, 'workspace', lambda *args: None)
     result = await builder.tool(Authority('lane', 'owner', 'owner', {}, 'portal'), 'conversation',
-                                'workspace_mount', {'project_id': str(project)})
-    assert result['error']['code'] == 'workspace_unavailable'
-    assert result['tools'] == ['workspace_create']
-    assert 'no registered workspace' in result['detail'] and 'Do not retry' in result['detail']
+                                'fs_list', {})
+    assert result['error']['code'] == 'workspace_missing'
+    assert result['tools'] == ['workspace_mount']
+    assert str(project) in result['detail'] and 'Do not create a second project' in result['detail']
     builder.worker.assert_not_awaited()
     pool.execute.assert_not_awaited()
 

@@ -69,6 +69,7 @@ class RealBob internal constructor(val link: Link, internal val scope: Coroutine
     val decisions = MutableStateFlow(emptyList<JsonObject>())
     val decided = MutableStateFlow(saved.decided) // Also from earlier days, for the line in the chat.
     val followingLive = MutableStateFlow(false)
+    val changes = ChangeStore(scope,{ online }) { path,body,limit -> link.call(path,"POST",body,limit).jsonObject }
     val offers = MutableStateFlow(emptyList<String>())
     val loading = MutableStateFlow(true)
     private val pagesByPath = mutableMapOf<String,JsonObject>()
@@ -110,7 +111,7 @@ class RealBob internal constructor(val link: Link, internal val scope: Coroutine
         waiting.value = (deciding.values + feed + live)
             .filterNot { it.kind == "question" && it.source.id() in resolved }
             .distinctBy { it.kind to it.source.id() }
-            .sortedBy { if (it.kind == "question") 2 else if (it.risk == "High risk") 0 else 1 }
+            .longestFirst()
     }
 
     private suspend fun read(place: String, block: suspend () -> Unit): Boolean {
@@ -187,6 +188,7 @@ class RealBob internal constructor(val link: Link, internal val scope: Coroutine
         visible = value
         if (visible) {
             markRead(openId)
+            if (ready) changed(openId)
             if (ready && online && (blocked.isNotEmpty() || rosterNeeded || lookNeeded)) refreshSoon()
         }
         schedulePoll()
@@ -265,6 +267,7 @@ class RealBob internal constructor(val link: Link, internal val scope: Coroutine
         ready = true
         if (queue.follows) follow()
         openId.takeIf { it.isNotBlank() }?.let { id -> scope.launch { model(id) } }
+        changed(openId)
         schedulePoll()
         pump()
     }
@@ -435,13 +438,23 @@ class RealBob internal constructor(val link: Link, internal val scope: Coroutine
         }
     }
 
+    // Only the open chat, and only where files are worked on. With a tool: after that step.
+    private fun changed(id: String, tool: String = "", ended: Boolean = false) {
+        if (id.isBlank() || id != openId || !online) return
+        if (if (tool.isEmpty()) conversations.value.any { it.id == id && it.agent.startsWith("builder") } ||
+                history[id].orEmpty().any { row -> row.trail.any { changesFiles(it.tool) } }
+            else changesFiles(tool)) changes.read(id,ended)
+    }
+
     override fun open(id: String) {
+        if (id != openId) changes.said.clear()
         openId = id
         if (online && ready && queue.follows) scope.launch { guarded(true) { follow() } }
         if (id.isBlank()) return
         markRead(id)
         if (online && ready) scope.launch {
             read(id) { load(id) }
+            changed(id)
             model(id)
         }
     }
@@ -726,6 +739,8 @@ class RealBob internal constructor(val link: Link, internal val scope: Coroutine
     private fun onEvent(event: JsonObject) {
         if (event.str("type") in setOf("work_changed","waiting_changed","message_complete","generation_stopped"))
             sharedWork.event(event.str("type") == "work_changed")
+        if (event.str("type") == "tool_activity" && event.str("phase") == "result")
+            changed(event.str("conversation_id"),event.str("tool"))
         if (liveEvent(event)) return
         when (val type = event.str("type")) {
             "look_changed" -> scope.launch {
@@ -813,6 +828,7 @@ class RealBob internal constructor(val link: Link, internal val scope: Coroutine
                 render(id)
                 cache()
             }
+            changed(id,ended = true)
             refreshSoon()
             pump()
         }
@@ -897,11 +913,7 @@ class RealBob internal constructor(val link: Link, internal val scope: Coroutine
             return true
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
-            return failed(when {
-                e is GatewayError && e.status == 410 -> "This request expired."
-                e is GatewayError && e.status in listOf(404,409) -> changed
-                else -> "Your decision may not have reached Bob. Check this request again."
-            })
+            return failed(e.decisionProblem())
         } finally {
             slow.cancel()
             if (link.paired.value && scope.isActive) pending(id,null)

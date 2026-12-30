@@ -1,7 +1,8 @@
 import { Protected } from './look/Protected';
 import { canonical } from './durable-runs';
 import { useContext } from 'react';
-import { ApprovalCard, CHANGED, Decisions, DecisionRow, description, plainDetails, UNCERTAIN } from './ApprovalCard';
+import { ApprovalCard, CHANGED, Decisions, DecisionRow, description, UNCERTAIN } from './ApprovalCard';
+import { RequestDetails, showOpened } from './RequestDetails';
 import { ReadFaultText } from './provider-restart';
 import { useCallback, useEffect, useState } from 'react';
 import { CONTRACT_GAPS, gapText, portalMessage, recordText, toPortalError, txt } from './portal-protocol';
@@ -166,7 +167,8 @@ export function ApprovalsPanel({
     } catch(e) {
       const fault=toPortalError(e);
       setRefusals(prior=>({...prior,[approval.id]:fault}));
-      context.report(UNCERTAIN,id);
+      // Busy is a clear answer: the request still waits.
+      context.report(fault.code==='busy' ? portalMessage(fault) : UNCERTAIN,id);
     } finally {
       locks.delete(approval.id);
       setBusy(false); onBusy?.(false,id,done?approval.id:undefined);
@@ -182,7 +184,7 @@ export function ApprovalsPanel({
       <Protected label={description(approval.about)?.title ?? title} when={!decided[approval.id]}
         context={approval.conversation_id && conversationLabel && <strong>{conversationLabel(approval.conversation_id)}</strong>}>
       <ApprovalCard about={approval.about} raw={approval.details}>
-        <h3>{title}</h3><details className="row-toggle"><summary>Show the details</summary><pre>{plainDetails(approval.details)}</pre></details>
+        <h3>{title}</h3><details className="row-toggle" onToggle={showOpened}><summary>Show the details</summary><RequestDetails value={approval.details} /></details>
       </ApprovalCard>
       {!decided[approval.id] && <DecisionRow about={approval.about} title={title} conversationId={approval.conversation_id ?? undefined} disabled={busy}
         decide={yes=>decide(approval,yes?'approve':'reject')} />}

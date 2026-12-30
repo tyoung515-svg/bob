@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import time
 from collections import defaultdict
 from contextlib import suppress
@@ -14,7 +15,7 @@ OFFERS = sorted(
 replies.failure queue.list queue.change queue.remove conversations.list conversations.seen messages.page
 conversations.get conversations.create conversations.assign_project conversations.preferences.get
 conversations.preferences.update conversations.waking.timer.cancel projects.list projects.get
-projects.create projects.update projects.delete projects.restore files.roots files.list files.read
+projects.create projects.update projects.merge projects.delete projects.restore files.roots files.list files.read
 builder.preview builder.project.result projects.board tasks.list tasks.create tasks.change tasks.delete
 work.undo work.import calendar.list calendar.create calendar.change calendar.delete calendar.run today
 library.list library.create library.change library.delete library.picture library.picture_set decided.list decided.open
@@ -29,6 +30,9 @@ _LABELS = {
     "pc_list": "Listed a folder on this PC",
     "pc_write": "Wrote a file on this PC",
     "pc_open": "Opened something on this PC",
+    "pc_window": "Showed something in Bob's window",
+    "pc_files": "Changed files on this PC",
+    "pc_close": "Closed a program on this PC",
     "pc_info": "Checked this PC's hardware",
     "pc_local": "Used the local model engines",
     "pc_search": "Searched files on this PC",
@@ -36,6 +40,7 @@ _LABELS = {
     "result_read": "Read more of an earlier result",
     "memory_save": "Saved a memory",
     "memory_recall": "Looked in memory",
+    "memory_notebook": "Looked in memory",
     "list_backends": "Checked available models",
     "get_server_time": "Checked the time",
     "skill_list": "Read its instructions",
@@ -51,18 +56,120 @@ _LABELS = {
     **dict.fromkeys(
         ("conversations_find", "conv_search", "conv_expand"), "Looked through past conversations"
     ),
-    **dict.fromkeys(("fs_edit", "fs_write", "fs_delete"), "Changed a project file"),
+    **dict.fromkeys(("fs_edit", "fs_write", "fs_delete", "fs_move"), "Changed a project file"),
+    "work_read": "Looked at your calendar and tasks",
+    "work_change": "Changed your calendar or tasks",
+    "wake_timer_set": "Set a timer",
+    "wake_timer_list": "Looked at the timers",
+    "wake_timer_cancel": "Cancelled a timer",
+    "look_read": "Checked how your Bob looks",
+    "look_change": "Changed how your Bob looks",
+    "look_use": "Changed how your Bob looks",
+    "look_undo": "Undid a change to how your Bob looks",
+    "look_save": "Saved how your Bob looks",
+    "conversations_read": "Read an earlier conversation",
+    "memory_retire": "Removed a saved memory",
+    "memory_correct": "Corrected a saved memory",
+    "calc": "Worked out a sum",
+    "datetime_calc": "Worked out a date or time",
+    "units": "Converted a measurement",
+    "count": "Counted words or letters",
+    "delegate": "Gave tasks to helpers",
+    "handoff_status": "Checked how another agent is doing",
+    "agents_models": "Checked which model each agent uses",
+    **dict.fromkeys(("agent_model_set", "agent_model_clear"), "Changed which model an agent uses"),
+    "skill_manage": "Changed its instructions",
+    "bob_guide": "Read the guide to Bob",
+    "bob_installation": "Checked how Bob is set up",
+    **dict.fromkeys(("bob_source_list", "bob_source_read", "bob_source_search"), "Looked at how Bob is made"),
+    "projects_list": "Looked at your projects",
+    "project_read": "Looked at a project",
+    "project_git": "Checked the latest changes in a project",
+    "project_files_read": "Read a project file",
+    **dict.fromkeys(("project_files_list", "project_files_search"), "Read project files"),
+    "create_project": "Made a new project",
+    "create_team": "Made a new team",
+    **dict.fromkeys(("workspace_create", "workspace_mount"), "Asked for a project folder"),
+    "network_request": "Asked to use the internet",
+    "checkpoint_list": "Looked at earlier versions",
+    "pc_task_finish": "Finished on this PC",
+    **dict.fromkeys(("workflows_catalog", "workflows_list", "workflows_get"), "Looked at your workflows"),
+    "workflows_propose": "Suggested a workflow",
+    **dict.fromkeys(("workflow_run_status", "workflow_run_events"), "Checked how a workflow is doing"),
+    "workflow_run_report": "Read the report of a workflow",
+    "workflow_run_message": "Sent a message to a workflow",
+    "workflow_run_stop": "Asked a workflow to stop",
+    "workflow_run_notifications": "Changed what a workflow tells you",
+    "work_catalog": "Checked what is ready to start",
+    "work_recipe_save": "Saved a set of checks",
+    "work_prepare": "Prepared a job",
+    "work_start": "Started a job",
+    **dict.fromkeys(("work_status", "pipe_call"), "Checked how a job is doing"),
+    "work_cancel": "Asked a job to stop",
+    "work_team_save": "Saved a team",
+    "work_team_start": "Started a team",
+    "work_run_status": "Checked how a team is doing",
+    "work_run_cancel": "Asked a team to stop",
+    "bob_tool_definitions": "Checked how a tool works",
+    **dict.fromkeys(("bob_tool_call", "claude_bridge"), "Tried a tool"),
+}
+# Tools of other programs, named by where they come from.
+_FAMILIES = {
+    "pc_app": "Used a program on this PC",
+    "mcp__filesystem__": "Looked through files",
+    "mcp__browser__": "Used a web browser",
+    "linked__": "Used a connected service",
 }
 _PRESENT = dict(
     zip(
-        "Searched Read Ran Listed Wrote Opened Checked Used Changed Saved Looked Asked Finished Went".split(),
-        "Searching Reading Running Listing Writing Opening Checking Using Changing Saving Looking Asking Finishing Going".split(),
+        "Searched Read Ran Listed Wrote Opened Checked Used Changed Saved Looked Asked Finished Went "
+        "Set Cancelled Undid Removed Corrected Worked Converted Counted Gave Made Suggested Sent Prepared Started Tried Showed Closed".split(),
+        "Searching Reading Running Listing Writing Opening Checking Using Changing Saving Looking Asking Finishing Going "
+        "Setting Cancelling Undoing Removing Correcting Working Converting Counting Giving Making Suggesting Sending "
+        "Preparing Starting Trying Showing Closing".split(),
     )
 )
+_WORK_KINDS = {"calendar": "your calendar", "task": "your tasks", "tasks": "your tasks", "project": "your projects",
+               "board": "your board", "today": "your day", "app": "your Library", "library": "your Library"}
+
+
+_KIND = re.compile(r"""["']kind["']: ?["'](\w{1,12})["']""")
+
+
+def plain_name(tool):
+    return tool.removeprefix("mcp__bob__").replace("pc.", "pc_", 1)
+
+
+def tool_label(tool):
+    tool = plain_name(tool)
+    return _LABELS.get(tool) or next((text for start, text in _FAMILIES.items() if tool.startswith(start)), None)
+
+
+def work_kind(args):
+    """Which part of the shared work a call is about. ``args`` is a preview and may be cut short."""
+    try:
+        data = json.loads(args)
+        return data.get("kind") if isinstance(data, dict) else None
+    except (ValueError, TypeError):
+        found = _KIND.search(str(args or ""))
+        return found and found[1]
+
+
+def proposal_step(event, what, label):
+    """A change that waits for the person has not been made, and one that Bob refused was not either."""
+    # The preview is the start of the tool's own answer. Its first fields tell what came of it.
+    answer = str(event.get("preview") or "").lstrip()
+    if "'approval_id':" in answer or '"approval_id":' in answer:
+        return "Asked to change " + what
+    if event.get("ok") and not answer.startswith(("{'done': False", '{"done": false', "{'error'", '{"error"')):
+        return label
+    event["ok"] = False
+    return "Could not change " + what
+
 
 _FILE_ACTIONS = {
     "fs_write": ("change", "Changed"), "fs_edit": ("change", "Changed"),
-    "fs_delete": ("delete", "Deleted"), "fs_read": ("read", "Read"),
+    "fs_delete": ("delete", "Deleted"), "fs_move": ("move", "Moved"), "fs_read": ("read", "Read"),
     "preview_file": ("preview", "Previewed"),
 }
 
@@ -92,7 +199,7 @@ def builder_label(tool, outcome, filename, ok, default):
         if asked:
             return "Asked to run a command"
         if outcome == "failed":
-            return "Ran a command that did not pass"
+            return "Ran a command that ended with an error"
         if failed:
             return "Could not run a command"
     return default
@@ -127,7 +234,7 @@ def builder_step(tool, event, default):
                 return "Asks to " + _FILE_ACTIONS[tool][0] + " " + (name or "a project file")
             return "Asks to run a command" if tool == "shell_run" else "Asks to go back to an earlier version"
         if name and tool in _FILE_ACTIONS:
-            verb = {"change":"Changing", "delete":"Deleting", "read":"Reading", "preview":"Previewing"}
+            verb = {"change":"Changing", "delete":"Deleting", "move":"Moving", "read":"Reading", "preview":"Previewing"}
             return verb[_FILE_ACTIONS[tool][0]] + " " + name
         return default
     if tool == "checkpoint_restore" and note:
@@ -195,6 +302,7 @@ class Reply:
         self.steps = []
         self.count = self.seq = 0
         self.asking = set()
+        self.kinds = {}  # what a running calendar, task or board step is about
         self.question = None  # what this reply is waiting for the person to answer
 
     def frame(self, event):
@@ -243,10 +351,19 @@ class Reply:
             event["outcome"] = "not_started"
         if tool == "ask_operator" and not running:
             self.question = None
-        label = _LABELS.get(tool.replace("pc.", "pc_", 1))
+        name = plain_name(tool)
+        label = tool_label(tool)
+        kind = None
+        if name in ("work_read", "work_change"):
+            kind = work_kind(event.get("args")) if running else step and self.kinds.pop(step["n"], None)
+            verb, _, part = label.partition(" your ")
+            part = _WORK_KINDS.get(kind if isinstance(kind, str) else None, "your " + part)
+            label = verb + " " + part
         if label and running:
             verb, _, rest = label.partition(" ")
             label = (_PRESENT[verb] + " " + rest).strip()
+        elif name in ("work_change", "look_change", "look_undo", "look_use"):
+            label = proposal_step(event, part if name == "work_change" else "how your Bob looks", label)
         if tool in _FILE_ACTIONS or tool in ("shell_run", "checkpoint_restore"):
             label = builder_step(tool, event, label)
         if step is None:
@@ -254,6 +371,8 @@ class Reply:
             step = dict(n=self.count, tool=tool, since=self.updated)
             self.steps.append(step)
             self.steps = self.steps[-40:]
+        if running and kind:
+            self.kinds[step["n"]] = kind
         if progress == "asking":
             self.asking.add(step["n"])
         else:

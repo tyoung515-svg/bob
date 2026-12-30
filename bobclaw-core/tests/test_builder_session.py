@@ -365,13 +365,13 @@ def test_preview_and_plain_language_contract(name, monkeypatch):
     from core.tools.builder_tools import preview_file
     data = yaml.safe_load((Path(__file__).parents[1]/f'core/faces/templates/{name}.yaml').read_text())
     prompt = data['system_prompt']
-    for phrase in ('static', 'Open on this PC', 'tool', 'cannot read code', 'Details', 'single-purpose'):
+    for phrase in ("Bob's window" if name == 'fixer' else 'pc_window page=project:<file>', 'tool', 'cannot read code', 'Details', 'single-purpose'):
         assert phrase in prompt
     if name == 'builder':
         body = ' '.join(next(s['body'] for s in data['skills'] if s['id'] == 'bob.builder').split())
         for phrase in ('bob_guide', 'single-purpose', 'tool result', 'cannot read code'):
             assert phrase in body
-        assert 'never execute' in preview_file.description or 'executes JavaScript' in preview_file.description
+        assert 'It runs nothing' in preview_file.description and 'pc_window' in preview_file.description
     monkeypatch.setenv('BOB_FACE_PROMPTS', '1')
     # Card rendering does not need optional MCP transports.
     monkeypatch.setitem(sys.modules, 'core.tools.registry', SimpleNamespace(NATIVE_TOOLS={}, PIPE_OPERATIONS={}))
@@ -383,8 +383,7 @@ def test_preview_and_plain_language_contract(name, monkeypatch):
     guide = Path(__file__).parents[1]/'core/guide/topics'
     workspace = (guide/'workspaces-and-files.md').read_text()
     assert 'does not execute JavaScript' in workspace
-    assert 'inline scripts, forms and dialogs' in workspace
-    assert 'no-network sandbox' in workspace
+    assert 'runs it in the browser' in workspace
     assert 'storage failures' in workspace and 'keep state in memory' in workspace
     assert "Save to Library is the user's click" in workspace
 

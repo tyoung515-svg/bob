@@ -6,12 +6,18 @@ import { portalMessage, toPortalError } from './portal-protocol';
 import type { Catalog } from './portal-protocol';
 import { backendLabel, useModelProviders } from './model-providers';
 import { ClaudeSignin } from './ClaudeSignin';
+import { readableModel } from './model-names';
+import { localDay, localSessionTime } from './local-time';
 import { MODEL_APPLYING, modelGeneration, modelRestarting, notifyModelChanged, retryModelRead } from './model-reload';
 
 export type ChatGPTState = { signed_in: boolean; selected_model: string | null; last_refresh: string | null; model_selection_required: boolean };
 export type ClaudeState = { signed_in: boolean; selected_model: string | null; last_checked: string | null; model_selection_required: boolean };
 export type ModelStatus = { claude?: ClaudeState; signin_in_progress?: boolean; lane: string; providers: Record<string, boolean>; default_backend: string | null; ready: boolean; chatgpt?: ChatGPTState };
-type ChatGPTModels = ChatGPTState & { ok: boolean; account_default: string | null; models: {slug: string; account_default: boolean; selected: boolean}[]; error?: {code: string; detail: string} };
+type ChatGPTModels = ChatGPTState & { ok: boolean; account_default: string | null; models: {slug: string; account_default: boolean; selected: boolean}[]; error?: {code: string; detail: string};
+  /** Since the lists stay current. An older server sends none of these. */
+  read_at?: string | null; problem?: string | null; change?: {at: string; new: string[]; gone: string[]} | null };
+const SIGN_IN_AGAIN = 'ChatGPT asks you to sign in again.';
+const names = (slugs: string[]) => slugs.map(readableModel).join(', ');
 type SigninError = { code?: string; detail: string };
 type ModelEvent = { event: 'device_code'; url: string; code: string } | { event: 'done'; ok: boolean; model_notice?: string } | ({ event: 'error' } & SigninError);
 const LABELS: Record<string, string> = { openai_signin: 'OpenAI (ChatGPT)', openai_key: 'OpenAI', anthropic_key: 'Anthropic', deepseek_key: 'DeepSeek', google_key: 'Google', glm_key: 'GLM (Z.ai)', kimi_key: 'Kimi (Moonshot)', qwen_key: 'Qwen (Alibaba Model Studio)' };
@@ -28,7 +34,7 @@ export function ModelSetup({ invoke, onContinue, onConfigured, catalog, signinOn
   const [busy, setBusy] = useState(false), [login, setLogin] = useState(false);
   const [claudeBusy, setClaudeBusy] = useState(false), [refreshing, setRefreshing] = useState(false);
   const statusTimer = useRef<number>();
-  const statusFlight = useRef<Promise<ModelStatus | null> | null>(null), modelsFlight = useRef<Promise<void> | null>(null);
+  const statusFlight = useRef<Promise<ModelStatus | null> | null>(null), modelsFlight = useRef<Promise<boolean> | null>(null);
   const [error, setError] = useState(''), [message, setMessage] = useState('');
   const [device, setDevice] = useState<{ url: string; code: string } | null>(null);
   const [keyForm, setKeyForm] = useState(false), [provider, setProvider] = useState('openai');
@@ -36,13 +42,14 @@ export function ModelSetup({ invoke, onContinue, onConfigured, catalog, signinOn
   const [linkCopied, setLinkCopied] = useState(false), [pageState, setPageState] = useState<'' | 'opening' | 'opened' | 'failed'>('');
   const [signinError, setSigninError] = useState<SigninError | null>(null);
   const [models, setModels] = useState<ChatGPTModels | null>(null), [modelsError, setModelsError] = useState('');
-  const [askDefault, setAskDefault] = useState(false);
+  const [reading, setReading] = useState(false), [askDefault, setAskDefault] = useState(false);
   const [retryConfirmation, setRetryConfirmation] = useState('');
   const statusRead = useRef(0), statusGeneration = useRef(-1), modelsGeneration = useRef(-1);
   const key = useRef<HTMLInputElement>(null), alive = useRef(true), running = useRef(false), off = useRef<(() => void) | null>(null), submitted = useRef(false), cancelled = useRef(false);
   const setting = useRef(false), modelRead = useRef(0), deviceSequence = useRef(0);
   const signedIn = status?.chatgpt?.signed_in ?? status?.providers?.openai_signin ?? false;
   const selectedModel = models?.selected_model ?? status?.chatgpt?.selected_model;
+  const expired = signedIn && models?.ok === false && models.problem === SIGN_IN_AGAIN;
   useEffect(() => {
     setProvider(current => providers.some(row => row.method === 'key' && row.id === current)
       ? current : keyProviders[0]?.id ?? '');
@@ -95,11 +102,11 @@ export function ModelSetup({ invoke, onContinue, onConfigured, catalog, signinOn
       return null;
     } finally { if (sequence === statusRead.current) window.clearTimeout(statusTimer.current); }
   }
-  function loadModels(): Promise<void> {
+  function loadModels(): Promise<boolean> {
     const generation = modelGeneration(invoke);
     if (modelsFlight.current && modelsGeneration.current === generation) return modelsFlight.current;
-    modelsGeneration.current = generation;
-    const task = readModels().finally(() => { if (modelsFlight.current === task) modelsFlight.current = null; });
+    modelsGeneration.current = generation; setReading(true);
+    const task = readModels().finally(() => { if (modelsFlight.current === task) { modelsFlight.current = null; if (alive.current) setReading(false); } });
     modelsFlight.current = task; return task;
   }
   async function readModels() {
@@ -107,14 +114,20 @@ export function ModelSetup({ invoke, onContinue, onConfigured, catalog, signinOn
     try {
       const next = await retryModelRead(invoke, async () => {
         const value = await invoke<ChatGPTModels>('runtime_model_openai_models');
-        if (modelRestarting(invoke) && value.error?.code === 'chatgpt_models_unavailable') throw { code: 'transport_unavailable', detail: value.error.detail };
+        if (modelRestarting(invoke) && value.error?.code === 'chatgpt_models_unavailable' && !value.problem) throw { code: 'transport_unavailable', detail: value.error.detail };
         return value;
       });
-      if (!alive.current || sequence !== modelRead.current || generation !== modelGeneration(invoke)) return;
-      setModels(next); setModelsError(next.ok ? '' : portalMessage(next.error, 'ChatGPT models could not be read.'));
+      if (!alive.current || sequence !== modelRead.current || generation !== modelGeneration(invoke)) return false;
+      setModels(next); setModelsError(next.ok ? '' : next.problem ?? portalMessage(next.error, 'ChatGPT models could not be read.'));
+      return next.ok;
     } catch {
       if (alive.current && sequence === modelRead.current && generation === modelGeneration(invoke)) { setModelsError('ChatGPT models could not be read. Refresh or sign in again.'); }
+      return false;
     }
+  }
+  async function refreshList() {
+    // A new model shows in every picker at once.
+    if (await loadModels() && alive.current) window.dispatchEvent(new Event('bob-model-changed'));
   }
   async function configured() {
     await notifyModelChanged(invoke, onConfigured);
@@ -194,7 +207,7 @@ export function ModelSetup({ invoke, onContinue, onConfigured, catalog, signinOn
       const next = await invoke<ChatGPTModels>('runtime_model_openai_set_model', { model });
       if (!alive.current) return;
       setModels(next);
-      if (!next.ok) { setModelsError(portalMessage(next.error, 'The model could not be selected.')); return; }
+      if (!next.ok) { setModelsError(next.problem ?? portalMessage(next.error, 'The model could not be selected.')); return; }
       await applied('ChatGPT model saved.');
     } catch {
       if (alive.current) { setModelsError('The model may have been saved. Refresh model status before trying again.'); await refresh(); }
@@ -232,11 +245,11 @@ export function ModelSetup({ invoke, onContinue, onConfigured, catalog, signinOn
     </> : <p>Chat needs a model. Check model status or connect one below.</p>)}
     {!signinOnly && <h3>ChatGPT sign-in</h3>}
     <p>Use your ChatGPT subscription to connect GPT to Bob.</p>
-    <p role="status">{checkFailed ? 'Could not check the sign-in.' : !status ? 'Checking ChatGPT sign-in…' : signedIn ? 'Signed in · ' + (selectedModel ?? 'Choose a model') : 'Not signed in'}</p>
+    <p role="status">{checkFailed ? 'Could not check the sign-in.' : !status ? 'Checking ChatGPT sign-in…' : signedIn ? (expired ? 'Sign-in expired · ' : 'Signed in · ') + (selectedModel ? readableModel(selectedModel) : 'Choose a model') : 'Not signed in'}</p>
     {status?.signin_in_progress && <p role="status">A sign-in is in progress</p>}
-    {status?.chatgpt?.last_refresh && <p className="subtle">Sign-in refreshed: {status.chatgpt.last_refresh}</p>}
+    {status?.chatgpt?.last_refresh && <p className="subtle">Sign-in refreshed: {localSessionTime(new Date(status.chatgpt.last_refresh))}</p>}
     <div className="row-actions">
-      {providers.filter(row => row.method === 'signin' && row.id === 'openai').map(row => <button key={row.id} className="primary" disabled={busy || claudeBusy || !!status?.signin_in_progress} onClick={() => void signIn()}>Sign in with {row.label}</button>)}
+      {!expired && providers.filter(row => row.method === 'signin' && row.id === 'openai').map(row => <button key={row.id} className="primary" disabled={busy || claudeBusy || !!status?.signin_in_progress} onClick={() => void signIn()}>Sign in with {row.label}</button>)}
       {!signinOnly && <button disabled={busy || claudeBusy || !keyProviders.length} onClick={() => setKeyForm(true)}>Use an API key</button>}
       <button disabled={refreshing} onClick={() => void refresh()}>{checkFailed ? 'Check again' : 'Refresh model status'}</button>
     </div>
@@ -244,18 +257,23 @@ export function ModelSetup({ invoke, onContinue, onConfigured, catalog, signinOn
       <label htmlFor="chatgpt-model">ChatGPT model</label>
       <select id="chatgpt-model" value={selectedModel ?? ''} disabled={busy || claudeBusy || !!status?.signin_in_progress || !models?.ok} onChange={e => void chooseModel(e.target.value)}>
         <option value="" disabled>Choose a model…</option>
-        {selectedModel && !models?.models.some(row => row.slug === selectedModel) && <option value={selectedModel} disabled>{selectedModel} · not in the current list</option>}
-        {(models?.models ?? []).map(row => <option key={row.slug} value={row.slug}>{row.slug}{row.account_default ? ' (account default)' : ''}</option>)}
+        {selectedModel && !models?.models.some(row => row.slug === selectedModel) && <option value={selectedModel} disabled>{readableModel(selectedModel)} · not in the current list</option>}
+        {(models?.models ?? []).map(row => <option key={row.slug} value={row.slug}>{readableModel(row.slug)}{row.account_default ? ' (account default)' : ''}</option>)}
       </select>
       <p>This sets the provider's default model. Pick any of the provider's models per conversation in the chat using Provider, then Model.</p>
-      <button disabled={busy} onClick={() => void loadModels()}>Refresh ChatGPT models</button>
       {status?.chatgpt?.model_selection_required && !selectedModel && <p>Choose a model to finish ChatGPT setup.</p>}
-      {models?.account_default && <p>Account default: {models.account_default}</p>}
+      {models?.account_default && <p>Account default: {readableModel(models.account_default)}</p>}
+      {models?.change && <p>Changed on {localDay(models.change.at)}.{models.change.new.length > 0 && ' New: ' + names(models.change.new) + '.'}{models.change.gone.length > 0 && ' No longer offered: ' + names(models.change.gone) + '.'}</p>}
+      {models?.read_at && <p className="subtle">List last read: {localSessionTime(new Date(models.read_at))}</p>}
+      {modelsError && <p role="alert">{modelsError}</p>}
+      <div className="row-actions">
+        {expired && <button className="primary" disabled={busy || claudeBusy || !!status?.signin_in_progress} onClick={() => void signIn()}>Sign in again</button>}
+        <button aria-label="Refresh list of ChatGPT models" disabled={busy || reading} onClick={() => void refreshList()}>{reading ? 'Reading the list…' : 'Refresh list'}</button>
+      </div>
     </div>}
-    {modelsError && <p role="alert">{modelsError}</p>}
-    {askDefault && signedIn && <div role="group" aria-label="Choose the lane default">
-      <p>Make GPT the lane default, or keep your current default? Agents with their own model choice keep it.</p>
-      <button className="primary" disabled={busy || !selectedModel} onClick={() => void setDefault('openai_codex')}>Make GPT the lane default</button>
+    {askDefault && signedIn && <div role="group" aria-label="Choose the default model">
+      <p>Make GPT the default model, or keep the default you have now? Agents with their own model choice keep it.</p>
+      <button className="primary" disabled={busy || !selectedModel} onClick={() => void setDefault('openai_codex')}>Make GPT the default</button>
       <button disabled={busy} onClick={keepDefault}>Keep current default</button>
     </div>}
     {device && <div className="model-device">
@@ -278,7 +296,7 @@ export function ModelSetup({ invoke, onContinue, onConfigured, catalog, signinOn
       <button disabled={busy}>Save API key</button>
     </form>}
     {!signinOnly && !!catalog?.backends.length && <div>
-      <label htmlFor="model-default">Lane default</label>
+      <label htmlFor="model-default">Default model</label>
       <select id="model-default" value={status?.default_backend ?? ''} disabled={busy || claudeBusy || !status} onChange={e => void setDefault(e.target.value)}>
         <option value="" disabled>Choose a default…</option>
         {status?.default_backend && !catalog.backends.some(row => row.id === status.default_backend) && <option value={status.default_backend} disabled>{status.default_backend} · not in this catalog</option>}

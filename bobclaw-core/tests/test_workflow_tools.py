@@ -304,6 +304,8 @@ async def test_mcp_workflow_proxies_forward_token_and_preserve_refusals(monkeypa
         @property
         def status(self): return status[0]
         async def text(self):
+            if hits[-1][1].endswith('/workflow-proposals'):
+                return json.dumps({'proposal': {'id': 'p', 'planned_run_id': 'run-2', 'state': 'proposed', 'expires_at': 'soon'}})
             return json.dumps({'report': {'outcome': 'stopped'}}) if self.status == 200 else '{"error":{"code":"not_found"}}'
         async def __aenter__(self): return self
         async def __aexit__(self, *args): pass

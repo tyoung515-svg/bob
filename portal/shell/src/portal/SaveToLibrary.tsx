@@ -6,6 +6,8 @@ import { BuilderPreview } from './BuilderPreview';
 import { useBuilderRead } from './builder-read-store';
 import { builderApprovalIds, builderOutcome } from './BuilderApprovalCard';
 import { portalMessage } from './portal-protocol';
+import { commandFailed } from './ReplySteps';
+import type { ReplyStep } from './ReplySteps';
 
 /** A user click is required. Agent text can propose this action but cannot save. */
 export function SaveToLibrary({ client, store, projectId }: { client: PortalClient; store: LibraryStore; projectId: string }) {
@@ -34,15 +36,17 @@ export function SaveToLibrary({ client, store, projectId }: { client: PortalClie
         launch: 'open_result' as const, command: '', folder: '' };
       await store.saveApps(prior ? apps.map(a => a.id === prior.id ? app : a) : [app, ...apps]);
       setSaved(true); window.dispatchEvent(new Event('bob-library-changed'));
-      setNote('Saved to Library. Open result shows the static in-app preview. Use Open on this PC to run the page’s inline scripts in a confined browser sandbox. No files were copied.');
+      setNote('Saved to Library.');
     } catch (e) { setNote(`Not saved: ${portalMessage(e)}`); }
     finally { setBusy(false); }
   }
   return <span><button disabled={busy || saved || store.canSaveResult?.()===false} onClick={() => void save()}>{saved ? 'Saved to Library' : 'Save to Library'}</button>{note && <p role="status">{note}</p>}</span>;
 }
 
-export function BuilderFinishStrip({ client, store, projectId, conversationId, content, scope, refreshKey, stopped }: {
+export function BuilderFinishStrip({ client, store, projectId, conversationId, content, scope, refreshKey, stopped, steps = [] }: {
   client: PortalClient; store: LibraryStore; projectId: string; conversationId: string; content: string; stopped?: boolean; scope: string; refreshKey?: string;
+  /** What Bob did in this reply, also what needed no card. */
+  steps?: ReplyStep[];
 }) {
   const read = useBuilderRead(client, conversationId, scope, refreshKey);
   const ids = builderApprovalIds(content, conversationId);
@@ -65,7 +69,9 @@ export function BuilderFinishStrip({ client, store, projectId, conversationId, c
     const names = [...new Set(rows.filter(row=>row?.summary!=='checkpoint_restore').map(row=>row?.detail.path).filter(Boolean))];
     return rows.length>1 && names.length ? <p role="status">{names.join(', ')}</p> : null;
   }
-  return <section className="builder-finish" aria-label="Builder task result"><strong role="status">Job done</strong>
+  // Bob's records say how the commands ended, a repaired one too. Without that only the steps tell.
+  const wrong = rows.some(row=>row?.reply_check) ? rows.some(row=>row?.reply_check==='failed') : commandFailed(steps);
+  return <section className="builder-finish" aria-label="Builder task result"><strong role="status">{wrong ? 'A command ended with an error. The steps show which one.' : 'Job done'}</strong>
     <LibraryResult client={client} projectId={projectId} />
     <SaveToLibrary client={client} store={store} projectId={projectId} />
   </section>;
@@ -79,6 +85,6 @@ export function LibraryResult({ client, projectId }: { client: PortalClient; pro
     catch (e) { setError(portalMessage(e)); }
   }
   return <><button className="primary play" onClick={() => void open()}>Open result</button>
-    {result && <BuilderPreview key={`${projectId}:${result.conversation_id}:${result.path}`} client={client} conversationId={result.conversation_id} initialPath={result.path} autoLoad readOnlyPath />}
+    {result && <BuilderPreview key={`${projectId}:${result.conversation_id}:${result.path}`} client={client} conversationId={result.conversation_id} initialPath={result.path} autoLoad readOnlyPath onWindow={() => setResult(null)} />}
     {error && <p role="alert">{error}</p>}</>;
 }

@@ -272,7 +272,10 @@ async def test_reported_names_do_not_supply_review_identity(setup):
 
 async def test_default_unavailable_and_epoch_revocation(setup):
     s,a,click=setup; s.test_only_runner_available=False
+    s.runtime.rows[3].update(runnable=False,reasons=['needs provider key'])
+    s.runtime.rows[4].update(runnable=False,reasons=['entitlement_lapsed'])
     catalog=await call(s,a,'catalog'); assert catalog['available'] is False and catalog['reasons']==[UNAVAILABLE]
+    assert [b['binding_id'] for b in catalog['bindings']]==['one','two','three','four']  # Switched off: not offered.
     p=await proposed(s,a)
     assert UNAVAILABLE in p['reasons']
     w=(await start(s,click,p))['run']

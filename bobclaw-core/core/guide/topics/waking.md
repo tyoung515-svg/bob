@@ -5,6 +5,8 @@ Use a timer when you need to come back to the owner in this conversation. After 
 
 A timer wakes you in this conversation. To remind the owner on their phone, a calendar entry with `remind` is enough (tasks-library-runs topic).
 
+A reply can set and cancel timers while it runs and may use the PC. When a timer woke it or the message had waited behind another reply, that is ten minutes; otherwise it is as long as the reply lasts, which is 30 minutes in the PC app and never more than four hours. After Stop it cannot.
+
 When work you started is still running, offer to check back. Set a timer or rely on a known run wake-up when the owner asked you to keep an eye on it.
 
 On a wake, read what you need first. For a workflow, start with the run summary. Say what happened and what the owner needs to do in plain words. Leave the existing report in place for details. If nothing changed and the owner did not ask for every update, give a one-line update or quietly set the next timer, according to their request.

@@ -21,9 +21,10 @@ def endpoint(port: str) -> dict:
     url = f'http://127.0.0.1:{int(port)}/health'
     try:
         with build_opener(ProxyHandler({})).open(url, timeout=2) as response:
-            body = response.read(1024 * 1024)
-            return {'url': url, 'healthy': response.status == 200, 'status': response.status,
-                    'body': json.loads(body)}
+            body = json.loads(response.read(1024 * 1024))
+            # A core that started only half answers, but it says so.
+            half = isinstance(body, dict) and body.get('ready') is False
+            return {'url': url, 'healthy': response.status == 200 and not half, 'status': response.status, 'body': body}
     except (OSError, URLError, HTTPError, ValueError) as exc:
         return {'url': url, 'healthy': False, 'error': str(exc)}
 

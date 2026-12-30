@@ -9,15 +9,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
+import androidx.compose.ui.window.DialogWindowProvider
 import app.bob.companion.look.*
 
 // Minimum geometry from SPEC. Type, spacing, colours and corners come from the active look.
 object Phone {
     val touch = 44.dp
+    val tap = 48.dp
     val header = 52.dp
     val thread = 54.dp
     val tabs = 58.dp
@@ -78,9 +80,9 @@ val Style.radius get() = look.forWidth(bars,"shape").num("radius").dp
     }
 }
 
-@Composable fun Choice(label: String, selected: Boolean, inset: Dp = style.gap, click: () -> Unit) {
+@Composable fun Choice(label: String, selected: Boolean, inset: Dp = style.gap, touch: Dp = Phone.touch, click: () -> Unit) {
     val s = style
-    Box(Modifier.heightIn(min = Phone.touch).widthIn(min = Phone.touch).semantics { this.selected = selected }
+    Box(Modifier.heightIn(min = touch).widthIn(min = touch).semantics { this.selected = selected }
         .clickable(onClick = click),contentAlignment = Alignment.Center) {
         Box(Modifier.heightIn(min = 34.dp).widthIn(min = Phone.touch)
             .background(if (selected) s.color("raised") else Color.Transparent,MaterialTheme.shapes.medium)
@@ -96,16 +98,22 @@ val Style.radius get() = look.forWidth(bars,"shape").num("radius").dp
 }
 
 @Composable fun Sheet(title: String, close: () -> Unit, subtitle: String = "",
-                      footer: @Composable ColumnScope.() -> Unit = {}, scrollAll: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+                      footer: @Composable ColumnScope.() -> Unit = {}, scrollAll: Boolean = false, scroll: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
     val s = style
     val mode = if (inkFor(s.colors.getValue("canvas")) == "#ffffff") "dark" else "light"
     ModalBottomSheet(onDismissRequest = close,sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = s.color("panel"),contentColor = s.ink,shape = MaterialTheme.shapes.large,
         scrimColor = s.color("scrim").copy(alpha = s.doc.obj("shape").obj("scrimOpacity").num(mode) / 100f),
         dragHandle = { Box(Modifier.semantics { contentDescription = "Sheet handle" }.padding(start = 8.dp,end = 8.dp,top = 10.dp,bottom = 4.dp).size(32.dp,4.dp).background(s.edge,CircleShape)) }) {
-        val scroll = Modifier.verticalScroll(rememberScrollState())
+        // The sheet is a window of its own. Without this Android lays a white or dark strip over its lower edge.
+        val view = LocalView.current
+        SideEffect {
+            generateSequence(view.parent) { it.parent }.firstNotNullOfOrNull { (it as? DialogWindowProvider)?.window }
+                ?.isNavigationBarContrastEnforced = false
+        }
+        val scrolling = if (scroll) Modifier.verticalScroll(rememberScrollState()) else Modifier
         Column(Modifier.fillMaxWidth().padding(horizontal = Phone.gutter).padding(bottom = 6.dp)
-            .then(if (scrollAll) scroll else Modifier)) {
+            .then(if (scrollAll) scrolling else Modifier)) {
             Row(Modifier.heightIn(min = Phone.header),verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(title,Modifier.semantics { heading() },style = MaterialTheme.typography.titleMedium)
@@ -113,7 +121,7 @@ val Style.radius get() = look.forWidth(bars,"shape").num("radius").dp
                 }
                 IconAction("close","Close",close)
             }
-            Column(Modifier.fillMaxWidth().then(if (scrollAll) Modifier else Modifier.weight(1f,fill = false).then(scroll)),content = content)
+            Column(Modifier.fillMaxWidth().then(if (scrollAll) Modifier else Modifier.weight(1f,fill = false).then(scrolling)),content = content)
             footer()
         }
     }

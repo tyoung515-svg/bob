@@ -251,7 +251,7 @@ export function OwnerSessionIndicator({ client, catalog, eligible }: { client: P
     catch (e) { setError(JSON.stringify(toPortalError(e))); }
     finally { generation.current++; setSession({ active: false }); setOpen(false); setBusy(false); }
   }
-  const label = confirmed ? 'Confirmed as owner' : 'PC access locked';
+  const label = confirmed ? 'Confirmed as owner' : 'Not confirmed as owner';
   const lockReason = operationReason(catalog, 'owner.lock'), logoutReason = operationReason(catalog, 'owner.logout');
   return <div className="owner-control" ref={control} onKeyDown={event => {
     if (event.key === 'Escape' && open) { event.stopPropagation(); setOpen(false); trigger.current?.focus(); }
@@ -259,7 +259,7 @@ export function OwnerSessionIndicator({ client, catalog, eligible }: { client: P
     {confirmed || currentError ? <button ref={trigger} type="button" className="owner-trigger" aria-expanded={open}
       aria-controls={open ? menuId : undefined} aria-label={'Owner · ' + label} title="Owner"
       onClick={() => setOpen(!open)}><OwnerGlyph />{label}</button> :
-      <span className="owner-trigger" aria-label="PC access locked" title="Owner"><OwnerGlyph />PC access locked</span>}
+      <span className="owner-trigger" aria-label="Not confirmed as owner" title="Owner"><OwnerGlyph />Not confirmed as owner</span>}
     {open && (confirmed || currentError) && <div id={menuId} className="owner-menu">
       {confirmed && <>
         <button type="button" title={lockReason} disabled={busy || !!lockReason} onClick={() => void lock()}>Lock</button>

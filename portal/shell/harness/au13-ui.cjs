@@ -61,7 +61,7 @@ function fixture(mode = 'this_pc') {
 (async () => {
   let f = fixture(); await mount(f);
   assert.deepEqual([...document.querySelectorAll('.auth-list strong')].map(node => node.textContent), ['Reviewer', 'Builder'], 'backend order retained');
-  assert.equal(f.count('get'), 1); assert.match(text(), /GPT \/ Sol \(sol\)/); assert.match(text(), /Lane default/);
+  assert.equal(f.count('get'), 1); assert.match(text(), /GPT \/ Sol/); assert.match(text(), /Uses the default model/);
   assert.match(text(), /next turn/); assert.match(text(), /running finishes on the model it started with/);
   assert.match(text(), /conversation’s own model choice still wins/); assert.match(text(), /Settings, Keys and sign-ins/);
   assert.equal(document.querySelector('label[for="agent-model-builder"]').textContent, 'Model for Builder');
@@ -126,16 +126,20 @@ function fixture(mode = 'this_pc') {
   f = fixture(); await mount(f, { catalog: null, hello: null }); assert.match(text(), /Reading Bob’s capabilities/); assert.equal(f.calls.length, 0); await unmount();
   f = fixture(); await mount(f, { catalog: null }); assert.ok(select('builder'), 'hello alone can advertise v1'); await unmount();
 
+  f = fixture(); f.state.choices = [];
+  for (const agent of f.state.agents) Object.assign(agent, { effective: { backend: null, model: null }, runnable: false, reason: 'None is not configured in this lane.' });
+  await mount(f); assert.match(select('builder').closest('li').textContent, /No model connected yet/); assert.doesNotMatch(text(), /None is not|null/); await unmount();
+
   for (const mode of ['this_pc', 'server']) for (const experience of ['simple', 'pro']) {
     f = fixture(mode); root = createRoot(document.getElementById('root'));
     await flush(() => root.render(React.createElement(SettingsView, { invoke: f.invoke, client: f.client, catalog, hello, profiles: null,
       onProfiles() {}, onReconnect() {}, appearance: { ...DEFAULT_APPEARANCE, experience }, onAppearance() {}, pendingApprovals: 0 })));
     await click('Models'); assert.ok(select('builder')); assert.equal(f.count('get'), 1);
     const section = document.querySelector('[aria-label="Agents"]'), setup = document.querySelector('.model-setup');
-    assert.ok(setup.compareDocumentPosition(section) & window.Node.DOCUMENT_POSITION_FOLLOWING, 'Agents follows the lane default');
+    assert.ok(setup.compareDocumentPosition(section) & window.Node.DOCUMENT_POSITION_FOLLOWING, 'Agents follows the default model');
     await choose('builder', value(other)); await choose('builder', '');
     assert.equal(f.count('set'), 1); assert.equal(f.count('clear'), 1);
     assert.ok(f.calls.filter(call => call.cmd.startsWith('portal_agents_models_')).every(call => call.mode === mode)); await unmount();
   }
-  console.log('AU13 UI: read/order, set/clear, labels, provider groups, disabled reasons, unavailable assignment, conflicts/refusals, busy guard, exact retry/navigation, old Bob, both modes and experiences PASS');
+  console.log('AU13 UI: read/order, set/clear, labels, provider groups, disabled reasons, unavailable assignment, no model yet, conflicts/refusals, busy guard, exact retry/navigation, old Bob, both modes and experiences PASS');
 })().catch(error => { console.error(error); process.exit(1); });

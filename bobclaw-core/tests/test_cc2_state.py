@@ -48,7 +48,8 @@ def test_symlinked_transcript_is_never_written(lane, tmp_path):
 
 
 def test_first_reported_name_is_kept_separately_for_every_alias(lane):
-    from core.worker.claude import MODELS
+    from core.worker.programs import claude_names
+    MODELS = claude_names()
     for index, alias in enumerate(MODELS):
         turn = format(index + 1, '032x')
         state.record(turn, 'model', {'selection': alias, 'reported': 'full-' + alias})

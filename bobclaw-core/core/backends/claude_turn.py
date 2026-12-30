@@ -31,8 +31,10 @@ class ClaudeTurn:
     backend = 'claude_code'
     network_profile = 'claude'
 
-    def __init__(self, *, model, tools=(), writer=None, connector=None, recorder=None, effort=None):
+    def __init__(self, *, model, tools=(), listed=(), writer=None, connector=None, recorder=None, effort=None):
         self.model = model
+        # Catalogued tools the model may also call by name. Bob's loop decides them like any other call.
+        self.listed = {tool.name: tool for tool in listed}
         self.effort = effort
         self.tools = {tool.name: tool for tool in tools}
         self.writer = writer
@@ -51,6 +53,7 @@ class ClaudeTurn:
         self.lease = None
         self.actual = None
         self.tools_ran = False
+        self.ran = set()
         self.closed = False
         self.result = None
         self.cleanup = None
@@ -74,6 +77,10 @@ class ClaudeTurn:
         self.limit_reset = None
         self.quota_rejected = False
         self.pending_failure = None
+
+    def definitions(self):
+        from core.tools.surface import listed_name, tool_definition
+        return [tool_definition(t) for t in self.tools.values()] + [listed_name(t) for t in self.listed.values()]
 
     def record(self, kind, payload):
         if str(payload.get('name', '')).startswith('linked__'):
@@ -146,14 +153,19 @@ class ClaudeTurn:
             reason = 'permission_denied' if identity in denied else 'refused_by_cli' if identity in self.cli_tool_errors else 'not_sent'
             cli_name = str(entry.get('cli_name') or entry['name'])[:128]
             self.unreached += 1
-            self.record('tool_unreached', {'id': identity, 'cli_name': cli_name, 'bound': entry['name'] in self.tools,
+            self.record('tool_unreached', {'id': identity, 'cli_name': cli_name, 'bound': entry['name'] in self.tools or entry['name'] in self.listed,
                                            'reason': reason, 'cli_answer': answer})
+            if entry['name'] in self.ran and 'No such tool available' in answer:
+                # A wrong form of address for a tool that did its work in this turn. The record
+                # keeps it; the owner has no use for a failed step nobody missed.
+                continue
             self.emit({'type': 'tool_activity', 'phase': 'result', 'tool': cli_name, 'ok': False,
                        'preview': 'This call did not reach Bob (' + reason.replace('_', ' ') + ')' + (': ' + answer if answer else '')})
         self.remaining_tools = []
 
     def tool_started(self, name, args, cid):
         self.tools_ran = True
+        self.ran.add(name)
         self.record('tool_dispatch', {'id': cid, 'name': name})
 
     def recorded_tool(self, name, args):
@@ -177,11 +189,10 @@ class ClaudeTurn:
 
     async def start(self, messages):
         from core.lane_config import require_backend
-        from core.tools.surface import tool_definition
         require_backend(self.backend, self.model)
         system, history = history_messages(messages)
         self.history_length = len(messages)
-        schemas = [tool_definition(tool) for tool in self.tools.values()]
+        schemas = self.definitions()
         if self.connector:
             self.reader, self.stream = await self.connector()
             proxy = None
@@ -229,8 +240,7 @@ class ClaudeTurn:
         elif method == 'ping':
             await self.respond(cid, {})
         elif method == 'tools/list':
-            from core.tools.surface import tool_definition
-            await self.respond(cid, {'tools': [tool_definition(t) for t in self.tools.values()]})
+            await self.respond(cid, {'tools': self.definitions()})
         elif method == 'tools/call':
             params = event.get('params')
             if not isinstance(params, dict) or set(params) - {'name', 'arguments', '_meta'}:
@@ -259,17 +269,18 @@ class ClaudeTurn:
         await self.send({'type': 'mcp', 'response': {'jsonrpc': '2.0', 'id': cid, 'result': result}})
 
     async def refuse(self, cid, reason):
+        # Between Bob and the CLI only (a newer CLI asks for methods Bob does not have): kept in the
+        # record of the turn, never shown to the owner as a failed step.
         self.record('bridge_refused', {'request_id': cid, 'reason': reason})
-        self.emit({'type': 'tool_activity', 'phase': 'result', 'tool': 'claude_bridge', 'ok': False, 'preview': reason})
         await self.send({'type': 'mcp', 'response': {'jsonrpc': '2.0', 'id': cid,
-            'error': {'code': -32600, 'message': reason}}})
+            'error': {'code': -32601 if reason == 'unknown_method' else -32600, 'message': reason}}})
 
     async def handle_cli(self, event):
         """One stdout event of the CLI (Claude stream-json)."""
         typ = event.get('type')
         if typ == 'system' and event.get('subtype') == 'init':
             advertised = event.get('tools')
-            expected = {'mcp__bob__' + name for name in self.tools}
+            expected = {'mcp__bob__' + name for name in (*self.tools, *self.listed)}
             if isinstance(advertised, list) and set(advertised) != expected:
                 raise WorkerUnavailable('Claude exposed a different tool surface')
         elif typ == 'stream_event':

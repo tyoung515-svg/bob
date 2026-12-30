@@ -221,19 +221,22 @@ class CodexCodeClient:
         #   • NEITHER set → default to the native ``gpt`` profile, NEVER the shared
         #     ~/.codex litellm base default (that default is why a bare spawn used to hit
         #     the dead proxy).
+        # In a worker lane "gpt" is named by its provider: see profile_words.
+        from core.worker.codex_turn_contract import profile_words
+        native = profile_words("gpt") if execution_mode() == "worker" else ["-p", "gpt"]
         profile = posture.get("profile")
         model = posture.get("model")
         if profile:
-            argv += ["-p", str(profile)]
+            argv += native if profile == "gpt" else ["-p", str(profile)]
             if model:
                 argv += ["-m", str(model)]
         elif model:
             if _is_gpt_model(model):
-                argv += ["-p", "gpt", "-m", str(model)]
+                argv += [*native, "-m", str(model)]
             else:
                 argv += ["-m", str(model), "-c", "model_provider=litellm"]
         else:
-            argv += ["-p", "gpt"]
+            argv += native
 
         # Sandbox + working root. Scratch-write reads the repo but writes only the
         # scratch cwd, network OFF (codex defaults network ON under workspace-write).

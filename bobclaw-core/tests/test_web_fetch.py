@@ -108,3 +108,28 @@ def test_large_text_is_truncated(monkeypatch):
     assert result["ok"] is True
     assert "truncated at" in result["text"]
     assert result["truncated"] is True
+
+
+@pytest.mark.parametrize("unit", ["<!--", "<script ", "<style>", "<", "<script><style></style>", "<!-- <b "])
+def test_a_page_that_never_closes_its_tags_does_not_hold_the_core(unit):
+    import time
+
+    page = ("<p>start</p>" + unit * (1_000_000 // len(unit))).encode()
+    began = time.monotonic()
+    assert "start" in web.to_text(page, "text/html")
+    assert time.monotonic() - began < 5
+
+
+def test_the_page_text_is_what_the_plain_patterns_gave():
+    import random
+    import re
+
+    code = re.compile(r"<(script|style)\b.*?</\1>", re.IGNORECASE | re.DOTALL)
+    comment, any_tag = re.compile(r"<!--.*?-->", re.DOTALL), re.compile(r"<[^>]+>")
+    parts = ["<script>", "</script>", "<STYLE a=1>", "</style>", "<!--", "-->", "<!-->", "<", ">", "<>", "<b>", "x", " y ", "\n", "--"]
+    rng = random.Random(4)
+    for _ in range(4000):
+        text = "".join(rng.choice(parts) for _ in range(rng.randrange(1, 24)))
+        assert web._without_code(text) == code.sub(" ", text), text
+        assert web._up_to_last(comment, "-->", text) == comment.sub(" ", text), text
+        assert web._up_to_last(any_tag, ">", text) == any_tag.sub(" ", text), text

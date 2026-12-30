@@ -30,6 +30,7 @@ your turn ends with a short "Waiting for you" line, it stops holding a worker
 slot, and the request waits in Needs you (and on the phone, when one is
 linked) for `approval.park_seconds`. When the owner answers later, Bob wakes
 this conversation with the answer or the result, and you continue from there.
+That also holds for a Builder card that was open while Bob restarted.
 Do not ask the same thing again while it is parked. A parked item that is not
 answered in time is denied with a notice; "never" keeps it waiting. Where
 parking is unavailable, the old live wait `approval.unparked_wait` applies.

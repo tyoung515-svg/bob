@@ -2,7 +2,7 @@
 
 Skill writes go straight through in auto/yolo; approve/suggest
 show the change first. The mode is this conversation's PC permission mode when
-the Windows app reports one; the lane value BOB_SKILL_WRITES=ask|auto overrides
+the PC app reports one; the lane value BOB_SKILL_WRITES=ask|auto overrides
 it. With no mode known Bob is loose by default (auto).
 """
 from __future__ import annotations

@@ -374,12 +374,18 @@ def test_core_execution_inventory():
     found = {}
     for folder in ('core', 'api', 'tools'):
         for path in (core / folder).rglob('*.py'):
+            if path.is_relative_to(core / 'tools/coding_bench'):
+                continue  # For the owner's PC, never in the package (test_coding_bench.py).
             sites = execution_sites(path.read_text(encoding='utf-8-sig'), include_legacy=False)
             if sites:
                 found[path.relative_to(core).as_posix()] = sites
     assert found == {
         'core/build/contracts.py': Counter({'compile': 1}),  # parse-only, never exec
         'core/builder/egress_proxy.py': Counter({'__import__': 1}),
+        # Reads code, never runs it: Python's parse-only compile, bash -n, a fork that is ended after a second.
+        'core/builder/syntax.py': Counter({'compile': 1, 'subprocess.run': 1, 'os.fork': 1, 'importlib.import_module': 1}),
+        # The same readers for a file that a person opens: own process, no environment, Landlock and seccomp, 3 s.
+        'core/builder/marks.py': Counter({'subprocess.run': 1, 'importlib.import_module': 2}),
         'core/execution/limits.py': Counter({'importlib.import_module': 2}),
         'core/execution/child_workspaces.py': Counter({'subprocess.run': 1, 'subprocess.Popen': 1}),  # controller-only Git, argv/no shell
         'core/tool_jobs/checked_runner.py': Counter({'subprocess.Popen': 1}),  # installed worker child only

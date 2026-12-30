@@ -1122,6 +1122,8 @@ class Announcer:
                     self.state.card(recipient,item)
             await self.deliver_gates(recipient,item)
             return
+        if item['kind']=='builder' and item.get('data',{}).get('status','pending')!='pending':
+            return  # Never asked here: a step that ran without a card, or somebody's Undo.
         text=card_text(item, prefix=self.prefix)
         self.state.card(recipient,item)
         markup=[(label,self.state.callback(recipient,{'item':item,'action':action})) for label,action in actions(item)] if self.approvals=='decide' and (self.buttons or item['kind']=='pc') else []

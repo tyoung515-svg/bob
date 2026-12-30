@@ -114,7 +114,58 @@ bash deploy/runtime/smoke.sh bob-runtime:r2
 Unfilled/malformed download digests fail before download; mismatches fail the
 build (or model fetch) and delete the downloaded file. The GGUF is fetched only
 by `bob-embedder fetch`, not during the image build. Python is the uv-managed
-3.13 line; package resolution follows the two existing requirements files.
+3.13 line.
+
+### Python libraries
+
+The image installs exactly what `requirements.lock` lists, by version and SHA256, and
+nothing else. The tests use the same file, so that what runs is what was tested:
+
+```bash
+uv venv --python 3.13 ~/bob-test-python
+uv pip sync --require-hashes --python ~/bob-test-python/bin/python deploy/runtime/requirements.lock
+uv pip install --python ~/bob-test-python/bin/python pytest-timeout
+```
+
+The `requirements*.txt` files say what Bob needs; the lock says which versions. After a
+change in one of them, or to take newer versions, run this from the repository root,
+repeat the `sync` above, run all tests and commit both files:
+
+```bash
+uv pip compile bobclaw-core/requirements.txt bobclaw-gateway/requirements.txt \
+  bobclaw-telegram/requirements-runtime.txt bobclaw-phone/requirements-runtime.txt \
+  --python-version 3.13 --python-platform x86_64-manylinux_2_39 --generate-hashes --no-annotate \
+  --custom-compile-command 'see deploy/runtime/README.md, Python libraries' \
+  -o deploy/runtime/requirements.lock
+```
+
+Versions in the lock stay as they are unless a requirement forces a change; add
+`--upgrade-package NAME` or `--upgrade` to move them. A newer `tiktoken` may ask for
+another word list: `bobclaw-core/core/memory/tiktoken/` holds the one that Bob counts
+with, so that a core start needs no internet. A test says when it no longer fits.
+
+### The Builder's workshop
+
+The programs a Builder command finds lie in `/opt/bob/.venv/workshop`: Python with pip, pytest
+and ruff, Node with npm and TypeScript, a C and C++ compiler, make and ripgrep. They are
+in Bob's own folder and not in the system because an update carries `/opt/bob` and not the
+system's packages, and among the libraries there because the updater compares every other file
+of that folder with the source. The fence lets a command read them, never change them.
+
+- `workshop/pins.txt` holds version, SHA256, licence and address of every download. To take a
+  newer version change the row; the build stops when a checksum does not fit.
+- `workshop/requirements.txt` and `python.lock` do the same for the Python tools; the first
+  file holds the command that makes the second.
+- `workshop/bin/` are the starters. `python`, `pip` and `pytest` use the project's own
+  `.venv` when it has one, and the first `pip install` makes it.
+- `make` is built from source without `posix_spawn`: the fence forbids a call that Ubuntu's
+  make needs.
+
+`bob-lane workshop-memory <name>` shows how much memory a command of this person may use,
+`bob-lane workshop-memory <name> 4G` changes it at once and for good (2G at first).
+
+`tests/workshop_acceptance.py` tries every tool, and every address that must stay refused,
+inside the real fence of a disposable server.
 
 The export is `dist/bob-runtime-r2.tar.gz` and its adjacent `.sha256`. It comes
 from `docker export` of a **created, never booted** container, so it contains no
@@ -249,7 +300,7 @@ Each lane has its own `bob-memory/codex-home` and native OpenAI `gpt` CLI profil
 without an invented model pin. Existing owner profiles survive provisioning.
 Worker ownership and shared-auth rules are in [WORKER-BOUNDARY.md](WORKER-BOUNDARY.md).
 `CODEX_HOME` is recorded in `lane.env`. The image installs checksum-pinned Codex
-0.166.0. Configured-lane face routing uses the selected, enrolled lane default;
+0.180.0. Configured-lane face routing uses the selected, enrolled lane default;
 missing setup is reported rather than substituting another provider. The public
 setup name `claude` maps to core's `claude_api` dispatch. `codex_code` remains the
 Codex coding agent, without Bob's native tool loop or a workflow binding.
@@ -283,6 +334,16 @@ the lane can still serve `/health`, with embedding-based search unavailable.
 both `/health` responses for every configured lane. It exits nonzero for failed
 required runtime units/endpoints; retained lanes and an intentionally absent
 embedder model are excluded from the aggregate health result.
+
+A core that could not open its storage or its worker queue keeps running and tries
+again by itself, after 2 seconds and later every 15 seconds. Until then its `/health`
+still answers 200, but with `"ready": false` and `waiting_for`, and `bob-health`
+counts that lane as unhealthy. An update waits up to two minutes for it and then
+goes back to the old version.
+
+At a start the core runs no SQL file that `bob_runtime_migrations` already names
+with the same digest. Running them locks most tables, and all lanes share them.
+Without that table (a source checkout) they still run at every start.
 
 ## Local checks
 

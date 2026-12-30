@@ -102,7 +102,7 @@ export function BuilderModeBar({ client, catalog, conversationId, scope, refresh
   const expired = mode?.mode === 'yolo' && builderTime(mode.expires_at) <= now;
   const disabled = busy || !mode || expired;
   return <Protected label="Builder permissions"><section className="builder-mode-bar" aria-label="Builder permissions">
-    <label>Mode <select aria-label="Builder mode" value={mode?.mode ?? ''} disabled={disabled} onChange={e => void change(e.target.value as BuilderMode)}>
+    <label>Project workspace <select aria-label="Builder mode" title="What the Builder may do in the project workspace on the server. The mode for this PC is beside it." value={mode?.mode ?? ''} disabled={disabled} onChange={e => void change(e.target.value as BuilderMode)}>
       {!mode && <option value="">Reading server mode…</option>}
       {builderModes.map(m => <option key={m} value={m}>{m[0].toUpperCase() + m.slice(1)}</option>)}
     </select></label>
@@ -126,7 +126,7 @@ export function BuilderModeBar({ client, catalog, conversationId, scope, refresh
     <button type="button" onClick={() => setPreview(p => !p)}>Preview workspace file</button>
     {preview && mode?.project_id && <>
       <WorkspaceBrowser key={mode.project_id} client={client} projectId={mode.project_id} onFile={path => setFile({ project: mode.project_id!, path })} />
-      {file?.project === mode.project_id && <BuilderPreview key={`${conversationId}:${mode.project_id}:${file.path}`} client={client} conversationId={conversationId} initialPath={file.path} autoLoad readOnlyPath />}
+      {file?.project === mode.project_id && <BuilderPreview key={`${conversationId}:${mode.project_id}:${file.path}`} client={client} conversationId={conversationId} initialPath={file.path} autoLoad readOnlyPath onWindow={() => setFile(null)} />}
     </>}
     {Array.isArray(mode?.approvals) && mode.approvals.length > 0 && <details open><summary>Pending Builder actions</summary><div style={{ maxHeight: '30vh', overflow: 'auto' }}>
       {mode.approvals.slice(0, 100).filter(a => a.conversation_id === conversationId && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(a.approval_id)).map(a =>

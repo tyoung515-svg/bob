@@ -41,6 +41,8 @@ class MainActivity : ComponentActivity() {
         val fresh = savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0
         model.start(getSharedPreferences("sample", MODE_PRIVATE), if (fresh) intent.action else null, savedInstanceState)
         val app = application as BobApplication
+        // Bob goes on in the background after the app was swiped away. A website does not come back by itself.
+        if (savedInstanceState == null) app.real.value?.sharedWork?.run { if (preview?.isSite() == true) preview = null }
         if (fresh) handle(intent)
         enableEdgeToEdge()
         app.start()
@@ -609,7 +611,13 @@ private fun BobApp(session: Session, history: LookHistory) {
             }
         }
     }
+    val docked = !typing && !s.wide && (!sideways || !work.scrollDock) && (route == "agents" || isWork)
+    // Android's navigation buttons stand on the colour of whatever is lowest on the screen.
+    val tinted = if (full) work.preview != null else !s.wide && !thread && (!top || docked)
     Surface(Modifier.fillMaxSize()) {
+        if (tinted) Box(Modifier.fillMaxSize(),contentAlignment = Alignment.BottomCenter) {
+            Spacer(Modifier.fillMaxWidth().windowInsetsBottomHeight(WindowInsets.navigationBars).background(s.color("panel")))
+        }
         Column(Modifier.safeDrawingPadding().imePadding()) {
             if (full) {
                 if (session.newChat) NewChat(session,agents,chats,go)
@@ -661,7 +669,7 @@ private fun BobApp(session: Session, history: LookHistory) {
                 }
                 if (!thread && s.wide && railRight) rail()
             }
-            if (!typing && !s.wide && (!sideways || !work.scrollDock) && (route == "agents" || isWork)) {
+            if (docked) {
                 val pid = if (project) route.substringAfter(':') else ""
                 Dock(session,agents,go,if (project || route == "projects") "board" else route,pid)
             }

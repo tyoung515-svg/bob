@@ -197,6 +197,8 @@ function drops() {
   // Enter the real bootstrap, stopping at the first native availability read.
   const core = require.resolve('@tauri-apps/api/core');
   require.cache[core] = {id:core,filename:core,loaded:true,exports:{invoke:()=>new Promise(()=>{})}};
+  const own = require.resolve('@tauri-apps/api/window');
+  require.cache[own] = {id:own,filename:own,loaded:true,exports:{getCurrentWindow:()=>({label:'main'})}};
   require('../src/main.tsx');
   for (const target of [document.body,document.createElement('textarea')]) {
     if (!target.isConnected) document.body.appendChild(target);

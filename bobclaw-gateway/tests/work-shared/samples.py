@@ -36,7 +36,7 @@ SHOPPING = task("task-shopping", "Shopping list for the week", 2, 42, due="2026-
 BRACKETS = task("task-brackets", "Order shelf brackets", 1, 37, project_id=SHELF, project_name="Shelf cut list", due="2026-12-27T15:00:00+07:00")
 LATE = task("task-photos", "Pick photos for the shelf page", 2, 35, project_id=SHELF, project_name="Shelf cut list", due="2026-12-25")
 APP = {"id": "app-recipe", "revision": 43, "name": "Recipe box", "kind": "app", "status": "ready", "summary": "Family recipes that change with the number of people.",
-    "icon": None, "project_id": RECIPE, "project_name": "Recipe box", "opens": "anywhere", "app": {"conversation_id": SERVINGS, "path": "recipe-box.html", "updated_at": "2026-12-27T03:21:00+00:00"},
+    "icon": None, "url": None, "page": None, "project_id": RECIPE, "project_name": "Recipe box", "opens": "anywhere", "app": {"conversation_id": SERVINGS, "path": "recipe-box.html", "updated_at": "2026-12-27T03:21:00+00:00"},
     "picture_sha256": PAGE_SHA, "used_at": "2026-12-26T11:00:00+00:00", "activity": WORKING, "created_by": BUILDER,
     "created_at": "2026-12-18T08:00:00+00:00", "updated_at": "2026-12-27T03:21:00+00:00"}
 TOOL = {**APP, "id": "app-cutlist", "revision": 21, "name": "Cut list", "kind": "tool", "summary": "Works out boards with the least waste.", "project_id": SHELF, "project_name": "Shelf cut list", "opens": "pc",
@@ -47,9 +47,9 @@ def chat(id, title, face, project, at, words, **more):
 CHATS = [chat(SERVINGS, "Change servings", "builder", RECIPE, "2026-12-27T03:20:00+00:00", "Make it work for any number of people.", running=True, activity=WORKING),
          chat(BRIEF, "Morning brief", "assistant", None, "2026-12-27T00:30:00+00:00", "Three things today, and rain after four.", unread=True)]
 def project(id, name, column, position, **more):
-    return {"id": id, "name": name, "description": None, "default_face_id": "builder", "default_backend": None, "updated_at": "2026-12-27T03:20:00+00:00", "conversation_count": 2,
+    return {"id": id, "name": name, "description": None, "priority": None, "default_face_id": "builder", "default_backend": None, "updated_at": "2026-12-27T03:20:00+00:00", "conversation_count": 2,
         "board_column": column, "board_position": position, "due": None, "tasks": {"open": 0, "done": 0}, "next_task": None, "faces": ["builder"], "activity": None, **more}
-BOX = project(RECIPE, "Recipe box", "in_progress", 2, due="2026-12-31", tasks={"open": 3, "done": 1}, next_task={"id": "task-spoons", "title": "Round to spoons and cups"}, activity=WORKING)
+BOX = project(RECIPE, "Recipe box", "in_progress", 2, priority="high", due="2026-12-31", tasks={"open": 3, "done": 1}, next_task={"id": "task-spoons", "title": "Round to spoons and cups"}, activity=WORKING)
 PLANTS = project(GARDEN, "Garden planner", "in_progress", 1, due="2026-12-29", activity=NEEDS)
 FULL = {"user_id": "sam", "instructions": None, "is_archived": False, "created_at": "2026-12-18T08:00:00+00:00"}
 def ran(id, title, face, start, end, status, text): return {"id": id, "run_kind": "team", "title": title, "face_id": face, "started_at": start, "ended_at": end, "status": status, "text": text,
@@ -128,8 +128,9 @@ def build(ref):
         "at": 1798341720.0, "chat": {"id": FILES, "title": "Tidy the photos", "face_id": "builder"}, "needs_you": True}]}, note="chat and needs_you are new; the rest is as today, about included")
 
     # ------------------------------------------------------------ board, tasks
-    route("projects.list", "changed", ALL, "GET /projects?limit=100&offset=0", page([PLANTS, BOX, project(SHELF, "Shelf cut list", None, None, tasks={"open": 2, "done": 0}, due="2026-12-25", next_task={"id": "task-brackets", "title": "Order shelf brackets"})], 100), note="board_column null: never placed, drawn at the end of Backlog")
+    route("projects.list", "changed", ALL, "GET /projects?limit=100&offset=0", page([PLANTS, BOX, project(SHELF, "Shelf cut list", None, None, tasks={"open": 2, "done": 0}, due="2026-12-25", next_task={"id": "task-brackets", "title": "Order shelf brackets"})], 100), note="board_column null: never placed, drawn at the end of Backlog. priority: high, medium, low or null")
     route("projects.board", "new", DECIDE, f"PATCH /projects/{RECIPE}/board", {"id": RECIPE, "board_column": "review", "board_position": 1, "revision": 44, "change_id": 311}, {"column": "review", "before_id": None})
+    route("projects.merge", "new", DECIDE, f"POST /projects/{SHELF}/merge", {"item": {**BOX, "description": "Meals and shelves."}, "change_id": 312}, {"into": RECIPE, "description": "Meals and shelves."}, note="the project in the path is archived, what it had follows; item is the one it went into. Without a text of your own, both are kept. One work.undo brings both back")
     route("projects.list", "changed", ALL, "GET /projects?q=trip&limit=100&offset=0", page([], 100), note="nothing found, or a new account")
     route("tasks.list", "new", ALL, f"GET /tasks?project_id={RECIPE}&done=false&limit=50&offset=0", page([SPOONS, SHOPPING]))
     bigger = task("5f0c7a90-6a0f-4a43-9a7e-2f5f3b1d7c10", "Bigger text while cooking", 3, 48, created_at="2026-12-27T03:24:00+00:00", updated_at="2026-12-27T03:24:00+00:00")
@@ -164,11 +165,13 @@ def build(ref):
     route("library.create", "new", DECIDE, "POST /library", {"item": TOOL, "change_id": 324}, {"id": "app-cutlist", "name": "Cut list", "kind": "tool", "status": "ready", "summary": TOOL["summary"], "project_id": SHELF, "has_command": True}, 201, "has_command: only a PC sends it")
     route("library.change", "new", DECIDE, "PATCH /library/app-recipe", {"item": {**APP, "revision": 56, "name": "Family recipes"}, "change_id": 325}, {"revision": 43, "name": "Family recipes"})
     route("library.change", "new", DECIDE, "PATCH /library/app-recipe", {"item": {**APP, "used_at": "2026-12-27T03:24:00+00:00"}, "change_id": None}, {"used_at": "2026-12-27T03:24:00+00:00"}, note="sent on opening: only moves forward, no event, no revision")
+    route("library.change", "changed", DECIDE, "PATCH /library/app-cutlist", {"item": {**TOOL, "revision": 57, "url": "https://cuts.example.com/shelf", "opens": "anywhere"}, "change_id": 327}, {"url": "cuts.example.com/shelf"}, note="url: a website, opened inside Bob. An app has a url or a page; setting the one clears the other and answers note. An old item with one address in its summary has found_url")
+    route("library.change", "changed", DECIDE, "PATCH /library/app-recipe", {"id": "app-recipe", "saved": {"rev": 4, "size": 18}}, {"saved": {"set": {"servings": "6", "seen": "[1,2]"}, "remove": ["draft"]}}, note="saved, always alone: what was typed in the page. Only what changed; no event, no revision, no undo")
     route("library.delete", "new", DECIDE, "DELETE /library/app-cutlist", {"deleted": True, "id": "app-cutlist", "change_id": 326}, note="the project and its files stay")
     route("library.picture", "new", ALL, "GET /library/app-recipe/picture", {"sha256": PAGE_SHA, "mime": "image/png", "bytes_b64": PIXEL}, note="of the page with this sha256; keep it until picture_sha256 changes")
     route("library.picture_set", "new", DECIDE, "PUT /library/app-recipe/picture", {"picture_sha256": PAGE_SHA}, {"sha256": PAGE_SHA, "mime": "image/png", "bytes_b64": PIXEL}, note="sha256 comes from provenance of the page that was drawn")
     shown = {"path": "recipe-box.html", "mime": "text/html", "bytes_b64": PAGE, "size": 59, "truncated": False, "provenance": {"source": "workspace", "modified_at": 1798341660.0, "sha256": PAGE_SHA}}
-    route("builder.preview", "changed", ALL, "POST /api/builder/preview", shown, {"contract_version": 2, "library_id": "app-recipe"}, note="library_id is new: opens the app, also when its chat was archived")
+    route("builder.preview", "changed", ALL, "POST /api/builder/preview", {**shown, "saved": {"rev": 4, "store": {"servings": "6", "seen": "[1,2]"}}}, {"contract_version": 2, "library_id": "app-recipe"}, note="opens the app, also when its chat was archived. A website comes as a small page with a link and without saved")
     route("builder.preview", "today", ALL, "POST /api/builder/preview", shown, {"contract_version": 2, "conversation_id": SERVINGS, "path": "recipe-box.html"}, note="opened to phones, for a page made in the open chat")
     route("builder.project.result", "today", ALL, "POST /api/builder/project.result", {"project_id": RECIPE, "conversation_id": SERVINGS, "path": "recipe-box.html"}, {"contract_version": 2, "project_id": RECIPE}, note="opened to phones")
 
@@ -178,10 +181,10 @@ def build(ref):
     bare = project(SHELF, "Shelf cut list", None, None, faces=[], conversation_count=0)
     route("projects.get", "changed", ALL, f"GET /projects/{SHELF}?full=1", stamped({**bare, **FULL, "app": None, "task_items": [], "chats": [], "files": None}), note="a new project; files null: it has no folder. An empty folder has items []")
     new = "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a09"
-    route("projects.create", "changed", DECIDE, "POST /projects", {"id": new, "name": "Weekend trip", "description": None, "default_face_id": "planner", "default_backend": None, "updated_at": "2026-12-27T03:24:00+00:00", **FULL, "created_at": "2026-12-27T03:24:00+00:00"}, {"id": new, "name": "Weekend trip", "default_face_id": "planner", "board_column": "planned"}, 201, "id and board_column are new and optional")
-    route("projects.update", "today", DECIDE, f"POST /projects/{new}", {"id": new, "name": "Lake trip", "description": None, "default_face_id": "planner", "default_backend": None, "updated_at": "2026-12-27T03:25:00+00:00", **FULL}, {"name": "Lake trip"}, note="opened to phones")
-    route("projects.delete", "today", DECIDE, f"DELETE /projects/{new}", {"status": "archived", "project_id": new}, note="opened to phones; its own answer is unchanged")
-    route("projects.restore", "new", DECIDE, f"POST /projects/{new}/restore", {"status": "restored", "project_id": new}, note="may be repeated")
+    route("projects.create", "changed", DECIDE, "POST /projects", {"id": new, "name": "Weekend trip", "description": None, "default_face_id": "planner", "default_backend": None, "priority": "medium", "updated_at": "2026-12-27T03:24:00+00:00", **FULL, "created_at": "2026-12-27T03:24:00+00:00", "change_id": 326}, {"id": new, "name": "Weekend trip", "default_face_id": "planner", "board_column": "planned", "priority": "medium"}, 201, "id, board_column and priority are new and optional")
+    route("projects.update", "today", DECIDE, f"POST /projects/{new}", {"id": new, "name": "Lake trip", "description": None, "default_face_id": "planner", "default_backend": None, "priority": None, "updated_at": "2026-12-27T03:25:00+00:00", **FULL, "change_id": 327}, {"name": "Lake trip", "priority": None}, note="opened to phones. priority: high, medium, low, or null for none")
+    route("projects.delete", "today", DECIDE, f"DELETE /projects/{new}", {"status": "archived", "project_id": new, "change_id": 328}, note="opened to phones; may be repeated")
+    route("projects.restore", "new", DECIDE, f"POST /projects/{new}/restore", {"status": "restored", "project_id": new, "change_id": 329}, note="may be repeated")
     fresh = "a2b4c6d8-1111-4c1a-8f00-000000000009"
     route("conversations.create", "changed", ALL, "POST /conversations", {"id": fresh, "user_id": "sam", "title": "Packing list", "face_id": "planner", "model_preference": None, "backend_preference": None, "project_id": RECIPE, "updated_at": "2026-12-27T03:24:00+00:00", "is_archived": False},
         {"id": fresh, "title": "Packing list", "face_id": "planner", "project_id": RECIPE}, 201, "id is new; phones may now send id and project_id")
@@ -238,6 +241,8 @@ def build(ref):
     error(f"PATCH /conversations/{SERVINGS}/queued/{R2}", {"content": "Never mind"}, 404, "not_found", "This message was removed or never waited here.")
     error("PUT /library/app-recipe/picture", {"sha256": PAGE_SHA, "mime": "image/png", "bytes_b64": "..."}, 413, "too_large", "The picture is too large. 180 KB at most.")
     error("PUT /library/app-recipe/picture", {"sha256": "0" * 64, "mime": "image/png", "bytes_b64": PIXEL}, 409, "changed", "The page has changed since this picture was made.")
+    error("PATCH /library/app-cutlist", {"url": "my cut list"}, 422, "url_not_valid", "This is not a web address. Paste the whole link.", field="url")
+    error("PATCH /library/app-recipe", {"saved": {"set": {"photo": "too much"}}}, 413, "saved_too_large", "This app has no room left for more data.")
     error("GET /library/app-cutlist/picture", None, 404, "not_found", "There is no picture yet.")
     error("POST /api/builder/preview", {"contract_version": 2, "library_id": "app-recipe"}, 404, "not_found", "This page is no longer there.")
     error("POST /work/undo", {"change_id": 311}, 409, "nothing_to_undo", "Someone changed this again since. Nothing was put back.")
@@ -258,6 +263,8 @@ def build(ref):
         {"tool": "work_read", "args": {"kind": "calendar", "from": "2026-12-30", "to": "2026-12-31", "zone": ZONE}, "answer": "as GET /calendar, plus examples"},
         {"tool": "work_change", "args": {"kind": "task", "action": "create", "fields": {"title": "Buy basil", "due": "2026-12-29"}, "note": "You asked for it in this chat."}, "answer": {"done": True, "summary": "Added the task Buy basil, due Tuesday.", "id": "task-basil", "revision": 58, "change_id": 330}},
         {"tool": "work_change", "args": {"kind": "project", "action": "move", "id": RECIPE, "fields": {"column": "review"}}, "answer": {"done": True, "summary": "Moved Recipe box to Review.", "id": RECIPE, "revision": 59, "change_id": 331}},
+        {"tool": "work_change", "args": {"kind": "project", "action": "change", "id": RECIPE, "fields": {"priority": "medium"}}, "answer": {"done": True, "summary": "Set Recipe box to medium priority.", "id": RECIPE, "revision": 59, "change_id": 331, "left": []}},
+        {"tool": "work_change", "args": {"kind": "project", "action": "edit", "id": RECIPE, "fields": {}}, "answer": {"done": False, "error": {"code": "invalid_args", "detail": "Check this value and try again."}, "field": "action", "allowed": "A project can be: ..."}},
         {"tool": "work_change", "args": {"kind": "calendar", "action": "change", "id": "cal-lunch", "fields": {"start": "2026-12-27T13:00:00+07:00"}}, "when": "Bob started this turn himself", "answer": {"done": False, "waiting": True, "summary": "Waiting for you under Needs you: move Lunch with grandparents to 1:00 PM.", "approval_id": "9b1c2d3e-4444-4e4e-8a00-000000000001"}},
         {"tool": "work_change", "args": {"kind": "calendar", "action": "undo"}, "answer": {"done": True, "summary": "Put Lunch with grandparents back to 12:30 PM.", "id": "cal-lunch", "revision": 60, "change_id": 332, "left": []}},
         {"tool": "work_change", "args": {"kind": "task", "action": "change", "id": "task-gone", "fields": {"done": True}}, "answer": {"done": False, "error": {"code": "not_found", "detail": "This was deleted or never existed."}}}]

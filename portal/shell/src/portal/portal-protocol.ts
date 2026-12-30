@@ -16,9 +16,11 @@ export type BuilderNetworkSet = { project_id: string; add?: string[]; remove?: s
 export type BuilderNetworkLogQuery = { conversation_id: string; job_id?: never } | { job_id: string; conversation_id?: never };
 export type BuilderNetworkLogEntry = { job_id: string; conversation_id: string; approval_id?: string | null; domain: string; method?: string | null; bytes_in: WireInteger; bytes_out: WireInteger; decision: string };
 export type BuilderNetworkLog = { items: BuilderNetworkLogEntry[]; truncated: boolean };
-export type WorkspaceReceipt = { status: 'completed'; project_id: string; conversation_id: string; name: string; mode: 'approve'; receipt: { kind: 'workspace'; text: string } };
+export type WorkspaceReceipt = { status: 'completed'; project_id: string; conversation_id: string; name: string; mode: BuilderMode; receipt: { kind: 'workspace'; text: string } };
 export type WorkspaceBrowse = { project_id: string; root_label: string; path: string; entries: { name: string; kind: 'dir' | 'file' | 'symlink'; size: number; mtime: number }[]; truncated: boolean };
-export type BuilderModeState = { conversation_id: string; project_id: string | null; result_path?: string | null; mode: BuilderMode; expires_at: string | number | null; session_until?: number | null; network: BuilderNetwork; revision: WireInteger; approval_records?: BuilderApproval[]; approvals?: { approval_id: string; conversation_id: string }[]; workspace_receipt?: WorkspaceReceipt | null };
+export type BuilderModeState = { conversation_id: string; project_id: string | null; result_path?: string | null; mode: BuilderMode; expires_at: string | number | null; session_until?: number | null; network: BuilderNetwork; revision: WireInteger; approval_records?: BuilderApproval[]; approvals?: { approval_id: string; conversation_id: string }[]; workspace_receipt?: WorkspaceReceipt | null;
+  /** Another value: the record of changes has something new. */
+  changes?: string | number };
 export type BuilderModeSet = { conversation_id: string; mode: BuilderMode; expected_revision: WireInteger; request_key: string; yolo_acknowledged?: true };
 export type BuilderDecision = 'allow_once' | 'allow_session' | 'allow_project' | 'deny';
 export type PermissionDisplay = { title: string; lines: string[]; scope: string };
@@ -29,14 +31,22 @@ export type BuilderApproval = {
   schema_version: 1; approval_id: string; conversation_id: string;
   kind: 'write' | 'edit' | 'command' | 'network' | 'workspace'; summary: string;
   display?: PermissionDisplay;
-  detail: { path?: string; diff?: string; command?: string; cwd?: string; workspace?: string; network?: boolean; domain?: string; method?: string | null; action?: 'create' | 'mount'; name?: string; project_id?: string; from_project_id?: string | null; root_label?: string };
-  mode: BuilderMode; expires_at: string | number; session_until?: number | null; state: 'pending' | 'allowed' | 'denied' | 'expired' | 'stopped';
+  detail: { path?: string; to?: string; diff?: string; command?: string; cwd?: string; workspace?: string; network?: boolean; domain?: string; method?: string | null; action?: 'create' | 'mount'; name?: string; project_id?: string; from_project_id?: string | null; root_label?: string;
+    /** Going back would also take what Bob did not surely make. `keep`: the answer that leaves it alone. */
+    restore?: { keep?: { id: string; label?: string; names?: string[]; count?: number } } };
+  mode: BuilderMode; expires_at: string | number; parked_at?: number | null; session_until?: number | null; state: 'pending' | 'allowed' | 'denied' | 'expired' | 'stopped';
   execution_state?: 'pending' | 'running' | 'completed' | 'failed' | 'stopped' | 'unknown';
   outcome?: string;
+  /** How the commands of this reply ended, the last run of each. Missing: none ran. */
+  reply_check?: 'passed' | 'failed';
   result?: BuilderExecution | null;
 };
 export type BuilderApprovalResult = { approval_id: string; state: BuilderApproval['state']; execution_state?: BuilderApproval['execution_state']; result_ref?: string; result?: BuilderExecution };
-export type BuilderPreviewData = { path: string; mime: string; bytes_b64: string | null; size: number; truncated: boolean; provenance?: { source: 'workspace'; modified_at: number; sha256: string | null } };
+export type BuilderPreviewData = { path: string; mime: string; bytes_b64: string | null; size: number; truncated: boolean; provenance?: { source: 'workspace'; modified_at: number; sha256: string | null };
+  /** What was typed in this app so far. Missing where nothing is kept. */
+  saved?: { rev: number; store: Record<string, string> };
+  /** Errors in a code file as it is on the server, counted from 1. Missing where this kind of file cannot be checked. */
+  marks?: { line: number; column: number; end_line: number; end_column: number; message: string }[] };
 
 export const builderModes: BuilderMode[] = ['suggest', 'approve', 'auto', 'yolo'];
 export const builderTime = (value: string | number | null) => value === null ? NaN : typeof value === 'number' ? value * 1000 : Date.parse(value);
@@ -109,7 +119,9 @@ export type Face = { id: string; name: string; /** false = registered but outsid
 export type ModelChoice = { model: string; label: string; default: boolean };
 export type AgentModelPair = { backend: string; model: string };
 export type AgentModelRow = {
-  id: string; label: string; assignment: AgentModelPair | null; effective: AgentModelPair;
+  id: string; label: string; assignment: AgentModelPair | null;
+  /** Without a model both are null. */
+  effective: AgentModelPair | { backend: null; model: null };
   source: 'agent' | 'default'; runnable: boolean; reason: string | null;
 };
 // These are BU16 provider rows, not the app's flattened catalog model rows.
@@ -337,12 +349,15 @@ export type Approval = {
 
 export type DecisionResult = { decision: string; agent_resume: string; approval: Approval };
 
+export type Priority = 'high' | 'medium' | 'low';
 export type Project = {
   is_archived?: boolean; status?: string;
   id: string;
   name: string;
   description: string;
   instructions: string;
+  /** Older servers do not send it. */
+  priority?: Priority | null;
   default_face_id: string | null;
   default_backend: string | null;
   conversation_count: number;

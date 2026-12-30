@@ -165,15 +165,32 @@ async def pc_command(request, pool, owner, conversation, selection, surface):
     if not owner_mapping(owner):
         return reply('PC access is unavailable for this account.')
     if is_phone != (surface == 'phone'):
-        return reply('Open PC access in the Windows app or from a paired phone.')
+        return reply('Open PC access in the PC app or from a paired phone.')
     origin = None
     if is_phone:
         origin = pc_modes.phone_origin(claims, channel_auth.account(request))
         if origin is None:
-            return reply('A paired decide link is required. Set PC access in the Windows app.')
+            return reply('A paired decide link is required. Set PC access in the PC app.')
         if not await pc_modes.followed(pool, owner, identifier, origin):
             return reply('Open this conversation on the phone first.')
     epoch = await current_epoch(lane, owner)
+    from core.execution import pc_link
+    entry = await pc_link.stored(pool, lane, owner)
+    if not is_phone and selection and selection.split()[0].casefold() not in ('ask', 'approve', 'auto', 'yolo', 'off', 'on'):
+        return reply('Use /pc, or /pc ask, auto, yolo, off or on.')
+    if entry and (not selection or not is_phone):
+        link, problem = entry['link'], pc_link.refusal(entry, epoch)
+        text = (pc_link.OWNER_HEARS[problem[1]] if problem else
+                f"Your agents can work on {link['name']}. Mode {pc_link.MODES[link['mode']]}. Start folder: {link['start_folder']}.")
+        if selection:
+            # The PC app acts on these words itself; here they arrive only when it could not.
+            text += ' Nothing was changed. Use "On this PC" beside the message box, or Settings, This PC.'
+        action = None if is_phone else {'type': 'open_pc_access'}
+        choices = ([pick(label, f'/pc {key}') for key, label in (('ask', 'Ask'), ('auto', 'Auto'), ('yolo', 'Yolo'), ('off', 'Pause'))]
+                   if is_phone and (not problem or link['paused_by']) else None)
+        return reply(text, action=action, **({'choices': choices} if choices else {}))
+    if not entry and not is_phone and pc_link.server_install():
+        return reply(pc_link.OWNER_HEARS[pc_link.NEVER], action={'type': 'open_pc_access'})
     if not selection or not is_phone:
         native, local = await pc_modes.status(pool, lane, owner, epoch, identifier)
         facts = await execution.proxy(request, 'installation.status', {})
@@ -193,13 +210,14 @@ async def pc_command(request, pool, owner, conversation, selection, surface):
 
     parts = selection.split(None, 1)
     mode = parts[0].casefold()
+    mode = 'approve' if mode == 'ask' else mode
     folder = parts[1] if len(parts) == 2 else None
     if folder and len(folder) > 1 and folder[0] == folder[-1] == '"':
         folder = folder[1:-1]
     is_confirmation = mode in ('confirm', 'cancel')
     if ((mode not in pc_modes.MODES and not is_confirmation)
             or (is_confirmation and not folder) or (mode == 'off' and folder is not None)):
-        return reply('Use /pc, /pc approve|auto|yolo [folder], or /pc off.')
+        return reply('Use /pc, or /pc ask, auto, yolo or off.' if entry else 'Use /pc, /pc approve|auto|yolo [folder], or /pc off.')
     journal = await channel_auth.audit(request, 'pc.mode', {'conversation_id': identifier, 'decision': mode})
     try:
         result = await pc_modes.record(pool, lane, owner, epoch, identifier, origin, mode,
@@ -209,17 +227,26 @@ async def pc_command(request, pool, owner, conversation, selection, surface):
         await channel_auth.audit_result(journal, exc.code)
         messages = {
             'pc_folder_required': 'A task folder is needed. Use /pc approve|auto|yolo <Windows folder>.',
-            'pc_app_disconnected': 'The Windows app is disconnected or cannot receive PC mode decisions.',
+            'pc_never_connected': pc_link.OWNER_HEARS[pc_link.NEVER],
+            'pc_access_off': pc_link.OWNER_HEARS[pc_link.OFF],
+            'pc_app_closed': 'Your PC app is closed. Open Bob on the PC first.',
+            'pc_app_disconnected': 'The PC app is disconnected or cannot receive PC mode decisions.',
             'pc_phone_switch_off': 'Phone approvals are turned off on this PC.',
             'pc_confirmation_unavailable': 'That PC Yolo confirmation expired or is no longer available.',
-            'pc_phone_decide_required': 'A paired decide link is required. Set PC access in the Windows app.',
+            'pc_phone_decide_required': 'A paired decide link is required. Set PC access in the PC app.',
             'pc_phone_conversation_unavailable': 'Open this conversation on the phone first.',
-            'pc_mode_pending': 'The Windows app is still picking up the previous PC mode decision. Try again shortly.',
+            'pc_mode_pending': 'The PC app is still picking up the previous choice. Try again shortly.',
         }
         return reply(messages.get(exc.code, 'The PC task changed. Send /pc and try again.'))
     await channel_auth.audit_result(journal, result['status'])
     if result['status'] == 'confirm':
         key = result['id']
+        if entry:
+            return reply(f"With Yolo your agents do anything on {entry['link']['name']} without asking, also outside the allowed "
+                         'folders, until you switch it off or the PC app closes. Wiping disks, deleting backups, boot settings, '
+                         'shutting down and stores of keys and passwords still ask at the PC. Bob reads commands as text; it cannot '
+                         f'see everything a script does. Type /pc confirm {key} or /pc cancel {key} within 90 seconds.',
+                         choices=[pick('Confirm', f'/pc confirm {key}'), pick('Cancel', f'/pc cancel {key}')])
         return reply(f"PC Yolo can automatically run commands and act on files in {result['folder']} for "
                      '30 minutes. Protected actions still ask on Windows. Confirm or cancel within 90 seconds. '
                      f'Type /pc confirm {key} or /pc cancel {key}.',
@@ -227,6 +254,9 @@ async def pc_command(request, pool, owner, conversation, selection, surface):
     if result['status'] == 'cancelled':
         return reply('PC Yolo cancelled.')
     label = 'Yolo' if is_confirmation else mode.title()
+    if entry:
+        return reply('Work on the PC is paused. Send /pc ask to go on.' if mode == 'off' else
+                     f"{'Ask' if mode == 'approve' else label} is sent to the PC app. Send /pc to see what is active.")
     return reply(f'PC {label} recorded. The Windows app will check and apply it. Send /pc to see the active mode.')
 
 

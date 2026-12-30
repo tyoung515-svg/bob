@@ -436,7 +436,7 @@ def test_proxy_environment_is_set_only_by_builder_shell_runner(monkeypatch, tmp_
         runner.execute(payload, root)
     env = captured[-1][2]
     assert all(env[k] == proxy for k in ('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy', 'ALL_PROXY', 'all_proxy'))
-    assert env['NO_PROXY'] == env['no_proxy'] == '' and env['npm_config_audit'] == 'false'
+    assert env['NO_PROXY'] == env['no_proxy'] == 'localhost,127.0.0.1,::1' and env['npm_config_audit'] == 'false'
     with pytest.raises(Executed):
         runner.execute({**payload, 'network': False}, root)
     assert not any(k.lower().endswith('_proxy') for k in captured[-1][2])

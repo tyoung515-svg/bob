@@ -1,5 +1,6 @@
 package app.bob.companion
 
+import app.bob.companion.link.GatewayError
 import app.bob.companion.link.id
 import app.bob.companion.look.*
 import kotlinx.serialization.json.*
@@ -219,6 +220,13 @@ fun Message.action() = when {
     else -> "none"
 }
 
+fun Exception.decisionProblem() = when {
+    this is GatewayError && code == "busy" && detail.isNotBlank() -> detail // The request waits until it can be done.
+    this is GatewayError && status == 403 -> "Bob did not accept this from this device. Answer on your computer."
+    this is GatewayError && status == 410 -> "This request expired."
+    this is GatewayError && status in listOf(404,409) -> "This request changed or was answered elsewhere."
+    else -> "Your decision may not have reached Bob. Check this request again."
+}
 fun JsonObject.decisionProblem(approve: Boolean, kind: String = "approval"): String? {
     val decision = obj("decision")
     val states = listOf(str("status"), str("state"), str("decision"), decision.str("state"), decision.str("decision"))

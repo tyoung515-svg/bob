@@ -493,7 +493,7 @@ async def test_wake_cannot_approve_or_borrow_stepup_or_forge_service_note(db, co
 
 
 def without_volatile_signatures(payload):
-    return {key: ({k: v for k, v in item.items() if k not in {"iat", "exp"}}
+    return {key: ({k: v for k, v in item.items() if k not in {"iat", "exp", "began"}}
                   if key in {"workflow_context", "pc_context", "channel_origin"} else item)
             for key, item in payload.items() if key not in {"workflow_context_vouch", "pc_context_vouch", "channel_origin_vouch",
                                                            "timer_context", "timer_context_vouch"}}

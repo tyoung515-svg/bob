@@ -7,12 +7,14 @@ import '../src/styles.css';
 import '../src/workbench.css';
 
 // Everything, including native events, stays inside the fixture window.
-const callbacks = [];
+const callbacks = [], heard = {};
+window.fixtureEmit = (event, payload) => heard[event]?.forEach(tell => tell({payload}));
 window.__TAURI_INTERNALS__ = {
   transformCallback: fn => callbacks.push(fn)-1,
   invoke: async (name, args) => {
-    if (name === 'plugin:event|listen' && args.event === 'portal://event') {
-      window.fixtureEvent = frame => callbacks[args.handler]({payload:JSON.stringify(frame)});
+    if (name === 'plugin:event|listen') {
+      (heard[args.event] ??= []).push(callbacks[args.handler]);
+      if (args.event === 'portal://event') window.fixtureEvent = frame => callbacks[args.handler]({payload:JSON.stringify(frame)});
     }
     return 1;
   },

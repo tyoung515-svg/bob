@@ -10,6 +10,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.bob.companion.link.id
 import app.bob.companion.look.*
@@ -17,6 +18,7 @@ import androidx.activity.compose.BackHandler
 import kotlinx.serialization.json.JsonObject
 import kotlinx.coroutines.launch
 import java.text.DateFormat
+import java.time.ZoneId
 import java.util.Date
 
 @Composable fun Needs(session: Session, waiting: List<Waiting>, chats: List<Conversation>, agents: List<Agent>) {
@@ -27,7 +29,7 @@ import java.util.Date
     val online = client.connected()
     val real = client as? RealBob
     val decisions = real?.decisions?.collectAsState()?.value.orEmpty()
-    val sorted = waiting.sortedBy { if (it.kind == "question") 2 else if (it.risk == "High risk") 0 else 1 }
+    val sorted = waiting.longestFirst()
     var expanded by rememberSaveable { mutableStateOf(false) }
     var opened by session::decision
     val offers = real?.offers?.collectAsState()?.value.orEmpty()
@@ -58,6 +60,11 @@ import java.util.Date
             session.feedback = "This request changed or was answered elsewhere."
             session.card = ""
         }
+    }
+    // The cards arrive one after another. A list that stands at its top stays there.
+    DisposableEffect(sorted.map { it.key }) {
+        if (state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0) state.requestScrollToItem(0)
+        onDispose { }
     }
     LazyColumn(Modifier.fillMaxSize(),state = state,contentPadding = PaddingValues(horizontal = s.gap,vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -137,7 +144,7 @@ internal fun JsonObject.outcome() = when (str("decision")) {
                 val agent = agents.find { it.id == data.str("face_id") } ?: Agent("","Bob","")
                 val time = DateFormat.getDateTimeInstance(DateFormat.MEDIUM,DateFormat.SHORT).format(Date(data.time("at")))
                 Small("${data.outcome()} · $time",bold = true)
-                CardBody(item,agent,data.str("chat_title")) {
+                CardBody(item,agent,data.str("chat_title"),true) {
                     val answer = data.str("answer")
                     item.options.forEachIndexed { i, label ->
                         val chosen = answer == item.values.getOrNull(i) || answer == label
@@ -146,7 +153,7 @@ internal fun JsonObject.outcome() = when (str("decision")) {
                     }
                     if (answer.isNotBlank() && answer !in item.options && answer !in item.values)
                         Text("Your answer · $answer")
-                    val changes = item.changes()
+                    val changes = if (item.written().isEmpty()) item.changes() else ""
                     if (changes.isNotBlank()) SelectionContainer { Text(changes,fontFamily = s.mono) }
                 }
                 if (data.str("result").isNotBlank()) {
@@ -166,7 +173,8 @@ internal fun JsonObject.outcome() = when (str("decision")) {
     }
 }
 
-@Composable private fun CardBody(item: Waiting, agent: Agent, title: String, content: @Composable ColumnScope.() -> Unit) {
+@Composable private fun CardBody(item: Waiting, agent: Agent, title: String, whole: Boolean = false,
+                                 content: @Composable ColumnScope.() -> Unit) {
     val s = style
     val low = item.risk == "Low risk"
     val question = item.kind == "question"
@@ -178,7 +186,7 @@ internal fun JsonObject.outcome() = when (str("decision")) {
             Small(if (question) "Question" else item.risk,color = if (!low && !question) s.color("danger") else s.muted,bold = !low)
         }
         Text(item.title,style = MaterialTheme.typography.titleMedium)
-        if (!question) Facts(item,false)
+        if (!question) Facts(item,whole)
         if (item.says.isNotBlank()) SelectionContainer { Small("${s.look.agentName(agent)} says “${item.says}”") }
         content()
     }
@@ -222,7 +230,7 @@ internal fun JsonObject.outcome() = when (str("decision")) {
                     Entry(text,{ session.type(key,it) },"Your question",lines = 4)
                 } else {
                     Facts(current,true)
-                    val details = current.changes()
+                    val details = if (current.written().isEmpty()) current.changes() else ""
                     if (details.isNotEmpty()) SelectionContainer { Text(details,fontFamily = s.mono) }
                 }
             }
@@ -290,17 +298,17 @@ internal fun JsonObject.outcome() = when (str("decision")) {
     }
 }
 
-@Composable private fun Facts(item: Waiting, full: Boolean) {
+@Composable private fun Facts(item: Waiting, whole: Boolean) {
     val s = style
     Small(item.risk_reason,color = s.ink)
-    for (fact in item.facts) {
-        val label = fact.substringBefore(" · ","")
+    for ((label,value,old) in item.details(ZoneId.systemDefault(),clockPattern(),whole)) {
         if (label in listOf("Command","Arguments") && item.raw.isNotBlank()) continue
-        val value = fact.substringAfter(" · ")
         @Composable fun valueText(modifier: Modifier = Modifier) {
             val mono = label.lowercase() in listOf("file","files","folder","path","command","arguments","directory")
-            Text(value,modifier,color = s.ink,style = MaterialTheme.typography.bodySmall,
-                fontFamily = if (mono) s.mono else null)
+            Column(modifier) {
+                Text(value,color = s.ink,style = MaterialTheme.typography.bodySmall,fontFamily = if (mono) s.mono else null)
+                if (old.isNotEmpty()) Small("Was: $old")
+            }
         }
         if (s.text.large || label.isBlank()) {
             if (label.isNotBlank()) Small(label)
@@ -318,10 +326,10 @@ internal fun JsonObject.outcome() = when (str("decision")) {
                 Small("Bob can’t list what this matches.",color = s.color("attention"))
         }
     }
-    if (full) Spacer(Modifier.height(8.dp))
+    if (whole) Spacer(Modifier.height(8.dp))
 }
 
-@Composable private fun DecisionButton(label: String, modifier: Modifier, primary: Boolean = false, inverse: Boolean = false,
+@Composable internal fun DecisionButton(label: String, modifier: Modifier, primary: Boolean = false, inverse: Boolean = false,
                                        plain: Boolean = false, danger: Boolean = false, enabled: Boolean = true, click: () -> Unit) {
     val s = style
     Surface(modifier = modifier,shape = MaterialTheme.shapes.medium,
@@ -330,7 +338,7 @@ internal fun JsonObject.outcome() = when (str("decision")) {
         border = if (plain || primary || inverse) null else BorderStroke(1.dp,if (danger) s.color("danger") else s.edge)) {
         Box(Modifier.tapOnly().clickable(enabled = enabled,role = Role.Button,onClick = click).heightIn(min = Phone.touch)
             .padding(4.dp),contentAlignment = Alignment.Center) {
-            Text(label,style = MaterialTheme.typography.labelMedium)
+            Text(label,style = MaterialTheme.typography.labelMedium,textAlign = TextAlign.Center)
         }
     }
 }

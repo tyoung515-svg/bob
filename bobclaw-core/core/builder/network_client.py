@@ -12,10 +12,10 @@ from .egress_proxy import read_json, send_json
 class JobNetwork:
     profile = 'builder'
 
-    def __init__(self, builder, auth, row, command, job_id, config, timeout):
+    def __init__(self, builder, auth, row, command, job_id, config, timeout, offline=False):
         self.builder, self.auth, self.row = builder, auth, row
         self.command, self.job_id, self.config, self.timeout = command, job_id, config, timeout
-        self.token = secrets.token_hex(32)
+        self.token, self.offline = secrets.token_hex(32), offline
         self.events, self.approvals = [], []
 
     async def __aenter__(self):
@@ -41,7 +41,7 @@ class JobNetwork:
 
     async def policy(self, value):
         return await self.builder.network.policy(self.auth,self.row['conversation_id'],self.command,
-            self.job_id,value['domain'],value['method'])
+            self.job_id,value['domain'],value['method'],**({'offline':True} if self.offline else {}))
 
     async def log(self, value):
         await self.builder.network.log(self.auth,self.row,self.job_id,value)

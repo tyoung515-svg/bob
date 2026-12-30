@@ -6,7 +6,7 @@ from core.mcp.server import build_server,MCPConfig
 async def test_central_memory_mcp_roundtrip():
  hits=[]
  async def accept(request):
-  hits.append((request.path,request.headers['Authorization'],await request.json()));return web.json_response({'authority':'server'})
+  hits.append((request.path,request.headers['Authorization'],await request.json()));return web.json_response({'items':[],'matched_records':0,'next_offset':None})
  app=web.Application();app.router.add_post('/agent-memory/search',accept)
  server=TestServer(app);await server.start_server()
  try:

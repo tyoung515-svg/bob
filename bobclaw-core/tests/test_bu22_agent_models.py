@@ -177,7 +177,17 @@ async def test_native_tools_signed_context_self_change_and_forgeries(configured,
         proof=context.signature(value,config.BOBCLAW_SECRET)
         token=context.current.set((value,proof))
         try:
-            assert (await tools.agents_models.ainvoke({}))['revision']==0
+            from core import model_lists
+            reading=AsyncMock();monkeypatch.setattr(model_lists,'refresh',reading)
+            plain=await tools.agents_models.ainvoke({})
+            assert plain['revision']==0 and reading.await_count==0
+            assert set(plain['lists'])=={'claude','chatgpt','codex'} and 'read_at' in plain['lists']['chatgpt']
+            assert (await tools.agents_models.ainvoke({'refresh':True}))['revision']==0 and reading.await_count==1
+            # Another lane cannot have this lane's lists read, however well it signs.
+            foreign={**value,'authority':{**value['authority'],'lane':'other'}}
+            response=await client.post('/api/chat-agent-models/get',json=dict(context=foreign,
+                vouch=context.signature(foreign,config.BOBCLAW_SECRET),args={'refresh':True}))
+            assert response.status==403 and reading.await_count==1
             args=dict(agent_id='assistant',backend='deepseek_v4_flash',model='deepseek-v4-flash',expected_revision=0,request_key='self_001')
             result=await tools.agent_model_set.ainvoke(args)
             assert result['change']['applies']=='next_reply'

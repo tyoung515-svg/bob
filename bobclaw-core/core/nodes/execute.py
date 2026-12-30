@@ -713,7 +713,8 @@ async def _run_tool_loop(
         from core.backends.claude_turn import ClaudeTurn
         from core.lane_config import get_lane
         model = ClaudeTurn(model=model_override or get_lane().backends[backend].model,
-                           tools=tools, writer=writer, **({'effort': effort} if effort else {}))
+                           tools=tools, listed=tuple(surface.catalog.values()), writer=writer,
+                           **({'effort': effort} if effort else {}))
     else:
         base_model = _build_tool_model(backend, model_override=model_override) if model_override else _build_tool_model(backend)
         model = base_model.bind_tools(tools) if tools else base_model
@@ -925,6 +926,9 @@ async def _run_tool_loop(
                 name, args, cid = tc["name"], tc.get("args", {}), tc.get("id", "")
                 tool = tools_by_name.get(name)
                 request = dispatch_request(name, args) if tool and surface.catalog else None
+                if tool is None and name in surface.catalog:
+                    # A catalogued tool called by its own name is the same call as through the dispatcher.
+                    request = (name, args, None)
                 dispatch_error = None
                 if request is not None:
                     name, args, dispatch_error = request
@@ -2034,6 +2038,9 @@ async def execute_node(state: "AgentState") -> dict:
         workflow_token = bind_workflow(state)
         from core.execution.pc_context import bind as bind_pc, current as pc_current
         pc_token = bind_pc(state)
+        from core.execution.pc_link import warm as warm_pc
+        await warm_pc(state.get('user_id'), pc_current.get())
+        pc_told = False
         from core.execution import timer_context
         timer_token = timer_context.current.set(state.get("timer_context"))
         from core.tools.look import turn_origin
@@ -2055,6 +2062,9 @@ async def execute_node(state: "AgentState") -> dict:
         m_conv_token = memory_tool_conversation_id.set(
             state.get("conversation_id") or ""
         )
+        from core.notebook import turn_scope
+        # A scope that did not verify limits this turn in a way nobody knows: no notebook, not all of it.
+        scope_token = turn_scope.set({} if state.get("scope_refused") else state.get("scope"))
         try:
             if backend in CLI_TURN_BACKENDS:
                 messages = _cli_messages(messages, state.get("cli_history"))
@@ -2066,6 +2076,7 @@ async def execute_node(state: "AgentState") -> dict:
                 **({'ledgers': state['tool_ledgers']} if state.get('tool_ledgers') else {}),
             )
             await _append_agent_turn_event(state, assistant_response=response)
+            pc_told = not isinstance(response, (ToolRoundLimitReply, ProviderStoppedReply))
             return {
                 "messages": [{"role": "assistant", "content": response}],
                 "approval_required": False,
@@ -2081,6 +2092,8 @@ async def execute_node(state: "AgentState") -> dict:
         except Exception as exc:
             return await _execution_failure(state, exc)
         finally:
+            from core.execution.pc_link import reply_ended
+            await reply_ended(normally=pc_told)
             _current_user_id.reset(user_token)
             work_current.reset(work_token)
             workflow_current.reset(workflow_token)
@@ -2092,6 +2105,7 @@ async def execute_node(state: "AgentState") -> dict:
             memory_tool_face_id.reset(m_face_token)
             memory_tool_user_id.reset(m_user_token)
             memory_tool_conversation_id.reset(m_conv_token)
+            turn_scope.reset(scope_token)
 
     # Stateless service calls returned above. Tool calls assemble their card from
     # the actual bound schemas inside _run_tool_loop; other interactive transports

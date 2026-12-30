@@ -1,0 +1,5 @@
+# Python tools of the workshop. After a change:
+#   uv pip compile requirements.txt --python-version 3.13 --python-platform x86_64-manylinux_2_39 --generate-hashes --no-annotate -o python.lock
+pip==26.3.1
+pytest==9.2.0
+ruff==0.17.8

@@ -162,6 +162,11 @@ def view(choices, registry, *, state=None):
     return {'revision': revision, 'agents': agents, 'choices': choices}
 
 
+def read(choices, registry):
+    from core.model_lists import summary
+    return {**view(choices, registry), 'lists': summary(get_lane())}
+
+
 def available_pairs(choices):
     """Refusal alternatives must be runnable now, even if catalog metadata lags."""
     from core.lane_config import read_lane
@@ -250,5 +255,5 @@ async def command(auth, operation, args, router):
     if operation == 'get':
         if args != {}:
             refuse('invalid_args')
-        return view(choices, get_registry())
+        return read(choices, get_registry())
     return change(operation, args, {'kind':'owner_app', 'owner':auth.owner}, choices, get_registry())

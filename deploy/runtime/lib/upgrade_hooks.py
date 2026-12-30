@@ -196,9 +196,18 @@ def phone_links():
     return units
 
 
+def cli_programs():
+    try:
+        from cli_programs import keep_newer
+        keep_newer()
+    except Exception as exc:  # The programs this update carries work; nothing here may stop it.
+        print(f'Claude Code left as installed: {type(exc).__name__}', file=sys.stderr)
+
+
 HOOKS = (('c5-builder', c5_builder), ('c5-egress', c5_egress), ('c5-embedder-env', c5_embedder),
          ('lane-memory', lane_memory), ('settings-enrollment', settings_enrollment),
-         ('cc1-claude-setup', claude_setup), ('cc2-claude-turns', claude_turns), ('phone-links', phone_links))
+         ('cc1-claude-setup', claude_setup), ('cc2-claude-turns', claude_turns), ('phone-links', phone_links),
+         ('cli-programs', cli_programs))
 
 
 def run():

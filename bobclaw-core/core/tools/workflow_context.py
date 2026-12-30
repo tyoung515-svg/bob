@@ -9,6 +9,7 @@ import time
 from aiohttp import web
 from core.permissions import canonical_pipe_json, compute_scope_vouch
 from core.execution.models import Authority, ExecutionError, only
+from core.execution.pc_context import TURN_SECONDS
 
 READ_OPERATIONS = frozenset({'catalog', 'list', 'get', 'run', 'events', 'report'})
 ASSISTANT_OPERATIONS = READ_OPERATIONS | {'propose', 'message', 'stop', 'notifications'}
@@ -33,7 +34,7 @@ def valid(value, proof, secret, *, owner, conversation, face):
                 or not isinstance(conversation, str) or not conversation
                 or value['conversation_id'] != conversation or value['authority']['owner'] != owner
                 or type(value['iat']) is not int or type(value['exp']) is not int
-                or not 0 < value['exp']-value['iat'] <= 600
+                or not 0 < value['exp']-value['iat'] <= TURN_SECONDS
                 or not value['iat'] <= time.time() < value['exp'] or not isinstance(proof, str)
                 or not re.fullmatch(r'[a-f0-9]{64}', proof)):
             return False

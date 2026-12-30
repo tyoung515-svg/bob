@@ -37,7 +37,7 @@ async function unmount(){await flush(()=>root.unmount());}
   await mount(PcCard,{card:{...base,request:{...base.request,operation:'pc.read',args:{path:'C:\\task\\a.py',offset:101,limit:50}}},invoke,refresh:async()=>{}});
   assert.match(document.body.textContent,/read lines 101–150 of this file/);
   await unmount();
-  assert.equal(pcRequestLabel('pc.edit'),'PC file change request');
-  assert.equal(pcRequestLabel('pc.search'),'PC search request');
+  assert.equal(pcRequestLabel('pc.edit'),'Change a file on this PC');
+  assert.equal(pcRequestLabel('pc.search'),'Search files on this PC');
   console.log('fb3-ui ok');
 })().catch(error=>{console.error(error);process.exit(1);});

@@ -208,8 +208,11 @@ async def test_agent_services_from_effective_roster(lane_gateway, case, override
     catalog = await get_json(g.client, "/agent-services/catalog", headers=headers(faces=["researcher"]))
     models = await get_json(g.client, "/v1/models", headers=headers(faces=["researcher"]))
     definitions = await get_json(g.core, "/api/agent-services/definitions")
-    specs = {r["id"]: {k: v for k, v in r.items() if k != "id"} for r in catalog["model_faces"]}
-    assert specs == definitions["models"] == {r["id"]: r["bob"] for r in models["data"]}
+    specs = definitions["models"]
+    # A service that is switched off keeps its plain refusal below, but is not offered.
+    assert {r["id"]: {k: v for k, v in r.items() if k != "id"} for r in catalog["model_faces"]} == {
+        k: v for k, v in specs.items() if v.get("disabled_reason") != "entitlement_lapsed"}
+    assert specs == {r["id"]: r["bob"] for r in models["data"]}
     assert [(r["backend"], r["model"]) for r in specs.values()] == bindings
     for spec in specs.values():
         if spec['backend']=='deepseek_v4_flash' and spec['model']=='deepseek-v4-flash':

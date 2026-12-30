@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
-from core.worker import claude
+from core.worker import claude, programs
 
 
 @pytest.mark.parametrize('url', [
@@ -78,8 +78,15 @@ def test_packaged_pin_and_upgrade_inventory():
     import importlib.util
     runtime = Path(__file__).parents[2] / 'deploy/runtime'
     image = (runtime / 'Containerfile').read_text()
-    assert 'ARG CLAUDE_VERSION=2.1.327' in image
-    assert '343c744baa14bfd38286a7cb90871051f04379956da6c5b803a9e66019a76ac9' in image
+    pins = json.loads((runtime / 'cli-pins.json').read_text())
+    claude, codex = pins['claude'], pins['codex']
+    assert f"ARG CLAUDE_VERSION={claude['version']}\n" in image and claude['version'] in claude['url']
+    assert f"ARG CLAUDE_SHA256={claude['sha256']}\n" in image and f"= {claude['bytes']} " in image
+    for file in codex['files']:
+        assert file['url'] in image and file['sha256'] in image and codex['version'] in file['url']
+    assert {file['name'] for file in codex['files']} == {'codex', 'codex-code-mode-host'}
+    # Opus 5.6 and Sonnet 5.6 need this Claude Code or a later one.
+    assert tuple(map(int, claude['version'].split('.'))) >= (2, 1, 354)
     assert 'fetch-checked "$CLAUDE_URL" "$CLAUDE_SHA256"' in image
     spec = importlib.util.spec_from_file_location('cc1_payload', runtime / 'lib/upgrade_payload.py')
     module = importlib.util.module_from_spec(spec)
@@ -216,7 +223,26 @@ def test_scripted_login_and_no_secret_output(claude_runtime, monkeypatch, scenar
         assert model.claude_status(root)['model_selection_required']
         assert model.set_claude_model('robin', 'opus')['ok']
         assert model.claude_status(root)['selected_model'] == 'opus'
+        listing = model.claude_models('robin')
+        # Older desktop apps accept exactly these four rows and only these chosen names.
+        assert [m['slug'] for m in listing['models']] == ['default', 'fable', 'opus', 'sonnet']
+        assert listing['list_source'] == 'declared_cli_options' and listing['account_default'] == 'default'
+        rows = {m['slug']: m for m in listing['choices']}
+        assert rows['opus']['selected'] and rows['opus']['label'] == 'Opus (now Opus 5.6)'
+        assert rows['sonnet']['exact'] == 'claude-sonnet-5-6' and rows['haiku']['exact'] == 'claude-haiku-5-5'
+        chosen = model.set_claude_model('robin', 'claude-opus-5-6')
+        assert chosen['ok'] and chosen['selected'] == 'claude-opus-5-6' and chosen['selected_model'] is None
+        listing = model.claude_models('robin')
+        assert [m['slug'] for m in listing['choices'] if m['selected']] == ['claude-opus-5-6']
+        assert not listing['model_selection_required'] and not any(m['selected'] for m in listing['models'])
         assert not model.set_claude_model('robin', 'not-declared')['ok']
+        # A later Claude Code can drop a name; older desktop apps still need their four rows.
+        card = {**programs.pinned('claude'), 'names': {'default': None, 'opus': None, 'sonnet': None}, 'exact': []}
+        monkeypatch.setattr(programs, 'installed', lambda name: card)
+        listing = model.claude_models('robin')
+        assert [m['slug'] for m in listing['models']] == ['default', 'fable', 'opus', 'sonnet']
+        assert listing['models'][1]['label'] == 'Fable (no longer offered)'
+        assert [m['slug'] for m in listing['choices']] == ['default', 'opus', 'sonnet']
         assert model.claude_logout('robin')['ok']
         assert model.claude_status(root)['selected_model'] is None
 

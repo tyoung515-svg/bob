@@ -58,7 +58,7 @@ CATALOG = (
     Command('title', '/title [text]', 'show or set the title of this conversation',
             takes_argument='optional', app='service', requires_conversation=True),
     Command('retry', '/retry', 'send your last message again', app='service', requires_conversation=True),
-    Command('pc', '/pc', 'show this conversation’s PC access', 'Deciding', app='service',
+    Command('pc', '/pc [ask|auto|yolo|off|on]', 'show or set how agents work on your PC', 'Deciding', 'optional', app='service',
             phone_usage='/pc [approve|auto|yolo [folder] | off]', phone_argument='optional',
             requires_conversation=True),
     Command('approve', '/approve [id]', 'approve a card', 'Deciding', 'optional', phone='approve'),

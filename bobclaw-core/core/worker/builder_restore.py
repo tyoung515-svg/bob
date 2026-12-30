@@ -3,8 +3,9 @@ import base64
 import hashlib
 import os
 import stat
+from contextlib import suppress
 
-from core.builder.version_paths import checked_file, parts, staging_name, stamp
+from core.builder.version_paths import checked_file, parts, private_parts, staging_name, stamp
 from core.execution.models import ExecutionError, digest
 from core.portal_resources import ResourceError, safe_open
 
@@ -43,7 +44,7 @@ def verify(parent, name, before, device):
 def write(parent, name, op, device):
     data = base64.b64decode(op['data'], validate=True)
     offset, size = op['offset'], op['size']
-    if not 0 <= offset <= offset + len(data) <= size <= 64 * 1024 * 1024:
+    if not 0 <= offset <= offset + len(data) <= size <= (500 if op.get('private') else 64) * 1024 * 1024:
         conflict()
     # Repeat after interruption by matching the staged prefix chunk by chunk.
     # Never follow a substituted link, truncate an unrelated file, or publish
@@ -72,28 +73,35 @@ def write(parent, name, op, device):
             raise ExecutionError('checkpoint_digest_conflict', 409)
         os.fchmod(fd, 0o770 if op['mode'] & 0o111 else 0o660)
         os.fsync(fd)
-        verify(parent, name, op['before'], device)
         if not os.path.samestat(os.fstat(fd), os.stat(staging, dir_fd=parent, follow_symlinks=False)):
             conflict()
-        if op['before']:
-            os.replace(staging, name, src_dir_fd=parent, dst_dir_fd=parent)
-        else:
-            move_new(parent, staging, name)
+        try:
+            verify(parent, name, op['before'], device)
+            if op['before']:
+                os.replace(staging, name, src_dir_fd=parent, dst_dir_fd=parent)
+            else:
+                move_new(parent, staging, name)
+        except (ExecutionError, OSError):
+            # Somebody else's file stays, and ours is of no more use.
+            with suppress(OSError):
+                os.unlink(staging, dir_fd=parent)
+            raise
         return True
 
 
-def move_new(parent, source, name):
+def move_new(parent, source, name, *, to=None):
     # renameat2 publishes a complete file without overwriting a concurrent save.
+    dest = parent if to is None else to
     import ctypes
     import errno
     rename = getattr(ctypes.CDLL(None, use_errno=True), 'renameat2', None)
     if rename:
-        if rename(parent, os.fsencode(source), parent, os.fsencode(name), 1) == 0:
+        if rename(parent, os.fsencode(source), dest, os.fsencode(name), 1) == 0:
             return
         code = ctypes.get_errno()
         if code not in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
             raise OSError(code, os.strerror(code))
-    os.link(source, name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
+    os.link(source, name, src_dir_fd=parent, dst_dir_fd=dest, follow_symlinks=False)
     os.unlink(source, dir_fd=parent)
 
 
@@ -105,7 +113,7 @@ def perform(root, op, device):
             conflict()
         parents = parts(folder) if folder else ()
     else:
-        *parents, name = parts(op['path'])
+        *parents, name = (private_parts if op.get('private') else parts)(op['path'])
     with safe_open(root, parents, directory=True) as (fd, _, info):
         if info.st_dev != device:
             conflict()

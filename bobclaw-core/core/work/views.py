@@ -1,12 +1,25 @@
 """Public work projections. Never return a stored agent plan or a run snapshot."""
 
 import asyncio
+import re
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 
 from . import rules
 from .store import SCOPE, decode
-from .validation import AGENT, TABLES, day, identifier, invalid, missing, uuid, zone
+from .validation import (
+    AGENT,
+    DEFAULTS,
+    PRIORITIES,
+    TABLES,
+    day,
+    found_address,
+    identifier,
+    invalid,
+    missing,
+    uuid,
+    zone,
+)
 
 # What came of a decision, by its stored state.
 SAID_NO = "You said no, so nothing ran."
@@ -18,6 +31,7 @@ BUILDER = {
     "stopped": "It was stopped. Some of it may already have been done.",
     "unknown": "Bob lost track of this. It may or may not have finished.",
 }
+PC_STEP = {**BUILDER, "done": BUILDER["completed"], "expired": BUILDER["pending"], "denied": SAID_NO}
 UNSURE = "Bob has no confirmation that the changes are in the project."
 PUBLISHED = {
     "completed": "The changes were put in the project.",
@@ -45,6 +59,23 @@ def plain(row):
     return {k: v.isoformat() if isinstance(v, datetime) else v for k, v in row.items()}
 
 
+def agent_name(face):
+    return face.replace("_", " ").replace("-", " ").title()
+
+
+async def agent_faces(conn, key):
+    """{name: face id} for what an agent added before 2026-12-29, when only its name was kept."""
+    from core.faces.registry import get_default_registry
+
+    chosen = await conn.fetchval(
+        f"SELECT patch->'agents' FROM owner_looks WHERE {SCOPE} ORDER BY revision DESC LIMIT 1", *key
+    )
+    names = {agent_name(face.id): face.id for face in get_default_registry().list_faces()}
+    return names | {
+        a["name"]: face for face, a in (decode(chosen) or {}).items() if isinstance(a, dict) and a.get("name")
+    }
+
+
 def title(text, default):
     return (text or "").strip().split("\n")[0][:80] or default
 
@@ -54,10 +85,10 @@ async def pages(conn, key):
 
     rows = await conn.fetch(
         """SELECT DISTINCT ON (a.project_id) a.project_id::text AS pid,a.conversation_id::text,
-        a.payload->'args'->>'path' AS path,a.created_at AS updated_at FROM builder_approvals a
+        COALESCE(a.payload->'args'->>'to',a.payload->'args'->>'path') AS path,a.created_at AS updated_at FROM builder_approvals a
         JOIN projects p ON p.user_id=a.owner AND p.id=a.project_id AND NOT p.is_archived
-        WHERE a.lane=$1 AND a.owner=$2 AND a.summary IN ('fs_write','fs_edit') AND a.execution_state='completed'
-        AND lower(a.payload->'args'->>'path') LIKE '%.html'
+        WHERE a.lane=$1 AND a.owner=$2 AND a.summary IN ('fs_write','fs_edit','fs_move') AND a.execution_state='completed'
+        AND lower(COALESCE(a.payload->'args'->>'to',a.payload->'args'->>'path')) LIKE '%.html'
         ORDER BY a.project_id,a.created_at DESC,a.id DESC""",
         *key,
     )
@@ -193,20 +224,24 @@ class Views:
                 workflows[r["id"], str(r["revision"])] = r
                 if r["revision"] == r["latest"]:
                     workflows[r["id"], None] = r
-        out = []
+        out, faces = [], None
         for record in rows:
             row = plain(record)
             data = decode(row.pop("data"))
             pid = row["project_id"]
             if data.get("project_id") and not pid and kind != "app":
                 continue
-            row = {**data, **row, "created_by": decode(row["created_by"])}
+            author = decode(row["created_by"]) or {}
+            face = author.pop("face_id", None)
+            row = {**data, **row, "created_by": author}
             if kind != "task":
                 row.pop("position")
             if kind == "app":
-                row["app"] = results.get(pid)
+                row = {**DEFAULTS["app"], **row, "app": results.get(pid)}  # Older apps have no url and page.
                 command = row.pop("has_command")
-                row["opens"] = "anywhere" if row["app"] else "pc" if command else None
+                row["opens"] = "anywhere" if row["url"] or row["page"] or row["app"] else "pc" if command else None
+                if not row["opens"] and (found := found_address(row["summary"])):
+                    row["found_url"] = found
                 row["activity"] = self.activity(pid)
             else:
                 row["activity"] = self.chats.get(row["conversation_id"], {}).get("activity")
@@ -235,8 +270,28 @@ class Views:
                                 row["face_id"] = single_face(decode(wf["agents"]))
                         else:
                             row["agent"]["workflow"] = None
+                    plan = row["agent"] or {}
+                    if row["who"] == author.get("kind") == "agent" and not (plan.get("team") or plan.get("workflow")):
+                        # No team does this, so it belongs to the agent that added it.
+                        if not face and faces is None:
+                            faces = await agent_faces(self.conn, self.key)
+                        row["face_id"] = face or faces.get(author.get("name"))
             out.append(row)
         return out
+
+    async def chat_app(self, id):
+        """(app, whether the title of the chat names it, as the PC app writes it). Else the only app of its project."""
+        rows = await self.conn.fetch(
+            """SELECT a.id,rtrim(left('App · '||(a.data->>'name'),120))=rtrim(c.title) AS named,
+            a.data->>'project_id'=c.project_id::text AS here FROM work_library a
+            JOIN conversations c ON c.id=$3 AND c.user_id=a.owner WHERE a.lane=$1 AND a.owner=$2 AND NOT a.deleted""",
+            *self.key,
+            uuid(id),
+        )
+        for rule in ("named", "here"):
+            found = [r["id"] for r in rows if r[rule]]
+            if len(found) == 1:
+                return next(((app, rule == "named") for app in await self.items("app", found[0])), None)
 
     async def projects(self, *, archived=False):
         await self.load_project_activity()
@@ -244,7 +299,7 @@ class Views:
         for t in await self.items("task"):
             tasks[t["project_id"]].append(t)
         rows = await self.conn.fetch(
-            """SELECT id::text,name,description,default_face_id,default_backend,updated_at,
+            """SELECT id::text,name,description,priority,default_face_id,default_backend,updated_at,
             board_column,board_position FROM projects WHERE user_id=$1 AND is_archived=$2
             ORDER BY updated_at DESC,id DESC""",
             self.owner, archived,
@@ -280,7 +335,9 @@ class Views:
         return project, app
 
     async def listed(self, kind, q, *, archived=False):
-        rows = await self.projects(archived=archived) if kind == "board" else await self.items(kind)
+        rows = await self.projects(archived=archived) if kind in ("board", "project") else await self.items(kind)
+        if kind == "project":  # The board keeps its own order. Sorting is stable, so the newest stay first.
+            rows.sort(key=lambda r: [*PRIORITIES, None].index(r["priority"]))
         if archived:
             for row in rows:
                 row["is_archived"] = True
@@ -529,6 +586,17 @@ class Views:
                 return row, "You said no, so none of these changes were made.", None
             return row, "You said yes. Bob has not put the changes in the project.", None
 
+        if kind == "pc":
+            row = await self.conn.fetchrow(
+                """SELECT r.*,t.conversation_id,(SELECT m.native_state#>'{link,guarded}' ? r.id FROM pc_mode_reports m
+                    WHERE m.lane=t.lane AND m.owner=t.owner) AS guarded
+                FROM pc_requests r JOIN pc_tasks t ON t.id=r.task_id WHERE t.lane=$1 AND t.owner=$2 AND r.id=$3""",
+                *self.key,
+                id,
+            )
+            result = SAID_NO if denied else PC_STEP[row["state"]]
+            return row, result + (" You undid it afterwards." if row["undone_at"] else ""), None
+
         table, owner = dict(
             approval=("approvals", "user_id"),
             question=("chat_questions", "user_id"),
@@ -575,16 +643,21 @@ class Views:
     async def decided(self, q, waiting_card):
         if "id" in q:
             kind, _, id = q["id"].partition(":")
-            if kind not in ("approval", "question", "builder", "job"):
+            if kind not in ("approval", "question", "builder", "job", "pc"):
                 invalid("id", "Choose a valid item.")
             identifier(id)
+            if kind == "pc" and not re.fullmatch("[a-f0-9]{32}", id):
+                invalid("id", "Choose a valid item.")
             if kind == "approval":
                 id = str(uuid(id) or invalid("id", "Choose a valid item."))
             where, args = "d.kind=$3 AND d.id=$4 AND d.at IS NOT NULL", (kind, id)
+            steps = "r.id=$4"
         else:
             tz = zone(q.get("zone"))
             d = day(q.get("date"))
             where = "d.at>=$3 AND d.at<$4"
+            # A step can be answered long after it was asked, but never before.
+            steps = "to_timestamp(r.created_at)<$4"
             args = rules.day_start(d, tz), rules.day_start(d + timedelta(days=1), tz)
         from core.execution.attention import describe
 
@@ -605,7 +678,17 @@ class Views:
             NULL,to_timestamp((j.payload->>'at')::float8),r.request->>'conversation_id',NULL
             FROM job_decisions j JOIN tool_jobs t ON (t.lane,t.owner,t.id)=(j.lane,j.owner,j.job_id)
             JOIN agent_runs r ON (r.lane,r.owner,r.id)=(t.lane,t.owner,t.run_id)
-            WHERE j.lane=$1 AND j.owner=$2)
+            WHERE j.lane=$1 AND j.owner=$2
+          UNION ALL SELECT 'pc',s.id,s.operation,CASE WHEN s.said='deny' THEN 'denied' ELSE 'approved' END,NULL,
+            to_timestamp(s.at),s.cid,jsonb_build_object('operation',s.operation,'args',s.args)
+            FROM (SELECT r.id,r.operation,r.args-ARRAY['content','old','new'] AS args,t.conversation_id::text AS cid,
+                -- What ran by itself was not decided by anybody.
+                coalesce(CASE WHEN n.said<>'automatic' THEN n.said END,r.phone_decision->>'decision') AS said,
+                coalesce(CASE WHEN n.said<>'automatic' THEN n.at/1000 END,(r.phone_decision->>'decided_at')::float8) AS at
+              FROM pc_requests r JOIN pc_tasks t ON t.id=r.task_id CROSS JOIN LATERAL (SELECT
+                r.receipt#>>'{{payload,authorization,decision}}' AS said,
+                (r.receipt#>>'{{payload,authorization,decided_at_ms}}')::float8 AS at) n
+              WHERE t.lane=$1 AND t.owner=$2 AND {steps}) s WHERE s.said IS NOT NULL)
           SELECT d.card,d.kind,d.id,d.title,d.decision,d.answer,d.at,c.id::text AS conversation_id,c.title AS chat_title,c.face_id
             FROM decisions d LEFT JOIN conversations c ON c.id::text=d.cid AND c.user_id=$2
             WHERE {where} ORDER BY d.at DESC,d.id""",
@@ -616,7 +699,9 @@ class Views:
         for row in rows:
             item = plain(row)
             card = decode(item.pop("card"))
-            if card:  # The headline the card had while it was waiting, not what the agent said.
+            if item["kind"] == "pc":  # The question on the card is the same for every command.
+                item["title"] = pc_step(**card)
+            elif card:  # The headline the card had while it was waiting, not what the agent said.
                 headline = describe(item["kind"], card)["title"]
                 if headline != "Review this request." or item["title"] == "Request":
                     item["title"] = headline
@@ -628,6 +713,16 @@ class Views:
             row, result, reply = await self.came_of(kind, id, item["decision"] == "denied")
             item.update(waiting_card(kind, row), result=result, message_id=reply and reply["id"])
         return page(items, q)
+
+
+def pc_step(operation, args):
+    """A line that tells the PC steps of a day apart."""
+    from core.execution.attention import _text
+    from core.execution.pc import SUMMARIES
+
+    target = (args.get("argv") or [""])[-1] if operation == "pc.run" else args.get("path") or args.get("action")
+    name = SUMMARIES.get(operation, "A step on your PC")
+    return f"{name}: {_text(target, 120)}" if target else name
 
 
 def builder_result(row, denied):

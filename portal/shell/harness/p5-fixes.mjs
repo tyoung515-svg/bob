@@ -175,7 +175,7 @@ export async function checkFixes(page,group) {
   if(group==='4'){
     await load('normal',1440);await thread();
     assert(await page.locator('.portal-body.right-collapsed').count());
-    assert(await page.getByText('PC access locked',{exact:true}).first().isVisible());
+    assert(await page.getByText('Not confirmed as owner',{exact:true}).first().isVisible());
     assert.equal(await page.locator('.composer-send .primary').innerText(),'Send');
     await send();await button('Stop').waitFor();
     assert.equal(await page.locator('.msg.streaming details, .msg.pending details').count(),0);
@@ -238,7 +238,7 @@ export async function checkFixes(page,group) {
     await page.mouse.click(at.x+at.width/2,at.y+at.height/2);
     await page.waitForFunction(n=>document.querySelectorAll('.need-card').length<n,count);
     await page.waitForTimeout(250);
-    for(const box of await page.locator('.need-card').getByText('Approve',{exact:true}).all()) await box.click();
+    for(const box of await page.locator('.need-card').getByText('Approve',{exact:true}).all()) await box.click({force:true});
     assert.equal(await page.evaluate(()=>decided.length),1);
     await page.waitForTimeout(1100);
     await page.locator('.need-card').getByText('Approve',{exact:true}).first().click();

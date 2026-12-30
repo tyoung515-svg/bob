@@ -9,11 +9,14 @@ ARG QDRANT_SHA256=76c38c3859682776d2bef61bf6c23b593b7c06682578f7c9ff9eac79c87a42
 ARG LLAMA_VERSION=b11747
 ARG LLAMA_URL=https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_VERSION}/llama-${LLAMA_VERSION}-bin-ubuntu-x64.tar.gz
 ARG LLAMA_SHA256=6e9e6eb4db7e2133fed8dfaf141fb1abfdd5b18db4b360be45245e0f91ffca1e
-ARG CODEX_URL=https://github.com/openai/codex/releases/download/rust-v0.166.0/codex-x86_64-unknown-linux-musl.tar.gz
-ARG CODEX_SHA256=a0bf572d2f93f056c6712a6da348e96078dc84f3885fd7be67807ef389cb3978
-ARG CLAUDE_VERSION=2.1.327
+ARG CODEX_URL=https://github.com/openai/codex/releases/download/rust-v0.180.0/codex-x86_64-unknown-linux-musl.tar.gz
+ARG CODEX_SHA256=5e71d014a798f154f0bf569f7b3b580b6506ddc3981fadbe8c7947c9bb8ea008
+# Codex calls MCP tools (Bob's tools) through this companion, found beside it.
+ARG CODEX_HOST_URL=https://github.com/openai/codex/releases/download/rust-v0.180.0/codex-code-mode-host-x86_64-unknown-linux-musl.tar.gz
+ARG CODEX_HOST_SHA256=2de8c46ca180946201e04e0ccbdadc595c859b95a4530310ae07b9e6a9636c98
+ARG CLAUDE_VERSION=2.1.358
 ARG CLAUDE_URL=https://downloads.claude.ai/claude-code-releases/${CLAUDE_VERSION}/linux-x64/claude
-ARG CLAUDE_SHA256=343c744baa14bfd38286a7cb90871051f04379956da6c5b803a9e66019a76ac9
+ARG CLAUDE_SHA256=b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5
 COPY deploy/runtime/fetch-checked.sh /usr/local/bin/fetch-checked
 RUN test "$(dpkg --print-architecture)" = amd64 && mkdir -p /out /uv /qdrant /llama /llama-runtime && \
     fetch-checked "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz" "$UV_SHA256" /tmp/uv.tgz && \
@@ -28,9 +31,20 @@ RUN test "$(dpkg --print-architecture)" = amd64 && mkdir -p /out /uv /qdrant /ll
     tar -xzf /tmp/codex.tgz -C /codex && \
     codex="$(find /codex -type f \( -name codex -o -name 'codex-x86_64-unknown-linux-musl' \))" && \
     test -n "$codex" && install -m 0755 "$codex" /out/codex && \
+    mkdir /codex-host && fetch-checked "$CODEX_HOST_URL" "$CODEX_HOST_SHA256" /tmp/codex-host.tgz && \
+    tar -xzf /tmp/codex-host.tgz -C /codex-host && \
+    install -m 0755 /codex-host/codex-code-mode-host-x86_64-unknown-linux-musl /out/codex-code-mode-host && \
     fetch-checked "$CLAUDE_URL" "$CLAUDE_SHA256" /tmp/claude && \
-    test "$(stat -c %s /tmp/claude)" = 372904464 && \
+    test "$(stat -c %s /tmp/claude)" = 326460080 && \
     install -o root -g root -m 0755 /tmp/claude /out/claude
+
+# The tools a Builder command finds: pinned in deploy/runtime/workshop/pins.txt.
+FROM ubuntu:24.04 AS workshop
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils && rm -rf /var/lib/apt/lists/*
+COPY deploy/runtime/fetch-checked.sh /usr/local/bin/fetch-checked
+COPY deploy/runtime/workshop/ /workshop/
+RUN bash /workshop/install.sh /opt/bob/.venv/workshop
 
 FROM ubuntu:24.04
 ARG DEBIAN_FRONTEND=noninteractive
@@ -52,18 +66,22 @@ ENV LANG=en_US.UTF-8 UV_PYTHON_INSTALL_DIR=/opt/python UV_PYTHON_PREFERENCE=only
 COPY --from=binaries /out/ /usr/local/bin/
 COPY --from=binaries /llama-runtime/ /opt/llama/
 COPY . /opt/bob/
+COPY --from=workshop /opt/bob/.venv/workshop/ /opt/bob/.venv/workshop/
 # Installed source must be root-owned and writable by root only: bob_source_read and
 # bob_source_search refuse anything else. Do not rely on the modes the build context arrived with.
-RUN chown -R root:root /opt/bob && chmod -R go-w /opt/bob &&     test -z "$(find /opt/bob -perm /022 ! -type l -print -quit)" &&     ln -s /opt/llama/llama-server /usr/local/bin/llama-server && \
+# The measuring stick goes: it holds the solutions of its jobs, and a Builder can read what is installed.
+RUN chown -R root:root /opt/bob && chmod -R go-w /opt/bob && rm -rf /opt/bob/bobclaw-core/tools/coding_bench &&     test -z "$(find /opt/bob -perm /022 ! -type l -print -quit)" &&     ln -s /opt/llama/llama-server /usr/local/bin/llama-server && \
     install -o root -g root -m 0755 /opt/bob/deploy/runtime/fetch-checked.sh /usr/local/bin/fetch-checked && \
     printf '/opt/llama\n' > /etc/ld.so.conf.d/bob-llama.conf && ldconfig && \
     install -D -m 0755 /opt/bob/deploy/runtime/check-embedder-backend.sh /usr/local/libexec/bob/check-embedder-backend && \
     /usr/local/libexec/bob/check-embedder-backend && \
     test -x /usr/bin/kmod && \
-    uv python install 3.13 && uv venv --python 3.13 /opt/bob/.venv && \
-    uv pip install --python /opt/bob/.venv/bin/python -r /opt/bob/bobclaw-core/requirements.txt -r /opt/bob/bobclaw-gateway/requirements.txt -r /opt/bob/bobclaw-telegram/requirements-runtime.txt -r /opt/bob/bobclaw-phone/requirements-runtime.txt && \
+    uv python install 3.13 && uv venv --allow-existing --python 3.13 /opt/bob/.venv && \
+    uv pip install --python /opt/bob/.venv/bin/python --require-hashes -r /opt/bob/deploy/runtime/requirements.lock && \
+    uv venv --python 3.13 /opt/bob/.venv/workshop/python && \
+    uv pip install --python /opt/bob/.venv/workshop/python/bin/python --require-hashes -r /opt/bob/deploy/runtime/workshop/python.lock && \
+    rm -f /opt/bob/.venv/.lock /opt/bob/.venv/workshop/python/.lock && ln -s ../python/bin/ruff /opt/bob/.venv/workshop/bin/ruff && \
     /opt/bob/.venv/bin/python -c 'import site,pathlib; pathlib.Path(site.getsitepackages()[0],"bob-core.pth").write_text("/opt/bob/bobclaw-core\n")' && \
-    uv pip install --python /opt/bob/.venv/bin/python pytest && \
     npm install --prefix /opt/bob-mcp --save-exact @modelcontextprotocol/server-filesystem@2025.8.21 @playwright/mcp@0.0.40 playwright@1.56.0-alpha-1758750661000 playwright-core@1.56.0-alpha-1758750661000 && \
     /opt/bob/.venv/bin/python /opt/bob/deploy/runtime/prepare_browser.py /opt/bob-mcp/node_modules && \
     PLAYWRIGHT_BROWSERS_PATH=/opt/bob-browsers /opt/bob-mcp/node_modules/.bin/playwright install --with-deps --only-shell chromium && \

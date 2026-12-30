@@ -1,8 +1,9 @@
 """Fixed CC2 invocation and bounded, authority-free turn wire contract."""
 import json
 import math
-from .claude import EXECUTABLE, MODELS
+from .claude import EXECUTABLE
 from .contract import MAX_REQUEST
+from .programs import claude_names
 from core.model_choices import CLAUDE_EFFORTS
 
 SHIM = '/opt/bob/bobclaw-core/core/worker/claude_mcp.py'
@@ -15,7 +16,7 @@ def validate_start(value):
         raise ValueError('invalid Claude turn fields')
     if 'effort' in value and value['effort'] not in CLAUDE_EFFORTS:
         raise ValueError('invalid Claude reasoning effort')
-    if type(value['version']) is not int or value['version'] != 1 or value['model'] not in MODELS:
+    if type(value['version']) is not int or value['version'] != 1 or value['model'] not in claude_names():
         raise ValueError('invalid Claude selection')
     if (not isinstance(value['system'], str) or len(value['system'].encode('utf-8', 'replace')) > 65536
             or not isinstance(value['history'], list) or not value['history']):

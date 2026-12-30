@@ -459,6 +459,8 @@
      "status": "ready",
      "summary": "Family recipes that change with the number of people.",
      "icon": null,
+     "url": null,
+     "page": null,
      "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
      "project_name": "Recipe box",
      "opens": "anywhere",
@@ -535,7 +537,7 @@
      }
     ],
     "has_more": true,
-    "stamp": "s-30598"
+    "stamp": "s-30d90"
    },
    "note": "everything a chat screen needs in one answer; without full=1 it is as today"
   },
@@ -597,6 +599,7 @@
       "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a02",
       "name": "Garden planner",
       "description": null,
+      "priority": null,
       "default_face_id": "builder",
       "default_backend": null,
       "updated_at": "2026-12-27T03:20:00+00:00",
@@ -624,6 +627,7 @@
       "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
       "name": "Recipe box",
       "description": null,
+      "priority": "high",
       "default_face_id": "builder",
       "default_backend": null,
       "updated_at": "2026-12-27T03:20:00+00:00",
@@ -654,6 +658,7 @@
       "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a03",
       "name": "Shelf cut list",
       "description": null,
+      "priority": null,
       "default_face_id": "builder",
       "default_backend": null,
       "updated_at": "2026-12-27T03:20:00+00:00",
@@ -678,9 +683,9 @@
     "limit": 100,
     "offset": 0,
     "total": 3,
-    "stamp": "s-1e767"
+    "stamp": "s-1f9d7"
    },
-   "note": "board_column null: never placed, drawn at the end of Backlog"
+   "note": "board_column null: never placed, drawn at the end of Backlog. priority: high, medium, low or null"
   },
   {
    "op": "projects.board",
@@ -703,6 +708,56 @@
     "revision": 44,
     "change_id": 311
    }
+  },
+  {
+   "op": "projects.merge",
+   "is": "new",
+   "who": [
+    "pc",
+    "approve"
+   ],
+   "method": "POST",
+   "path": "/projects/7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a03/merge",
+   "body": {
+    "into": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+    "description": "Meals and shelves."
+   },
+   "status": 200,
+   "answer": {
+    "item": {
+     "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+     "name": "Recipe box",
+     "description": "Meals and shelves.",
+     "priority": "high",
+     "default_face_id": "builder",
+     "default_backend": null,
+     "updated_at": "2026-12-27T03:20:00+00:00",
+     "conversation_count": 2,
+     "board_column": "in_progress",
+     "board_position": 2,
+     "due": "2026-12-31",
+     "tasks": {
+      "open": 3,
+      "done": 1
+     },
+     "next_task": {
+      "id": "task-spoons",
+      "title": "Round to spoons and cups"
+     },
+     "faces": [
+      "builder"
+     ],
+     "activity": {
+      "is": "working",
+      "text": "trying it for 10 people",
+      "since": "2026-12-27T03:20:00+00:00",
+      "conversation_id": "a2b4c6d8-1111-4c1a-8f00-000000000001",
+      "face_id": "builder"
+     }
+    },
+    "change_id": 312
+   },
+   "note": "the project in the path is archived, what it had follows; item is the one it went into. Without a text of your own, both are kept. One work.undo brings both back"
   },
   {
    "op": "projects.list",
@@ -2203,6 +2258,8 @@
       "status": "ready",
       "summary": "Family recipes that change with the number of people.",
       "icon": null,
+      "url": null,
+      "page": null,
       "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
       "project_name": "Recipe box",
       "opens": "anywhere",
@@ -2231,7 +2288,7 @@
     "limit": 50,
     "offset": 0,
     "total": 1,
-    "stamp": "s-106af"
+    "stamp": "s-10ea7"
    }
   },
   {
@@ -2256,6 +2313,8 @@
       "status": "ready",
       "summary": "Family recipes that change with the number of people.",
       "icon": null,
+      "url": null,
+      "page": null,
       "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
       "project_name": "Recipe box",
       "opens": "anywhere",
@@ -2288,6 +2347,8 @@
       "status": "ready",
       "summary": "Works out boards with the least waste.",
       "icon": null,
+      "url": null,
+      "page": null,
       "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a03",
       "project_name": "Shelf cut list",
       "opens": "pc",
@@ -2306,7 +2367,7 @@
     "limit": 50,
     "offset": 0,
     "total": 2,
-    "stamp": "s-1938a"
+    "stamp": "s-1a37a"
    }
   },
   {
@@ -2358,6 +2419,8 @@
      "status": "ready",
      "summary": "Works out boards with the least waste.",
      "icon": null,
+     "url": null,
+     "page": null,
      "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a03",
      "project_name": "Shelf cut list",
      "opens": "pc",
@@ -2399,6 +2462,8 @@
      "status": "ready",
      "summary": "Family recipes that change with the number of people.",
      "icon": null,
+     "url": null,
+     "page": null,
      "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
      "project_name": "Recipe box",
      "opens": "anywhere",
@@ -2448,6 +2513,8 @@
      "status": "ready",
      "summary": "Family recipes that change with the number of people.",
      "icon": null,
+     "url": null,
+     "page": null,
      "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
      "project_name": "Recipe box",
      "opens": "anywhere",
@@ -2475,6 +2542,78 @@
     "change_id": null
    },
    "note": "sent on opening: only moves forward, no event, no revision"
+  },
+  {
+   "op": "library.change",
+   "is": "changed",
+   "who": [
+    "pc",
+    "approve"
+   ],
+   "method": "PATCH",
+   "path": "/library/app-cutlist",
+   "body": {
+    "url": "cuts.example.com/shelf"
+   },
+   "status": 200,
+   "answer": {
+    "item": {
+     "id": "app-cutlist",
+     "revision": 57,
+     "name": "Cut list",
+     "kind": "tool",
+     "status": "ready",
+     "summary": "Works out boards with the least waste.",
+     "icon": null,
+     "url": "https://cuts.example.com/shelf",
+     "page": null,
+     "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a03",
+     "project_name": "Shelf cut list",
+     "opens": "anywhere",
+     "app": null,
+     "picture_sha256": null,
+     "used_at": null,
+     "activity": null,
+     "created_by": {
+      "kind": "person",
+      "name": "You"
+     },
+     "created_at": "2026-12-18T08:00:00+00:00",
+     "updated_at": "2026-12-19T08:00:00+00:00"
+    },
+    "change_id": 327
+   },
+   "note": "url: a website, opened inside Bob. An app has a url or a page; setting the one clears the other and answers note. An old item with one address in its summary has found_url"
+  },
+  {
+   "op": "library.change",
+   "is": "changed",
+   "who": [
+    "pc",
+    "approve"
+   ],
+   "method": "PATCH",
+   "path": "/library/app-recipe",
+   "body": {
+    "saved": {
+     "set": {
+      "servings": "6",
+      "seen": "[1,2]"
+     },
+     "remove": [
+      "draft"
+     ]
+    }
+   },
+   "status": 200,
+   "answer": {
+    "id": "app-recipe",
+    "saved": {
+     "rev": 4,
+     "size": 18
+    }
+   },
+   "note": "saved, always alone: what was typed in the page. Only what changed; no event, no revision, no undo"
   },
   {
    "op": "library.delete",
@@ -2558,9 +2697,16 @@
      "source": "workspace",
      "modified_at": 1798341660.0,
      "sha256": "6c28d76e3594d5065e60a0299dfd5d97dfed62765bd31601913ade153f2c22d5"
+    },
+    "saved": {
+     "rev": 4,
+     "store": {
+      "servings": "6",
+      "seen": "[1,2]"
+     }
     }
    },
-   "note": "library_id is new: opens the app, also when its chat was archived"
+   "note": "opens the app, also when its chat was archived. A website comes as a small page with a link and without saved"
   },
   {
    "op": "builder.preview",
@@ -2630,6 +2776,7 @@
     "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
     "name": "Recipe box",
     "description": null,
+    "priority": "high",
     "default_face_id": "builder",
     "default_backend": null,
     "updated_at": "2026-12-27T03:20:00+00:00",
@@ -2667,6 +2814,8 @@
      "status": "ready",
      "summary": "Family recipes that change with the number of people.",
      "icon": null,
+     "url": null,
+     "page": null,
      "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
      "project_name": "Recipe box",
      "opens": "anywhere",
@@ -2781,7 +2930,7 @@
      ],
      "more": false
     },
-    "stamp": "s-401da"
+    "stamp": "s-41036"
    },
    "note": "without full=1 the answer is as today"
   },
@@ -2801,6 +2950,7 @@
     "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a03",
     "name": "Shelf cut list",
     "description": null,
+    "priority": null,
     "default_face_id": "builder",
     "default_backend": null,
     "updated_at": "2026-12-27T03:20:00+00:00",
@@ -2823,7 +2973,7 @@
     "task_items": [],
     "chats": [],
     "files": null,
-    "stamp": "s-09f35"
+    "stamp": "s-0a53b"
    },
    "note": "a new project; files null: it has no folder. An empty folder has items []"
   },
@@ -2840,7 +2990,8 @@
     "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a09",
     "name": "Weekend trip",
     "default_face_id": "planner",
-    "board_column": "planned"
+    "board_column": "planned",
+    "priority": "medium"
    },
    "status": 201,
    "answer": {
@@ -2849,13 +3000,15 @@
     "description": null,
     "default_face_id": "planner",
     "default_backend": null,
+    "priority": "medium",
     "updated_at": "2026-12-27T03:24:00+00:00",
     "user_id": "sam",
     "instructions": null,
     "is_archived": false,
-    "created_at": "2026-12-27T03:24:00+00:00"
+    "created_at": "2026-12-27T03:24:00+00:00",
+    "change_id": 326
    },
-   "note": "id and board_column are new and optional"
+   "note": "id, board_column and priority are new and optional"
   },
   {
    "op": "projects.update",
@@ -2867,7 +3020,8 @@
    "method": "POST",
    "path": "/projects/7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a09",
    "body": {
-    "name": "Lake trip"
+    "name": "Lake trip",
+    "priority": null
    },
    "status": 200,
    "answer": {
@@ -2876,13 +3030,15 @@
     "description": null,
     "default_face_id": "planner",
     "default_backend": null,
+    "priority": null,
     "updated_at": "2026-12-27T03:25:00+00:00",
     "user_id": "sam",
     "instructions": null,
     "is_archived": false,
-    "created_at": "2026-12-18T08:00:00+00:00"
+    "created_at": "2026-12-18T08:00:00+00:00",
+    "change_id": 327
    },
-   "note": "opened to phones"
+   "note": "opened to phones. priority: high, medium, low, or null for none"
   },
   {
    "op": "projects.delete",
@@ -2897,9 +3053,10 @@
    "status": 200,
    "answer": {
     "status": "archived",
-    "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a09"
+    "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a09",
+    "change_id": 328
    },
-   "note": "opened to phones; its own answer is unchanged"
+   "note": "opened to phones; may be repeated"
   },
   {
    "op": "projects.restore",
@@ -2914,7 +3071,8 @@
    "status": 200,
    "answer": {
     "status": "restored",
-    "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a09"
+    "project_id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a09",
+    "change_id": 329
    },
    "note": "may be repeated"
   },
@@ -4235,6 +4393,39 @@
    }
   },
   {
+   "method": "PATCH",
+   "path": "/library/app-cutlist",
+   "body": {
+    "url": "my cut list"
+   },
+   "status": 422,
+   "answer": {
+    "error": {
+     "code": "url_not_valid",
+     "detail": "This is not a web address. Paste the whole link."
+    },
+    "field": "url"
+   }
+  },
+  {
+   "method": "PATCH",
+   "path": "/library/app-recipe",
+   "body": {
+    "saved": {
+     "set": {
+      "photo": "too much"
+     }
+    }
+   },
+   "status": 413,
+   "answer": {
+    "error": {
+     "code": "saved_too_large",
+     "detail": "This app has no room left for more data."
+    }
+   }
+  },
+  {
    "method": "GET",
    "path": "/library/app-cutlist/picture",
    "body": null,
@@ -4443,6 +4634,43 @@
     "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
     "revision": 59,
     "change_id": 331
+   }
+  },
+  {
+   "tool": "work_change",
+   "args": {
+    "kind": "project",
+    "action": "change",
+    "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+    "fields": {
+     "priority": "medium"
+    }
+   },
+   "answer": {
+    "done": true,
+    "summary": "Set Recipe box to medium priority.",
+    "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+    "revision": 59,
+    "change_id": 331,
+    "left": []
+   }
+  },
+  {
+   "tool": "work_change",
+   "args": {
+    "kind": "project",
+    "action": "edit",
+    "id": "7c1f0b52-3f0e-4b0e-9a55-0d6b6f1c2a01",
+    "fields": {}
+   },
+   "answer": {
+    "done": false,
+    "error": {
+     "code": "invalid_args",
+     "detail": "Check this value and try again."
+    },
+    "field": "action",
+    "allowed": "A project can be: ..."
    }
   },
   {

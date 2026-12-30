@@ -66,6 +66,7 @@ DOOR_ROUTES = frozenset({
 APP_READ_OPERATIONS = frozenset({"builder.preview", "builder.project.result"})
 APP_DECIDE_ROUTES = frozenset({
     ('PATCH', '/projects/{project_id}/board'),
+    ('POST', '/projects/{project_id}/merge'),
     ('POST', '/work/undo'),
     ('POST', '/calendar/{id}/run'),
     ('PUT', '/library/{id}/picture'),

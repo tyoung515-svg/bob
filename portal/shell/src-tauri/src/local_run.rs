@@ -528,6 +528,18 @@ fn gpus() -> Vec<Gpu> {
         .map(|t| parse_nvidia_smi(&t)).unwrap_or_default()
 }
 
+/// Name and memory of each graphics card, for the hardware summary.
+#[cfg(not(windows))]
+pub(crate) fn gpu_facts() -> Vec<Value> {
+    let Some(exe) = nvidia_smi() else { return vec![] };
+    run_tool(&exe, &["--query-gpu=name,driver_version,memory.total,memory.used", "--format=csv,noheader,nounits"], Duration::from_secs(4))
+        .unwrap_or_default().lines().filter_map(|line| {
+            let parts: Vec<&str> = line.split(',').map(str::trim).collect();
+            let mib = |n: usize| parts.get(n).and_then(|v| v.parse::<u64>().ok()).map(|v| v * 1024 * 1024);
+            (parts.len() >= 4).then(|| json!({"name": parts[0], "driver_version": parts[1], "dedicated_bytes": mib(2), "used_bytes": mib(3)}))
+        }).collect()
+}
+
 #[cfg(windows)]
 fn memory() -> Option<(f64, f64)> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};

@@ -188,6 +188,9 @@ def test_start_frame_and_invocation_contract(tmp_path):
     assert 'mcp_servers.bob.supports_parallel_tool_calls=false' in argv
     assert 'model_reasoning_effort="high"' in argv
     assert 'danger' not in joined and 'bypass' not in joined
+    # Current Codex refuses -p gpt beside the lane's [profiles.gpt] table.
+    assert 'model_provider="openai"' in argv and '-p' not in argv
+    assert contract.profile_words('other') == ['-p', 'other']
     assert 'system text' in contract.input_text(value['system'], value['history'])
     for bad in ({**value, 'cli': 'claude'}, {**value, 'model': 'x y'}, {**value, 'profile': '../p'},
                 {**value, 'effort': 'turbo'}, {**value, 'extra': 1}):

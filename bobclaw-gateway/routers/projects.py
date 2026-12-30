@@ -5,9 +5,10 @@ from uuid import UUID
 
 from aiohttp import web
 from app_state import POSTGRES_POOL_KEY
+from channel_auth import is_app
 from core.execution.api import lane_id
 from core.work.store import transaction
-from core.work.validation import Problem, column, uuid
+from core.work.validation import Problem, uuid
 
 from .chat_work import changed, require_chat_access, stamped
 from .look import is_look_owner
@@ -15,6 +16,7 @@ from .look import is_look_owner
 logger = logging.getLogger(__name__)
 
 router = web.RouteTableDef()
+FIELDS = ("name", "description", "instructions", "priority", "default_face_id", "default_backend")
 
 
 def _jsonable(value):
@@ -48,6 +50,30 @@ def _get_user_id(request: web.Request) -> str:
     return request.get("user", {}).get("sub", "admin")
 
 
+async def work(request, action, identifier, fields=None):
+    """The owner's change to a project: the same transaction, history and undo as every other shared work."""
+    claims = request["user"]
+    identifier = str(uuid(identifier) or identifier)
+    client = claims.get("channel_account_stated") if is_app(claims) else claims.get("jti")
+    try:
+        async with transaction(_get_pool(request), lane_id(), claims["sub"], client=client) as store:
+            done = await store.write("project", action, identifier, fields)
+            row = await store.conn.fetchrow(
+                f"SELECT id,user_id,{','.join(FIELDS)},is_archived,created_at,updated_at FROM projects WHERE id=$1",
+                uuid(identifier),
+            )
+    except Problem as exc:
+        if exc.status == 404:
+            raise web.HTTPNotFound() from None
+        return web.json_response(exc.body, status=400 if exc.status == 422 else exc.status)
+    if action in ("delete", "restore"):
+        status = "archived" if action == "delete" else "restored"
+        return web.json_response(dict(status=status, project_id=identifier, change_id=done["change_id"]))
+    return web.json_response(
+        dict(_record_to_dict(row), change_id=done["change_id"]), status=201 if done["created"] else 200
+    )
+
+
 @router.get("/projects")
 async def list_projects(request: web.Request) -> web.Response:
     require_chat_access(request)
@@ -66,7 +92,7 @@ async def list_projects(request: web.Request) -> web.Response:
 
     rows = await pool.fetch(
         f"""
-        SELECT p.id, p.name, p.description, p.default_face_id, p.default_backend, p.updated_at,
+        SELECT p.id, p.name, p.description, p.priority, p.default_face_id, p.default_backend, p.updated_at,
                (
                    SELECT COUNT(*)
                    FROM conversations c
@@ -104,46 +130,15 @@ async def create_project(request: web.Request) -> web.Response:
     pool = _get_pool(request)
     user_id = _get_user_id(request)
 
-    if "id" in body or "board_column" in body:
-        if not is_look_owner(request["user"]):
-            raise web.HTTPForbidden()
+    if is_look_owner(request["user"]):
         from uuid import uuid4
 
-        identifier = uuid(body["id"]) if "id" in body else uuid4()
-        if not identifier:
-            raise web.HTTPBadRequest()
-        fields = "id,user_id,name,description,instructions,default_face_id,default_backend,is_archived,created_at,updated_at"
-        async with transaction(pool, lane_id(), user_id) as store:
-            row = await store.conn.fetchrow(
-                f"""INSERT INTO projects
-                (id,user_id,name,description,instructions,default_face_id,default_backend)
-                VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING RETURNING {fields}""",
-                identifier,
-                user_id,
-                name,
-                description,
-                instructions,
-                default_face_id,
-                default_backend,
-            )
-            if not row:
-                existing = await store.conn.fetchrow(
-                    f"SELECT {fields} FROM projects WHERE user_id=$1 AND id=$2", user_id, identifier
-                )
-                if not existing:
-                    raise web.HTTPNotFound()
-                if existing["is_archived"]:
-                    raise web.HTTPConflict()
-                return web.json_response(_record_to_dict(existing))
-            if body.get("board_column") is not None:
-                try:
-                    column(body["board_column"])
-                except Problem as exc:
-                    raise web.HTTPBadRequest(text=str(exc)) from None
-                await store.write("project", "move", str(identifier), {"column": body["board_column"]})
-        if body.get("board_column") is None:
-            await changed(request, identifier, "Project created", "project")
-        return web.json_response(_record_to_dict(row), status=201)
+        fields = {k: body[k] for k in FIELDS if k in body}
+        if body.get("board_column") is not None:
+            fields["column"] = body["board_column"]
+        return await work(request, "create", body.get("id", str(uuid4())), fields)
+    if "id" in body or "board_column" in body:
+        raise web.HTTPForbidden()
     row = await pool.fetchrow(
         """
         INSERT INTO projects (user_id, name, description, instructions, default_face_id, default_backend)
@@ -169,7 +164,7 @@ async def get_project(request: web.Request) -> web.Response:
     user_id = _get_user_id(request)
     row = await pool.fetchrow(
         """
-        SELECT id, user_id, name, description, instructions, default_face_id, default_backend, is_archived, created_at, updated_at
+        SELECT id, user_id, name, description, instructions, priority, default_face_id, default_backend, is_archived, created_at, updated_at
         FROM projects
         WHERE id = $1 AND user_id = $2
         """,
@@ -205,6 +200,12 @@ async def update_project(request: web.Request) -> web.Response:
     require_chat_access(request, decide=True)
     project_id = request.match_info["project_id"]
     body = await request.json()
+    if is_look_owner(request["user"]):
+        if "name" in body and not str(body["name"] or "").strip():
+            raise web.HTTPBadRequest(
+                text='{"error": "name cannot be blank"}', content_type="application/json"
+            )
+        return await work(request, "change", project_id, {k: body[k] for k in FIELDS if k in body})
     pool = _get_pool(request)
     user_id = _get_user_id(request)
 
@@ -246,6 +247,8 @@ async def update_project(request: web.Request) -> web.Response:
 async def archive_project(request: web.Request) -> web.Response:
     require_chat_access(request, decide=True)
     project_id = request.match_info["project_id"]
+    if is_look_owner(request["user"]):
+        return await work(request, "delete", project_id)
     pool = _get_pool(request)
     user_id = _get_user_id(request)
     async with pool.acquire() as con:
@@ -271,6 +274,8 @@ async def archive_project(request: web.Request) -> web.Response:
 async def restore_project(request: web.Request) -> web.Response:
     require_chat_access(request, decide=True)
     project_id = request.match_info["project_id"]
+    if is_look_owner(request["user"]):
+        return await work(request, "restore", project_id)
     pool = _get_pool(request)
     user_id = _get_user_id(request)
     async with pool.acquire() as con, con.transaction():

@@ -1,7 +1,24 @@
-import { useEffect, useState } from 'react';
-import { decodePreview, hasPreviewScripts, previewHtml } from './BuilderPreview';
+import { useState } from 'react';
+import { previewHtml } from './BuilderPreview';
+import { opensHere, siteName, targetKey, useOpenPage, useWindows } from './page-window';
 import type { App, Picture } from './work-protocol';
-import { workError, type WorkDesk } from './work-desk';
+import type { WorkDesk } from './work-desk';
+
+const WINDOW = 800;
+const WIDEST = 2400;
+/** A page that is wider than its window would lose its right side. Look how far it really reaches. */
+async function pageWidth(draw: (wide: number, seen: number) => Promise<HTMLImageElement>, canvas: HTMLCanvasElement) {
+  const width = (canvas.width = 600),
+    height = (canvas.height = 375);
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+  ctx.drawImage(await draw(WINDOW, WIDEST), 0, 0, width, height);
+  const pixels = ctx.getImageData(0, 0, width, height).data;
+  let right = 0;
+  for (let at = 3; at < pixels.length; at += 4) if (pixels[at] > 8) right = Math.max(right, ((at >> 2) % width) + 1);
+  const reach = (right * WIDEST) / width;
+  // A shadow or a rounded edge may stick out a little.
+  return reach > WINDOW + 16 ? reach : WINDOW;
+}
 
 // Render the same inert markup as the static preview. SVG in an image has
 // no browsing context. No reading screen pixels or the surrounding shell.
@@ -14,14 +31,21 @@ export async function coverPicture(html: string, sha256: string): Promise<Pictur
   visible.querySelectorAll('style,title,template').forEach((node) => node.remove());
   if (!visible.textContent?.trim() && !visible.querySelector('img,svg')) return null;
   const content = new XMLSerializer().serializeToString(body);
-  const svg =
-    '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="500"><foreignObject width="800" height="500">' +
-    content +
-    '</foreignObject></svg>';
-  const image = new Image();
-  image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
-  await image.decode();
+  // `seen` is how much of the drawing the picture takes in; the page itself gets a window of `wide`.
+  async function draw(wide: number, seen = wide) {
+    const image = new Image();
+    image.src =
+      'data:image/svg+xml;charset=utf-8,' +
+      encodeURIComponent(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="${wide}" height="${(wide * 5) / 8}" viewBox="0 0 ${seen} ${(seen * 5) / 8}">` +
+          // Around a short page its colour goes on to the end, as in a window.
+          `<style>body{min-height:${(wide * 5) / 8}px}</style><foreignObject width="${wide}" height="${(wide * 5) / 8}" style="overflow:visible">${content}</foreignObject></svg>`,
+      );
+    await image.decode();
+    return image;
+  }
   const canvas = document.createElement('canvas');
+  const image = await draw(await pageWidth(draw, canvas));
   for (const width of [640, 400, 256]) {
     canvas.width = width;
     canvas.height = (width * 5) / 8;
@@ -38,7 +62,19 @@ export async function coverPicture(html: string, sha256: string): Promise<Pictur
   }
   throw Error('Could not make the picture.');
 }
+function coverIsNew(id: string, sha: string, made = false) {
+  try {
+    const key = 'bobportal.cover.2:' + id;
+    if (made) localStorage.setItem(key, sha);
+    return localStorage.getItem(key) === sha;
+  } catch {
+    return true;
+  }
+}
 const pictures = new WeakMap<WorkDesk, Map<string, Promise<string>>>();
+const redrawn = new Map<string, number>();
+/** Goes up when a cover is drawn again for the same page. */
+export const coverTimes = (id: string) => redrawn.get(id) ?? 0;
 export function coverUrl(desk: WorkDesk, id: string, sha: string) {
   let cache = pictures.get(desk);
   if (!cache) pictures.set(desk, (cache = new Map()));
@@ -61,97 +97,66 @@ export function coverUrl(desk: WorkDesk, id: string, sha: string) {
   return promise;
 }
 
+/** The picture of a page in the Library, made from what was just opened. */
+export async function keepCover(desk: WorkDesk, app: App, html: string, sha: string) {
+  // Pictures made before 29 December 2026 lost the colours of drawings and the right side of wide pages: make each once more.
+  if ((sha === app.picture_sha256 && coverIsNew(app.id, sha)) || !desk.can('library.picture_set')) return;
+  const picture = await coverPicture(previewHtml(html), sha);
+  if (!picture || !desk.online) return;
+  await desk.client.libraryPictureSet(app.id, picture);
+  coverIsNew(app.id, sha, true);
+  pictures.get(desk)?.delete(JSON.stringify([app.id, sha]));
+  redrawn.set(app.id, coverTimes(app.id) + 1);
+  await desk.refresh();
+}
+
+/** A website needs no server. */
+export const canOpen = (desk: WorkDesk, app: App) => !!app.url || desk.can('builder.preview');
+
 export function LibraryPage({ desk, app }: { desk: WorkDesk; app: App }) {
-  const [page, setPage] = useState(''),
-    [scripts, setScripts] = useState(false),
-    [busy, setBusy] = useState(false),
-    [error, setError] = useState('');
-  useEffect(() => {
-    setPage('');
-    setError('');
-  }, [app.id]);
-  async function openCopy() {
-    if (!app.project_id || busy) return;
-    setBusy(true);
-    setError('');
-    try {
-      const result = await desk.client.builderProjectResult(app.project_id);
-      if (result.project_id !== app.project_id || !/\.html$/i.test(result.path))
-        throw Error('This project has no page to open yet.');
-      await desk.client.builderOpenCopy(result.conversation_id, result.path);
-    } catch (e) {
-      setError(workError(e));
-    } finally {
-      setBusy(false);
-    }
+  const page = useOpenPage(),
+    [busy, setBusy] = useState(false);
+  useWindows(page?.windows);
+  if (!opensHere(app)) {
+    if (!app.found_url) return null;
+    return (
+      <span className="lib-found">
+        <span>
+          This app has a web address in its text: <strong>{siteName(app.found_url)}</strong>
+        </span>
+        <button
+          className="primary"
+          disabled={busy || !desk.can('library.change')}
+          onClick={() => {
+            setBusy(true);
+            void desk
+              .apply('Web address of ' + app.name + ' saved.', () => desk.store.change('app', app, { url: app.found_url }))
+              .finally(() => setBusy(false));
+          }}
+        >
+          Use this address
+        </button>
+      </span>
+    );
   }
-  async function open() {
-    setBusy(true);
-    setError('');
-    try {
-      const data = await desk.client.libraryPreview(app.id);
-      if (data.truncated || !data.bytes_b64 || data.mime !== 'text/html') throw Error('Could not open the full page.');
-      const { text } = decodePreview(data);
-      const html = previewHtml(text);
-      setScripts(hasPreviewScripts(text));
-      setPage(html);
-      const sha = data.provenance?.sha256;
-      if (desk.can('library.change')) {
-        const prior = desk.apps.find((a) => a.id === app.id);
-        if (prior)
-          await desk.saveApp(
-            { ...prior, last_launched: new Date().toISOString(), launches: prior.launches + 1 },
-            app,
-            prior,
-          );
-      }
-      if (sha && sha !== app.picture_sha256 && desk.can('library.picture_set')) {
-        try {
-          const picture = await coverPicture(html, sha);
-          if (picture && desk.online) {
-            await desk.client.libraryPictureSet(app.id, picture);
-            await desk.refresh();
-          }
-        } catch {
-          setError('The page opened, but its picture could not be saved.');
-        }
-      }
-    } catch (e) {
-      setError(workError(e));
-    } finally {
-      setBusy(false);
-    }
-  }
+  const target = { kind: 'app', id: app.id } as const,
+    key = targetKey(target);
   return (
     <>
-      <button className="primary play" disabled={busy || !desk.can('builder.preview')} onClick={() => void open()}>
-        {busy ? 'Opening…' : 'Open page'}
+      <button
+        className="primary play"
+        disabled={!page || !canOpen(desk, app)}
+        onClick={() => page?.open(target, app.name)}
+      >
+        Open
       </button>
-      {!page && error && <p role="alert">{error}</p>}
-      {page && (
-        <div className="library-page">
-          <header className="cal-toolbar">
-            <strong>{app.name}</strong>
-            <span className="spacer" />
-            {!app.project_id ? (
-              <span>Choose the project in Edit to open this page on your PC.</span>
-            ) : !desk.has('builder.project.result') ? (
-              <span>Open this page from its project to use its buttons.</span>
-            ) : (
-              <>
-                {scripts && <span>Open this preview on your PC to use its buttons.</span>}
-                <button disabled={busy || !desk.online} onClick={() => void openCopy()}>
-                  Open on this PC
-                </button>
-              </>
-            )}
-            {error && <span role="alert">{error}</span>}
-            <button autoFocus onClick={() => setPage('')}>
-              Close page
-            </button>
-          </header>
-          <iframe sandbox="" referrerPolicy="no-referrer" title={app.name} srcDoc={page} />
-        </div>
+      {app.url && page?.windows.inBrowser(key) && (
+        <span className="lib-found">
+          <span>Opens in your browser.</span>
+          <button className="link" onClick={() => page.windows.setBrowser(key, false)}>
+            Open in Bob instead
+          </button>
+        </span>
       )}
     </>
   );

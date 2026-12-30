@@ -42,6 +42,7 @@ async def chat_work_fields(claims, conversation_id, face_id, *, verified_owner=N
     from dataclasses import replace
     from core.execution.chat_context import FACES, signature
     from core.execution.owner import current_epoch, owner_mapping
+    from core.execution.pc_context import TURN_SECONDS
     if face_id not in FACES | {'assistant', 'planner'} or not claims or not claims.get('sub'):
         return {}
     auth = verified_owner if verified_owner is not None else authority_from_claims(claims)
@@ -50,7 +51,10 @@ async def chat_work_fields(claims, conversation_id, face_id, *, verified_owner=N
     if verified_owner is None and owner_mapping(auth.owner):
         auth = replace(auth,credential_epoch=await current_epoch(auth.lane,auth.owner))
     now = int(time.time())
-    expires = min(int(claims.get('exp',now)),now+600)
+    # The owner's own turn keeps these tools as long as the PC, because every call checks that sign-in
+    # again. An agent's token or a phone's link is not checked everywhere, so theirs stay short.
+    own = owner_mapping(auth.owner) and auth.token_type in {'human','portal'} and auth.actor == auth.owner
+    expires = min(int(claims.get('exp',now)),now+(TURN_SECONDS if own else 600))
     if expires <= now:
         return {}
     value = {'authority':auth.as_dict(),'conversation_id':conversation_id,
@@ -83,9 +87,9 @@ async def chat_work_fields(claims, conversation_id, face_id, *, verified_owner=N
     return result
 
 
-async def chat_pc_fields(claims, conversation_id, face_id, *, verified_owner=None):
+async def chat_pc_fields(claims, conversation_id, face_id, *, verified_owner=None, began=None):
     from dataclasses import replace
-    from core.execution.pc_context import signature
+    from core.execution.pc_context import TURN_SECONDS, signature
     from core.execution.owner import current_epoch, owner_mapping
     import re
     face_id=face_id or '*'
@@ -105,10 +109,11 @@ async def chat_pc_fields(claims, conversation_id, face_id, *, verified_owner=Non
             auth = replace(auth, channel_principal=principal(claims), channel_kind=claims['channel_kind'],
                            channel_generation=claims['channel_generation'], channel_approvals=claims['approvals'],
                            channel_account_stated=account, pc_pairing_generation=pairing)
-    now=int(time.time());expires=min(int(claims.get('exp',now)),now+600)
+    now=int(time.time());expires=min(int(claims.get('exp',now)),now+TURN_SECONDS)
     if expires<=now:
         return {}
-    value={'authority':auth.as_dict(),'conversation_id':conversation_id,'face_id':face_id,'iat':now,'exp':expires}
+    value={'authority':auth.as_dict(),'conversation_id':conversation_id,'face_id':face_id,'iat':now,'exp':expires,
+           'began':round(time.time(),3) if began is None else began}
     return {'pc_context':value,'pc_context_vouch':signature(value,config.BOBCLAW_SECRET)}
 
 
@@ -121,7 +126,7 @@ async def proxy(request, operation, args, *, calendar=False):
             from channel_auth import is_app
             from .look import is_look_owner
             claims=request['user']
-            if (operation not in ('runs.start','workflows.propose') or not is_look_owner(claims)
+            if (operation not in ('runs.start','workflows.propose','builder.app_saved') or not is_look_owner(claims)
                     or is_app(claims) and claims.get('device_role')!='approve'):
                 raise ExecutionError('channel_not_allowed',403)
         denied = check(request, None if calendar else operation)

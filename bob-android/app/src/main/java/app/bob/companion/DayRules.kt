@@ -5,7 +5,7 @@ import kotlinx.serialization.json.*
 import java.time.*
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
-import java.time.temporal.WeekFields
+import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 
 typealias RowData = JsonObject
@@ -18,7 +18,8 @@ fun row(vararg fields: Pair<String,Any?>) = buildJsonObject {
     })
 }
 fun RowData.with(vararg fields: Pair<String,Any?>) = JsonObject(this + row(*fields))
-fun LocalDate.weekStart(): LocalDate = with(WeekFields.of(Locale.getDefault()).dayOfWeek(),1)
+// Monday everywhere, as on the computer.
+fun LocalDate.weekStart(): LocalDate = with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
 fun LocalDate.daysThrough(last: LocalDate) = generateSequence(this) { it.plusDays(1) }.takeWhile { it <= last }
 fun String.moment() = OffsetDateTime.parse(this).toInstant()
 fun String.localDay(zone: ZoneId) = if (length == 10) LocalDate.parse(this) else moment().atZone(zone).toLocalDate()

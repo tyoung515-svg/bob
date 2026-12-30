@@ -38,14 +38,16 @@ def tmp_path(tmp_path_factory):
 def setup_batch():
     conversation = uuid.uuid4()
     auth = SimpleNamespace(lane='lane', owner='owner')
-    rows = [dict(id='a', conversation_id=conversation, kind='command', summary='Check',
+    rows = [dict(id='a', conversation_id=conversation, turn_id='turn', kind='command', summary='Check',
                  detail={'command':'python -m unittest'}, mode='approve', expires_at=time.time()+60,
                  state='pending', execution_state='pending', result=None)]
-    pool = SimpleNamespace(fetch=AsyncMock(), fetchval=AsyncMock(return_value=None),execute=AsyncMock())
+    pool = SimpleNamespace(fetch=AsyncMock(), fetchrow=AsyncMock(return_value=None), fetchval=AsyncMock(return_value=None),execute=AsyncMock())
     async def fetch(sql, *args):
         assert args[:3] == (auth.lane, auth.owner, conversation)
         if 'id=ANY' in sql:
             return [r for r in rows if r['id'] in args[3]]
+        if "summary='shell_run'" in sql:  # How the commands of these replies ended: none ran.
+            return []
         if "state='pending'" in sql:
             return [r for r in rows if r['state']=='pending' and r['expires_at']>time.time()]
         return [r for r in rows if r['state']!='pending' or r['expires_at']<=time.time()]
@@ -64,7 +66,7 @@ async def test_batch_is_scoped_and_deduplicated():
     assert reply['conversation_id'] == conversation
     assert reply['mode']['approval_records'][0]['state']=='pending'
     assert [r['approval_id'] for r in reply['records']]==['a']
-    assert builder.pool.fetch.await_count==3  # pending, recent, one exact-ID batch
+    assert builder.pool.fetch.await_count==5  # pending, recent, one exact-ID batch, and twice how the commands ended
     for missing in ('foreign-owner-id', 'foreign-conversation-id'):
         with pytest.raises(ExecutionError, match='approval_not_found'):
             await builder.command(auth, 'builder.approvals.get', {'conversation_id':conversation,'ids':[missing]})

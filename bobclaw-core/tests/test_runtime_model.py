@@ -81,7 +81,7 @@ def test_status_exact_fresh_and_default_without_credential(model):
         'deepseek_key': False, 'google_key': False, 'glm_key': False,
         'kimi_key': False, 'qwen_key': False}, 'default_backend': None, 'ready': False,
         'signin_in_progress': False,
-        'claude': {'signed_in': False, 'selected_model': None, 'last_checked': None,
+        'claude': {'signed_in': False, 'selected_model': None, 'selected': None, 'last_checked': None,
                    'model_selection_required': False},
         'chatgpt': {'signed_in': False, 'selected_model': None, 'last_refresh': None,
                     'model_selection_required': False}}

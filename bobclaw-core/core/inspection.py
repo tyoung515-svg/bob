@@ -6,8 +6,11 @@ Only regex search and fixed git commands cross the existing isolated worker.
 import asyncio
 import fnmatch
 import json
+import logging
 import os
 import re
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 import uuid
 
@@ -16,6 +19,10 @@ from core.install_profile import build_version, pc_connection, profile
 from core.portal_resources import ResourceError, relative_parts, safe_open, scope_allows
 from core.builder import files
 
+logger = logging.getLogger(__name__)
+
+# One answer holds at most this many projects, and this much text so that no model gets it cut.
+LIST_PROJECTS, LIST_CHARS = 100, 40000
 OPERATIONS = frozenset({'projects_list', 'project_read', 'project_files_list',
     'project_files_read', 'project_files_search', 'project_git', 'bob_installation',
     'bob_source_list', 'bob_source_read', 'bob_source_search'})
@@ -299,7 +306,7 @@ class Inspection:
             raise ExecutionError('project_not_found', 404) from None
         from core.tool_jobs.service import lane_root
         scoped(auth, lane_root()/'projects'/str(identifier))
-        row = await self.pool.fetchrow('''SELECT id,name,description,instructions,updated_at FROM projects
+        row = await self.pool.fetchrow('''SELECT id,name,description,instructions,priority,board_column,updated_at FROM projects
             WHERE id=$1 AND user_id=$2 AND is_archived=FALSE''', identifier, auth.owner)
         if not row:
             raise ExecutionError('project_not_found', 404)
@@ -324,17 +331,35 @@ class Inspection:
         }
         only(args, fields[operation])
         if operation == 'projects_list':
-            offset, limit = integer(args.get('offset', 0), 0, 1000000), integer(args.get('limit', 20), 1, 50)
+            from core.tool_jobs.service import lane_root
+            offset, limit = integer(args.get('offset', 0), 0, 1000000), integer(args.get('limit', LIST_PROJECTS), 1, 1000000)
             rows = await self.pool.fetch('''SELECT id FROM projects WHERE user_id=$1 AND is_archived=FALSE
-                ORDER BY id OFFSET $2 LIMIT $3''', auth.owner, offset, limit+1)
-            items = []
-            for row in rows[:limit]:
+                ORDER BY array_position(ARRAY['high','medium','low'],priority),updated_at DESC,id''', auth.owner)
+            items, size, end, seen = [], 0, offset, []
+            for row in rows:
                 try:
-                    items.append(await self.project_record(auth, str(row['id'])))
+                    scoped(auth, lane_root()/'projects'/str(row['id']))
+                    seen.append(str(row['id']))
                 except ExecutionError as exc:
                     if exc.status != 404:
                         raise
-            return {'items': items, 'next_offset': offset+limit if len(rows)>limit else None}
+            for identifier in seen[offset:offset+min(limit, LIST_PROJECTS)]:
+                try:
+                    record = await self.project_record(auth, identifier, listed=True)
+                except ExecutionError as exc:
+                    if exc.status != 404:
+                        raise
+                else:
+                    size += len(str(record))
+                    if items and size > LIST_CHARS:
+                        break
+                    items.append(record)
+                end += 1
+            result = {'items': items, 'total': len(seen), 'next_offset': end if end < len(seen) else None}
+            if result['next_offset'] is not None:
+                result['more'] = (f'This is not the whole list: it ends at {end} of {len(seen)} projects. '
+                                  f'Call projects_list with offset {end} for the rest before you say what is on the list.')
+            return result
         if operation == 'project_read':
             return await self.project_record(auth, args.get('project_id'), brief=True)
         if operation.startswith('project_'):
@@ -403,18 +428,87 @@ class Inspection:
             return {'component': component, 'version': build_version(), **result}
         return await self.installation(auth, visible_faces)
 
-    async def project_record(self, auth, identifier, brief=False):
+    async def project_record(self, auth, identifier, brief=False, listed=False):
         row, root = await self.project(auth, identifier)
         conversations = await self.pool.fetch('''SELECT id,title,updated_at FROM conversations
             WHERE project_id=$1 AND user_id=$2 ORDER BY updated_at DESC,id LIMIT 101''', row['id'], auth.owner)
-        result = {'id': str(row['id']), 'name': redact(row['name']), 'description': redact(row['description']),
+        text, shown = redact(row['description']), 3 if listed else 100
+        if listed and text and len(text) > 400:
+            text = text[:400] + '…'
+        result = {'id': str(row['id']), 'name': redact(row['name']), 'priority': row.get('priority'),
+            'column': row.get('board_column'), 'description': text,
             'has_managed_workspace': root is not None,
-            'conversations': [{'id':str(c['id']), 'title':redact(c['title']), 'updated_at':c['updated_at'].isoformat()} for c in conversations[:100]],
-            'conversations_truncated':len(conversations)>100,
+            'conversations': [{'id':str(c['id']), 'title':redact(c['title']), 'updated_at':c['updated_at'].isoformat()} for c in conversations[:shown]],
+            'conversation_count': min(len(conversations), 100),
+            'conversations_truncated':len(conversations)>shown,
             'last_activity':max([row['updated_at'], *(c['updated_at'] for c in conversations)]).isoformat()}
         if brief:
             result['instructions'] = redact(row['instructions'])
         return result
+
+    async def contents(self, auth):
+        """What this Bob holds: counts and dates, no content. Each part fails on its own."""
+        from core import notebook
+        from core.paths import memory_sqlite_path
+
+        def day(value):
+            return value.isoformat()[:10] if hasattr(value, 'isoformat') else (str(value)[:10] if value else None)
+
+        def book():
+            found = notebook.load(auth.owner, auth.scope if auth.token_type == 'agent' else None)
+            if found is None:
+                return {'entries': 0, 'detail': 'This owner has no notebook file on this Bob.'}
+            return {'entries': len(found.entries), 'oldest': day(found.oldest), 'newest': day(found.newest),
+                    'by_category': found.counts(), **({'problems': found.problems} if found.problems else {}),
+                    'read_with': 'memory_notebook and memory_recall'}
+
+        def facts():
+            path = memory_sqlite_path()
+            with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=2)) as db:
+                saved, newest = db.execute("""SELECT count(*), max(ts) FROM memory_facts
+                    WHERE coalesce(json_extract(confidence_json, '$.rank'), '') != 'deprecated'""").fetchone()
+                events, first, last = db.execute('SELECT count(*), min(ts), max(ts) FROM memory_events').fetchone()
+            return {'saved_facts': {'count': saved, 'newest': day(newest)},
+                    'chat_memory': {'events': events, 'oldest': day(first), 'newest': day(last)}}
+
+        async def rows(sql, *args):
+            return dict(await self.pool.fetchrow(sql, *args))
+
+        async def chats():
+            out = await rows('''SELECT count(*) AS count, min(created_at) AS oldest, max(updated_at) AS newest
+                FROM conversations WHERE user_id=$1''', auth.owner)
+            messages = await self.pool.fetchval('''SELECT count(*) FROM messages m JOIN conversations c
+                ON c.id=m.conversation_id WHERE c.user_id=$1''', auth.owner)
+            return {'count': out['count'], 'messages': messages, 'oldest': day(out['oldest']), 'newest': day(out['newest'])}
+
+        async def projects():
+            out = await rows('''SELECT count(*) FILTER (WHERE NOT is_archived) AS active,
+                count(*) FILTER (WHERE is_archived) AS archived, max(updated_at) AS newest
+                FROM projects WHERE user_id=$1''', auth.owner)
+            return {**out, 'newest': day(out['newest'])}
+
+        async def work(table, extra=''):
+            out = await rows(f'''SELECT count(*) AS count{extra}, max(updated_at) AS newest_change FROM {table}
+                WHERE lane=$1 AND owner=$2 AND NOT deleted''', auth.lane, auth.owner)
+            return {**out, 'newest_change': day(out['newest_change'])}
+
+        async def part(work):
+            try:
+                return await work
+            except Exception as exc:
+                logger.warning('Install overview: one count left out (%s)', type(exc).__name__)
+                return 'could not be read'
+        memory = await part(asyncio.to_thread(facts))
+        return {'meaning': 'What is stored in this Bob for this owner, as counts and dates. The projects, board, tasks, '
+                    'calendar and Library lists are kept apart from the notebook: they can be empty while the notebook '
+                    'holds the projects.',
+                'notebook': await part(asyncio.to_thread(book)), 'chats': await part(chats()),
+                **(memory if isinstance(memory, dict) else {'saved_facts': memory}),
+                'projects': await part(projects()),
+                'tasks': await part(work('work_tasks', ", count(*) FILTER (WHERE data->>'done' IS DISTINCT FROM 'true') AS open")),
+                'calendar': await part(work('work_entries')), 'library': await part(work('work_library')),
+                'last_import': 'Not known to Bob: the import program keeps its record where only the server '
+                    'administrator can read it. The oldest and newest dates here show what was brought over.'}
 
     async def installation(self, auth, visible_faces):
         from core.channel_state import installation_channels
@@ -438,7 +532,13 @@ class Inspection:
             assigned = {row['id']:row for row in view(backends,registry)['agents']}
         saved = await self.admission_workflows(auth)
         version = build_version()
+        from core.notebook import readable_files
+        # A delegated key sees the counts only if it may read the owner's notebook itself.
+        may_count = auth.token_type != 'agent' or bool(readable_files(auth.owner, auth.scope))
+        from core.execution import pc_link
+        entry = pc_link.LIVE.get((auth.lane, auth.owner))
         return {'version':version, 'profile':profile(version),
+                **({'contents': await self.contents(auth)} if may_count else {}),
                 'agents':[{'id':public_id(f.id), 'default_backend':public_id(f.preferred_backend or 'automatic'),
                 'default_model':public_id(assigned.get(f.id, {}).get('effective', {}).get('model') or models.get(f.preferred_backend) or 'configured-default'),
                  **({k:assigned[f.id][k] for k in ('assignment','effective','source','runnable','reason')} if f.id in assigned else {}),
@@ -449,7 +549,7 @@ class Inspection:
                 'name':public_text(redact(r.get('definition',{}).get('name',r.get('name','')))),
                 'available':r.get('available')} for r in saved['items']], 'next_cursor':saved.get('next_cursor')},
             'pc':{**pc_connection(auth.lane, auth.owner),
-                'access':'Native Windows approval is required per agent and task. Grants last at most two hours, or thirty minutes in PC Yolo. Stop, task end, mode change, logout or revoke ends access sooner. Reconnecting does not renew it. Pending requests expire after 600 seconds; commands are limited to 600 seconds.'},
+                'access':pc_link.line(entry) if entry or pc_link.server_install() else 'Native approval on the PC is required per agent and task. Grants last at most two hours, or thirty minutes in PC Yolo. Stop, task end, mode change, logout or revoke ends access sooner. Reconnecting does not renew it. Pending requests expire after 600 seconds; commands are limited to 600 seconds.'},
             'guide_topics':['models','permissions','workflows','tasks-library-runs','extending-bob'],
             'channels':installation_channels()}
 

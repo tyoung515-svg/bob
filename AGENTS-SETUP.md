@@ -136,7 +136,7 @@ For another deployment with `POSTGRES_URL` already exported, use
 in arguments or shell history. It calls the runtime's
 `deploy/runtime/lib/firstboot.py:apply_migrations`, using the same
 `bob_runtime_migrations` filename/SHA-256 journal and per-file transactions.
-`init.sql` runs first, then every SQL file in filename order (38 migrations in this
+`init.sql` runs first, then every SQL file in filename order (40 migrations in this
 tree). Repeating the command skips unchanged files and rejects edited applied
 files. Stop application services first and run only one migration command at a
 time. Never edit applied SQL or manually mark migrations complete.

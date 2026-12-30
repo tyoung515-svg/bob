@@ -45,7 +45,7 @@ async def test_w1_02_command_before_approval(builder):
     folder = h.root/'Videos'
     folder.mkdir()
     with (folder/'Birthday 2026.mp4').open('wb') as f:
-        f.truncate(70*1024**2)
+        f.truncate(501*1024**2)  # Up to 500 MB get a copy of their own before a command.
     (folder/'.private').mkdir()
     (folder/'link').symlink_to('somewhere')
     (folder/'shared').touch()
@@ -54,7 +54,8 @@ async def test_w1_02_command_before_approval(builder):
     for view in ('about','display'):
         text = str(result['approval'][view])
         assert 'No copy of Videos/Birthday 2026.mp4' in text
-        assert all('Videos/'+name in text for name in ('.private','link','shared'))
+        assert all('Videos/'+name in text for name in ('link','shared'))
+        assert 'Videos/.private,' not in text and 'Videos/.private is' not in text, 'A hidden folder has a copy.'
     assert not h.calls
     assert (await tool(h,'shell_run',command="echo '"))['status']=='proposed'
 

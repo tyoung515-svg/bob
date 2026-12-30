@@ -3,7 +3,8 @@ import { createPortal } from 'react-dom';
 import { useLook } from './look/store';
 import { chatTime } from './local-time';
 import { PageRow } from './PageRow';
-import { ApprovalCard, plainDetails } from './ApprovalCard';
+import { ApprovalCard } from './ApprovalCard';
+import { RequestDetails } from './RequestDetails';
 import type { Decision, OpenDecision } from './work-protocol';
 import type { WorkDesk } from './work-desk';
 
@@ -73,7 +74,7 @@ function DecisionView({desk, row, back, openChat}: {
             choices={item.data.choices ?? []} answer={item.answer} /> :
           <ApprovalCard about={item.about} raw={detail}>
             {item.title!==row.title && <h2>{item.title}</h2>}
-            {detail != null && <pre>{plainDetails(detail)}</pre>}
+            <RequestDetails value={detail} />
           </ApprovalCard>}
         <p><strong>{verdict(item)}</strong> · <time dateTime={item.at}>{day}, {chatTime(item.at,look.thread.clock)}</time></p>
         {item.result && <p>{item.result}</p>}

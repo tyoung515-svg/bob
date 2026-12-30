@@ -5,6 +5,7 @@ The gateway resolves project ownership before invoking these domain operations.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import errno
 import hashlib
@@ -158,6 +159,23 @@ def safe_open(root: Path, parts, *, directory=False):
             os.close(fd)
 
 
+def notebook_files(owner):
+    """The notebook files one owner may read: their own and the family's shared ones, never another owner's."""
+    return ((owner, 'MEMORY.md'), ('shared', 'MEMORY.md'), ('shared', 'SHARED_MEMORY.md'), ('shared', 'PINBOARD.md'))
+
+
+def read_notebook_file(root, name, filename):
+    with safe_open(Path(root), (name, filename)) as (fd, _, info):
+        if info.st_size > MAX_FILE:
+            raise ResourceError('snapshot_too_large', 413)
+        with os.fdopen(os.dup(fd), 'rb') as stream:
+            data = stream.read(MAX_FILE + 1)
+    try:
+        return data.decode('utf-8').replace('\r\n', '\n')
+    except UnicodeError:
+        raise ResourceError('invalid_memory_source', 503) from None
+
+
 def owned_memory(root, db, owner, scope):
     rows = []
     total_bytes = 0
@@ -170,28 +188,21 @@ def owned_memory(root, db, owner, scope):
         row['revision'] = hashlib.sha256(row['content'].encode('utf-8')).hexdigest()
         rows.append(row)
 
-    for name in (owner, 'shared'):
-        for filename in (('MEMORY.md',) if name != 'shared' else ('MEMORY.md', 'SHARED_MEMORY.md', 'PINBOARD.md')):
-            path = Path(root) / name / filename
-            if not scope_allows(scope, path):
+    for name, filename in notebook_files(owner):
+        path = Path(root) / name / filename
+        if not scope_allows(scope, path):
+            continue
+        try:
+            text = read_notebook_file(root, name, filename)
+        except ResourceError as exc:
+            if exc.status == 404:
                 continue
-            try:
-                with safe_open(Path(root), (name, filename)) as (fd, _, info):
-                    if info.st_size > MAX_FILE:
-                        raise ResourceError('snapshot_too_large', 413)
-                    with os.fdopen(os.dup(fd), 'rb') as stream:
-                        text = stream.read(MAX_FILE + 1).decode('utf-8').replace('\r\n', '\n')
-            except ResourceError as exc:
-                if exc.status == 404:
-                    continue
-                raise
-            except UnicodeError:
-                raise ResourceError('invalid_memory_source', 503) from None
-            for i, part in enumerate(text.split('\n\n')):
-                if part.strip():
-                    add({'source_id': f'family:{name}:{filename}:{i}', 'owner': name,
-                         'kind': 'family_memory', 'content': part,
-                         'provenance': {'path': str(path), 'paragraph': i}})
+            raise
+        for i, part in enumerate(text.split('\n\n')):
+            if part.strip():
+                add({'source_id': f'family:{name}:{filename}:{i}', 'owner': name,
+                     'kind': 'family_memory', 'content': part,
+                     'provenance': {'path': str(path), 'paragraph': i}})
     # The runtime runs the gateway under its own account, apart from the core that owns the lane
     # database. A file this account cannot read is reported in coverage, not raised as a fault.
     db_available = bool(db and Path(db).is_file() and os.access(db, os.R_OK))
@@ -396,3 +407,48 @@ def browse_file(lane_root, attachment, scope, path='', *, offset=0, max_bytes=MA
         truncated = next_offset < info.st_size
         return {'content': content, 'encoding': encoding, 'revision': digest.hexdigest(),
                 'truncated': truncated, 'next_offset': next_offset if truncated else None}
+
+
+FOLDER_OPS = {'files.roots': (), 'files.list': ('attachment_id', 'path'),
+              'files.read': ('attachment_id', 'path', 'offset', 'max_bytes')}
+
+
+async def project_folders(pool, lane, owner, scope, operation, args):
+    """The reads of a person's project folders. Whoever may open the lane runs them: the gateway, or core for it."""
+    if set(args) - set(FOLDER_OPS[operation]):
+        raise ResourceError('invalid_args')
+
+    async def owned(row):
+        if pool is None:
+            raise ResourceError('projects_unavailable', 503)
+        return await pool.fetchrow(
+            'SELECT id, name FROM projects WHERE id = $1 AND user_id = $2 AND is_archived = FALSE',
+            row['project_id'], owner)
+
+    if operation == 'files.roots':
+        visible = []
+        for row in await asyncio.to_thread(load_folders, lane):
+            if (row['owner'] != owner or not (project := await owned(row))
+                    or not scope_allows(scope, lane / row['path'])):
+                continue
+            if row['label'] == 'BoB lane workspace ' + row['project_id'][:8]:  # Given by ensure_workspace.
+                row['label'] = str(project['name'])[:200]
+            try:
+                with safe_open(lane, relative_parts(row['path']), directory=True):
+                    visible.append({k: row[k] for k in ('attachment_id', 'project_id', 'label')} | {'read_only': True})
+            except ResourceError as exc:
+                if exc.status != 404:
+                    raise
+        return {'items': visible}
+    aid = args.get('attachment_id')
+    if not isinstance(aid, str) or not aid or len(aid) > 100:
+        raise ResourceError('invalid_args')
+    row = next((r for r in await asyncio.to_thread(load_folders, lane)
+                if r['attachment_id'] == aid and r['owner'] == owner), None)
+    if row is None or not await owned(row):
+        raise ResourceError('not_found', 404)
+    if operation == 'files.list':
+        return {'items': await asyncio.to_thread(browse_file, lane, row, scope, args.get('path', ''), listing=True)}
+    offset = integer(args.get('offset'), 0, MAX_FILE)
+    size = integer(args.get('max_bytes'), MAX_READ, MAX_READ, 1)
+    return await asyncio.to_thread(browse_file, lane, row, scope, args.get('path'), offset=offset, max_bytes=size)

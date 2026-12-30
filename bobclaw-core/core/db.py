@@ -16,6 +16,7 @@ import aiosqlite
 import asyncpg
 
 from core.config import config
+from core.schema import START_LOCK, installed
 
 # ─── Module-level singletons ──────────────────────────────────────────────────
 _sqlite_db: Optional[aiosqlite.Connection] = None
@@ -122,9 +123,9 @@ async def init_postgres() -> asyncpg.Pool:
             async with conn.transaction():
                 # Shared by every core lane using this database. Take this BEFORE
                 # any schema relation locks; transaction end releases it on error.
-                await conn.execute('SELECT pg_advisory_xact_lock($1::bigint)',
-                                   0x424F42534348454D, timeout=120)
-                await conn.execute(_read_init_sql(), timeout=120)
+                await conn.execute('SELECT pg_advisory_xact_lock($1::bigint)', START_LOCK, timeout=120)
+                if not await installed(conn, _INIT_SQL_PATH):
+                    await conn.execute(_read_init_sql(), timeout=120)
     except BaseException:
         # This pool has not been published. Do not leave live connections behind
         # or wait indefinitely for close() on a failed/cancelled startup.

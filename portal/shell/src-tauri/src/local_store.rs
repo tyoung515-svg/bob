@@ -236,6 +236,51 @@ pub fn calendar_notify(window: tauri::WebviewWindow, title: String) -> Result<()
     }
 }
 
+/// The rules for the open list of a drop-down: the only list that fills a window by itself. Only plain colours may become part of them.
+#[cfg(any(target_os = "linux", test))]
+fn menu_rules(field: &str, ink: &str, chosen: &str, line: &str) -> Option<String> {
+    let plain = |color: &str| color.len() == 7 && color.starts_with('#') && color[1..].bytes().all(|b| b.is_ascii_hexdigit());
+    [field, ink, chosen, line].into_iter().all(plain).then(|| format!(
+        "window > scrolledwindow treeview {{ background-color: {field}; color: {ink}; }}
+window > scrolledwindow treeview:selected, window > scrolledwindow treeview:hover {{ background-color: {chosen}; color: {ink}; }}
+window > scrolledwindow {{ background-color: {field}; border-color: {line}; }}"
+    ))
+}
+
+/// On Linux the web view opens the list of a drop-down in a small window of the system, which knows
+/// nothing of the look. On Windows the list follows the page by itself.
+#[tauri::command]
+pub fn menu_colors(window: tauri::WebviewWindow, field: String, ink: String, chosen: String, line: String) -> Result<(), String> {
+    crate::runtime::main_window(&window)?;
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::CssProviderExt;
+        let rules = menu_rules(&field, &ink, &chosen, &line).ok_or("These colours cannot be used.")?;
+        window.run_on_main_thread(move || {
+            thread_local!(static STYLE: gtk::CssProvider = {
+                let style = gtk::CssProvider::new();
+                if let Some(screen) = gtk::gdk::Screen::default() {
+                    gtk::StyleContext::add_provider_for_screen(&screen, &style, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+                }
+                style
+            });
+            STYLE.with(|style| { let _ = style.load_from_data(rules.as_bytes()); });
+        }).map_err(|_| "Could not change the lists.".to_string())?;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (field, ink, chosen, line);
+    Ok(())
+}
+
+#[test]
+fn only_plain_colours_reach_the_rules_of_a_list() {
+    assert!(menu_rules("#fffaf0", "#33222B", "#f1dede", "#776666").unwrap().contains("color: #33222B;"));
+    for bad in ["", "#fff", "red", "#fffaf", "#12345g", "#fffaf0;", "} * { color: red", "url(x)", "#ffé01", "#\u{ff11}234"] {
+        assert!(menu_rules("#fffaf0", bad, "#f1dede", "#776666").is_none(), "{bad}");
+        assert!(menu_rules("#fffaf0", "#33222b", "#f1dede", bad).is_none(), "{bad}");
+    }
+}
+
 #[test]
 fn notification_keeps_title_out_of_options_and_code() {
     let title = "--help <b>Tea & cake</b> $HOME";

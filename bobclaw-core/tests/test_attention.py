@@ -118,7 +118,7 @@ CASES = [
     ('builder', {'operation': 'checkpoint_restore'}, 'Restore a previous version of the workspace?', 'risky'),
     ('builder', {'detail': {'domain': 'example.test', 'method': 'GET'}}, 'Allow network access?', 'risky'),
     ('builder', {'detail': {'action': 'create', 'name': 'Site'}}, 'Create a new workspace?', 'low'),
-    ('builder', {'operation': 'workspace_mount', 'name': 'Site'}, 'Switch workspaces?', 'low'),
+    ('builder', {'operation': 'workspace_mount', 'name': 'Site'}, 'Work in this workspace?', 'low'),
     ('approval', approval('email_send', to='reader@example.test'), 'Send an email?', 'risky'),
     ('approval', approval('email_reply', to='reader@example.test'), 'Send an email reply?', 'risky'),
     ('approval', approval('form_submit', url='https://example.test'), 'Submit a form?', 'risky'),
@@ -141,7 +141,23 @@ CASES = [
     ('pc', pc('read', path='credentials.json'), 'Read a file on your PC?', 'risky'),
     ('pc', pc('info'), 'Read your PC’s hardware information?', 'low'),
     ('pc', pc('search', path='docs', pattern='ราคา'), 'Search files on your PC?', 'low'),
-    ('pc', pc('open', path='https://example.test'), 'Open a file or link on your PC?', 'risky'),
+    ('pc', pc('open', path='https://example.test'), 'Open a file or link on your PC?', 'low'),
+    ('pc', pc('open', path='https://example.test/?token=abc'), 'Open a file or link on your PC?', 'risky'),
+    ('pc', pc('open', path='Holiday plan.docx'), 'Open a file or link on your PC?', 'low'),
+    ('pc', pc('open', path='setup.EXE'), 'Open a file or link on your PC?', 'risky'),
+    ('pc', pc('open', path=r'\\\\server\\share'), 'Open a file or link on your PC?', 'risky'),
+    ('pc', pc('window', action='show', page='https://example.test/x'), 'Show a website on your PC?', 'low'),
+    ('pc', pc('window', action='show', page='app:1'), 'Show this on your PC?', 'low'),
+    ('pc', pc('window', action='show', page='https://u:p@example.test'), 'Show a website on your PC?', 'risky'),
+    ('pc', pc('window', action='close'), 'Close Bob’s window on your PC?', 'low'),
+    ('pc', pc('app', action='open', name='Spotify'), 'Open a program on your PC?', 'low'),
+    ('pc', pc('app', action='close', id='a1'), 'Close a program on your PC?', 'low'),
+    ('pc', pc('files', action='move', paths=['a', 'b'], to='c'), 'Move 2 items on your PC?', 'risky'),
+    ('pc', pc('files', action='copy', paths=['a'], to='c'), 'Copy 1 item on your PC?', 'low'),
+    ('pc', pc('files', action='delete', list='doubles.txt'), 'Delete the files in a list on your PC?', 'risky'),
+    *(('pc', pc('app', action='open', name=name), 'Open a program on your PC?', 'risky') for name in (
+        'Command Prompt', 'Windows PowerShell', 'Terminal', 'Konsole', 'Registry Editor', 'Disk Management', 'KDE Partition Manager',
+        'Task Scheduler', 'Services', 'Edit group policy', 'Computer Management', 'Installer', 'Setup')),
     ('pc', pc('edit', path='a', old='a', new='b'), 'Edit a file on your PC?', 'risky'),
     ('pc', pc('write', path='a'), 'Write a file on your PC?', 'risky'),
     ('pc', pc('local', action='install', flavour='cpu'), 'Install local model software?', 'risky'),
@@ -324,9 +340,91 @@ def test_work_card_keeps_all_labels_and_both_ends_of_long_tasks():
                'until': [None, '2026-12-31'], 'conversation_id': [None, 'Shopping'], 'project_id': ['Food', None]}
     card = describe('approval', approval('work_change', kind='calendar', summary='Change New.', changes=changes))
     facts = card['facts']
-    assert [f['label'] for f in facts[:4]] == ['Task', 'Team', 'Workflow', 'Calls']
-    assert len(facts) <= 6 and all(len(f['value']) <= 300 for f in facts)
-    assert 'report (was: List' in facts[0]['value'] and facts[0]['value'].endswith('files)')
+    assert [f['label'] for f in facts] == ['What', 'When', 'Task', 'Team', 'Workflow', 'Details']
+    assert all(len(f['value']) <= 300 for f in facts)
+    assert 'report (was List' in facts[2]['value'] and facts[2]['value'].endswith('files)')
     shown = ' '.join(f['label'] + ' ' + f['value'] for f in facts)
-    for label in ('Title','Start','For','Time zone','Notes','Every','Repeat','Minutes','Minutes before','Until','Chat','Project'):
+    # The start is all day here, so there is no length to speak of.
+    for label in ('Limit','Title','For','Time zone','Notes','Repeats','Reminder','Chat','Project'):
         assert label in shown
+
+
+def _bob_self(command, note=None):
+    data = pc('run', shell='bash', argv=['-lc', command]) | {'ask': {'reason': 'change', 'note': note, 'path': None, 'folder': None}}
+    card = describe('pc', data)
+    return card, {fact['label']: fact['value'] for fact in card['facts']}
+
+
+def test_installing_a_version_of_bob_says_what_it_means_for_everyone_and_what_an_undo_costs():
+    card, facts = _bob_self('bob-self install v0.99.2-dev-1234567', 'An undo later loses nothing.')
+    assert card['title'] == 'Install this new version of Bob?' and 'whole family' in card['risk_reason']
+    assert facts == {'Version': 'v0.99.2-dev-1234567', 'If it does not work': 'The old one comes back by itself.', 'Undo': 'An undo later loses nothing.'}
+    card, facts = _bob_self('bob-self undo v0.99.2-dev-1234567', 'Written since then is lost.')
+    assert card['title'] == 'Go back to the version of Bob before this one?' and facts['What is lost'] == 'Written since then is lost.'
+    card, facts = _bob_self('bob-self install app-1234567')
+    assert card['risk'] == 'low' and 'family' not in str(card) and 'Only this PC' in card['risk_reason']
+    assert _bob_self('bob-self undo app-1234567')[0]['title'] == 'Go back to the Bob app before this one?'
+    card, facts = _bob_self('bob-self program update codex 0.180.0')
+    assert card['title'] == 'Install a newer Codex on the server?' and facts['Version'] == '0.180.0' and 'whole family' in card['risk_reason']
+    assert _bob_self('bob-self program undo claude')[0]['title'] == 'Go back to the Claude Code the server had before?'
+
+
+@pytest.mark.parametrize('command', ['bob-self install v0.99.2-dev-1234567; ls', '~/.local/bin/bob-self install v0.99.2-dev-1234567', 'bob-self install v0.99.2-dev-1234567\n',
+                                     "bash -c 'bob-self undo v0.99.2-dev-1234567'", 'bob-self install now', 'bob-self program update codex', 'bob-self program undo codex 1.2'])
+def test_what_is_not_the_plain_command_never_looks_like_an_install(command):
+    card, facts = _bob_self(command)
+    assert card['title'] == 'Run a command that changes Bob himself?' and 'the server refuses it' in card['risk_reason'] and facts['Command']
+
+
+def test_other_words_of_bob_self_are_ordinary_commands():
+    assert _bob_self('bob-self build x')[0]['title'] == 'Run this command?'
+
+
+# The list of the PC app: `runs` in pc_policy.rs.
+@pytest.mark.parametrize('ending', 'exe bat cmd ps1 msi scr lnk reg js vbs hta sh desktop '
+                         'com pif msp msc cpl jse vbe wsf wsh jar AppImage run url'.split())
+def test_a_file_that_runs_stays_risky_and_a_document_says_what_happens(ending):
+    assert describe('pc', pc('open', path='/home/x/tool.' + ending))['risk'] == 'risky'
+    assert describe('pc', pc('open', path='plan.docx'))['risk_reason'] == 'This opens it in the program you normally use.'
+    assert describe('pc', pc('open', path='https://example.test/a'))['risk_reason'] == 'This opens example.test.'
+
+
+KEPT_PLACE = "This touches a place with keys, passwords, a browser profile or Bob's own settings."
+
+
+@pytest.mark.parametrize('reason', ['protected', 'system'])
+@pytest.mark.parametrize('asked', [
+    pc('read', path='/home/x/.gnupg/ring'), pc('list', path='/home/x/kept'), pc('open', path='/home/x/kept/plan.docx'),
+    pc('files', action='copy', paths=['/home/x/kept/a'], to='/home/x/b'), pc('window', action='show', page='/home/x/kept/a.html'),
+    pc('run', shell='bash', argv=['-lc', 'cat ~/kept/a'], cwd='.'), pc('info')], ids=lambda asked: asked['operation'])
+def test_what_the_pc_always_asks_is_never_low_risk(asked, reason):
+    assert describe('pc', asked)['risk'] == 'low'
+    # The word follows from the reason of the PC, whatever its sentence is.
+    for note, said in ((None, 'For safety the PC asks about this every time.'), ('Own words.', 'Own words.'),
+                       (f'Copy 1 file (2 KB)?\n{KEPT_PLACE}', KEPT_PLACE)):
+        card = describe('pc', asked | {'ask': {'reason': reason, 'note': note}})
+        assert (card['risk'], card['risk_reason']) == ('risky', said)
+    for other in ('change', 'outside'):
+        assert describe('pc', asked | {'ask': {'reason': other, 'note': KEPT_PLACE}})['risk'] == 'low'
+
+
+def test_a_danger_that_is_known_already_keeps_its_own_words():
+    card = describe('pc', pc('files', action='delete', paths=['/x/a']) | {'ask': {'reason': 'protected', 'note': KEPT_PLACE}})
+    assert card['risk'] == 'risky' and 'Recycle Bin' in card['risk_reason']
+
+
+def test_the_card_names_the_app_and_not_its_id():
+    asked = pc('window', action='show', page='app:0b1c')
+    assert describe('pc', asked)['facts'] == [{'label': 'Page', 'value': 'app:0b1c'}]
+    assert describe('pc', asked | {'app': 'https://my app'})['facts'] == [{'label': 'App', 'value': 'https://my app'}]
+    assert describe('pc', asked | {'app': 'https://my app'})['title'] == 'Show this on your PC?'
+
+
+def test_the_card_for_many_files_shows_the_target_and_the_first_names():
+    card = describe('pc', pc('files', action='move', to='C:/Doubles', paths=[f'C:\\Photos\\{n}.jpg' for n in range(30)])
+                    | {'ask': {'reason': 'change', 'note': 'Move 30 files (2 MB)?'}})
+    facts = {f['label']: f['value'] for f in card['facts']}
+    assert facts == {'On the PC': 'Move 30 files (2 MB)?', 'To': 'C:/Doubles', 'First': '0.jpg, 1.jpg, 2.jpg, 3.jpg, 4.jpg, 5.jpg, 6.jpg, 7.jpg'}
+    assert card['risk'] == 'low' and 'can be undone' in card['risk_reason']
+    outside = describe('pc', pc('files', action='delete', paths=['/x/a.jpg']) | {'ask': {'reason': 'outside', 'path': '/x'}})
+    assert outside['risk'] == 'risky' and 'Recycle Bin' in outside['risk_reason'] and outside['facts'][0]['value'] == '/x'

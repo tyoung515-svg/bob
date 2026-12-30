@@ -11,6 +11,7 @@ import { LinkedBobServer } from './LinkedBobServer';
 import { Phones, offline, olderBob, ownerOnly } from './Phones';
 import { PhoneCard } from './PhoneCard';
 import { PcPhoneApprovals } from './PcAccess';
+import { PcLinkSettings } from './PcLink';
 import { SelfRepair } from './SelfRepair';
 import { PasswordChange } from './PasswordChange';
 import { FactorRecovery, recoveryOwner } from './FactorRecovery';
@@ -18,14 +19,15 @@ import { ApprovalPolicyEditor, ProviderKeys } from './SettingsControls';
 import { pinLabel } from './portal-state';
 import type { NativeInvoke } from '../workbench/workbench-client';
 import type { PortalClient } from './portal-client';
-import { portalMessage, replacedProblems, supportsOperation, txt } from './portal-protocol';
-import type { Catalog, Hello, ProfilesPayload } from './portal-protocol';
+import { portalMessage, replacedProblems, supportsOperation, toPortalError, txt } from './portal-protocol';
+import type { BuilderModeSet, Catalog, Hello, ProfilesPayload } from './portal-protocol';
+import { useOwnerAction } from './OwnerControls';
 
 import { AppearancePane } from './look/AppearancePane';
 import { useLook } from './look/store';
 export { oldDefaults as DEFAULT_APPEARANCE } from './look/tokens';
 
-type Pane = 'security' | 'appearance' | 'account' | 'keys' | 'models' | 'connections' | 'phones' | 'approvals' | 'data';
+type Pane = 'this_pc' | 'security' | 'appearance' | 'account' | 'keys' | 'models' | 'connections' | 'phones' | 'approvals' | 'data';
 
 const PANES: { id: Pane; label: string }[] = [
   { id: 'appearance', label: 'Appearance' },
@@ -35,6 +37,7 @@ const PANES: { id: Pane; label: string }[] = [
   { id: 'models', label: 'Models' },
   { id: 'connections', label: 'Connection' },
   { id: 'phones', label: 'Phones' },
+  { id: 'this_pc', label: 'This PC' },
   { id: 'approvals', label: 'Approvals & scope' },
   { id: 'data', label: 'Data on this PC' },
 ];
@@ -215,7 +218,7 @@ export function SettingsView({
   onConnectionSaved,
   pendingApprovals,
   onConfigured,
-  modelSetupRequest = 0, embedderRequest = 0,
+  modelSetupRequest = 0, embedderRequest = 0, pcRequest = 0,
   developerNotes,
 }: {
   client: PortalClient;
@@ -228,7 +231,7 @@ export function SettingsView({
   onConnectionSaved?: (payload: ConnectionPayload) => void;
   pendingApprovals: number;
   onConfigured?: () => void | Promise<void>;
-  modelSetupRequest?: number; embedderRequest?: number;
+  modelSetupRequest?: number; embedderRequest?: number; pcRequest?: number;
   developerNotes?: ReactNode;
   desk?:import('./work-desk').WorkDesk|null;
 }) {
@@ -264,6 +267,7 @@ export function SettingsView({
   const { look, online } = useLook();
 
   useEffect(() => { if (modelSetupRequest || embedderRequest) setPane('models'); }, [modelSetupRequest,embedderRequest]);
+  useEffect(() => { if (pcRequest) setPane('this_pc'); }, [pcRequest]);
   useEffect(() => {
     if (pane==='models' && embedderRequest)
       document.querySelector('.embedder-setup')?.scrollIntoView?.({block:'center'});
@@ -515,11 +519,12 @@ export function SettingsView({
         return (
           <>
           {mode === 'this_pc' && <PcPhoneApprovals invoke={invoke} />}
+          <NewChatsStart client={client} catalog={catalog} />
           <section className="set-card">
             <h3>{look.detail==='simple' ? 'Approvals' : 'Approvals & scope'}</h3>
             {look.detail==='simple' && <p>Choose Mode beside the message box in a project chat.
               Suggest leaves actions for you to review later, while Approve asks before Bob changes or deletes files or runs commands that can make changes.
-              Auto lets Bob edit files and run routine checks on his own, and Yolo also allows other commands and full internet access for up to two hours.</p>}
+              Auto lets Bob edit files and run commands inside the project on his own, and Yolo also allows other commands and full internet access for up to two hours.</p>}
             {experts(<>
             <ApprovalPolicyEditor key={JSON.stringify([hello?.identity.gateway, hello?.identity.sub])} client={client} catalog={catalog} owner={ownerEligible(hello?.identity, catalog)} scope={JSON.stringify([hello?.identity.gateway, hello?.identity.sub])} />
             <ExecutionApprovals client={client} catalog={catalog} scope={JSON.stringify([hello?.identity.gateway, hello?.identity.sub])} owner={ownerEligible(hello?.identity, catalog)} />
@@ -539,6 +544,8 @@ export function SettingsView({
           </section>
           </>
         );
+      case 'this_pc':
+        return <PcLinkSettings invoke={invoke} />;
       case 'data':
         return (
           <section className="set-card">
@@ -572,7 +579,7 @@ export function SettingsView({
     <section className="settings" aria-label="Settings">
       <nav className="settings-nav" aria-label="Settings sections">
         <h2>Settings</h2>
-        {PANES.filter(row => row.id !== 'security' || recoveryOwner(hello?.identity)).map((row) => (
+        {PANES.filter(row => (row.id !== 'security' || recoveryOwner(hello?.identity)) && (row.id !== 'this_pc' || mode === 'server')).map((row) => (
           <button key={row.id} type="button" aria-pressed={pane === row.id} onClick={() => setPane(row.id)}>
             {row.id==='approvals' && look.detail==='simple' ? 'Approvals' : row.label}
           </button>
@@ -581,6 +588,7 @@ export function SettingsView({
       <div className="settings-pane">
         {pane === 'keys' && <p>Sign in to the services Bob uses to answer you.</p>}
         {pane === 'connections' && <p>Manage how your devices connect to Bob.</p>}
+        {pane === 'this_pc' && <p>Choose whether your agents may work on this PC, where, and what they ask.</p>}
         {pane === 'approvals' && look.detail !== 'simple' && <p>Choose what Bob can do without asking you first.</p>}
         {pane === 'models' && <p>Choose which model answers for each agent.</p>}
         {pane === 'security' && <p>Protect your account and set up a way back in.</p>}
@@ -588,6 +596,33 @@ export function SettingsView({
         {panel()}{look.detail !== 'simple' && developerNotes}</div>
     </section>
   );
+}
+
+/** The server keeps the choice, and Bob himself has no tool for it. A server without it shows nothing here. */
+const NEW_CHATS = 'new-chats';
+export function NewChatsStart({ client, catalog }: { client: PortalClient; catalog: Catalog | null }) {
+  const owner = useOwnerAction(client, catalog), [now, setNow] = useState<{ mode: string; revision: BuilderModeSet['expected_revision'] } | null>(null);
+  const [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const read = () => client.builderModeGet(NEW_CHATS).then(row => setNow(row?.conversation_id === NEW_CHATS && ['approve', 'auto'].includes(row.mode) ? { mode: row.mode, revision: row.revision } : null), () => setNow(null));
+  useEffect(() => { void read(); }, [client]);
+  if (!now) return null;
+  async function choose(mode: 'approve' | 'auto') {
+    if (!now || busy || mode === now.mode) return;
+    setBusy(true); setError('');
+    try {
+      const row = await owner.run('builder.mode.set', { conversation_id: NEW_CHATS, requested_mode: mode }, () => client.builderModeSet({ conversation_id: NEW_CHATS, mode, expected_revision: now.revision, request_key: crypto.randomUUID() }));
+      setNow({ mode: row.mode, revision: row.revision });
+    } catch (e) { if (toPortalError(e).code !== 'owner_cancelled') { setError(portalMessage(e)); await read(); } }
+    finally { setBusy(false); }
+  }
+  return <section className="set-card" aria-label="New chats with the Builder">
+    <h3>New chats with the Builder</h3>
+    <div className="set-choice"><span id="new-chats-start">New chats start in:</span>
+      <div className="seg" role="group" aria-labelledby="new-chats-start">{([['approve', 'Ask first'], ['auto', 'Auto']] as const).map(([mode, name]) =>
+        <button key={mode} type="button" aria-pressed={now.mode === mode} aria-disabled={busy} onClick={() => void choose(mode)}>{name}</button>)}</div></div>
+    <p className="subtle">{now.mode === 'auto' ? 'Bob changes files and runs commands inside the project on his own. Every reply has an Undo. Internet still asks.' : 'Bob asks before he changes files or runs commands that can change something.'} Chats you already have keep their mode. This PC has its own setting.</p>
+    {error && <p role="alert">{error}</p>}{owner.dialog}
+  </section>;
 }
 
 // The yolo dialogs' "Don't show this again" is undone here.

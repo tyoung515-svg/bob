@@ -1,5 +1,6 @@
 """Owner read handlers with real files, no sockets, models, or provider calls."""
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -99,6 +100,14 @@ async def test_files_project_ownership_bounds_and_scope(lane):
     for args in ({'max_bytes': 65537}, {'max_bytes': True}, {'offset': -1}, {'path': '../MEMORY.md'}, {'path': 'C:/secret'}):
         response = await routes.files_read(lane.request({'attachment_id': aid, 'path': 'hello'} | args))
         assert response.status == 400
+    # A folder that Bob made carries a number as its label. A person sees the name of the project.
+    from core.portal_resources import load_folders
+    registry = lane.root / 'data' / 'project-folders.json'
+    rows = load_folders(lane.root / 'data')
+    rows[0]['label'] = 'BoB lane workspace ' + rows[0]['project_id'][:8]
+    registry.write_text(json.dumps(rows))
+    lane.pool.fetchrow.return_value = {'id': rows[0]['project_id'], 'name': 'Garden plan'}
+    assert value(await routes.files_roots(lane.request()))['items'][0]['label'] == 'Garden plan'
     lane.pool.fetchrow.return_value = None
     response = await routes.files_read(lane.request({'attachment_id': aid, 'path': 'hello'}))
     assert response.status == 404
@@ -141,3 +150,52 @@ async def test_existing_portal_reads_include_owned_lane_database_records(lane, m
     read = await agent_memory.read(lane.request({'source_id': 'event:own'}))
     assert value(read)['source_id'] == 'event:own'
     assert value(await agent_memory.status(lane.request()))['counts_by_kind']['bob_event'] == 1
+
+
+@pytest.mark.skipif(not hasattr(os, 'geteuid') or os.geteuid() == 0, reason='needs file rights that hold')
+async def test_project_folders_are_read_through_core_when_only_core_may_open_them(lane, monkeypatch):
+    """Installed, gateway and core are two users and share no group (deploy/runtime/lib/worker.py)."""
+    from aiohttp.test_utils import TestServer
+    from core.config import config as core_config
+    from core.execution import api
+    from routers import execution
+    data, asked = lane.root / 'data', []
+
+    async def core(request):
+        asked.append((await request.json())['envelope'])
+        data.chmod(0o700)
+        try:
+            return await api.command(request)
+        finally:
+            data.chmod(0)
+
+    app = web.Application()
+    app[api.SERVICE_KEY] = SimpleNamespace(store=SimpleNamespace(pool=lane.pool))
+    app.router.add_post('/api/execution/{operation}', core)
+    for settings in (execution.config, core_config):
+        monkeypatch.setattr(settings, 'BOBCLAW_SECRET', 'two-users-test')
+    aid = lane.attachment['attachment_id']
+    async with TestServer(app) as server:
+        monkeypatch.setattr(execution.config, 'CORE_URL', str(server.make_url('/')))
+        data.chmod(0)
+        try:
+            roots = await routes.files_roots(lane.request())
+            assert roots.status == 200, roots.text
+            assert value(roots)['items'] == [
+                {k: lane.attachment[k] for k in ('attachment_id', 'project_id', 'label')} | {'read_only': True}]
+            files = value(await routes.files_list(lane.request({'attachment_id': aid})))
+            assert [i['path'] for i in files['items']] == ['hello'] and files['next_cursor'] is None
+            read = value(await routes.files_read(lane.request({'attachment_id': aid, 'path': 'hello', 'max_bytes': 3})))
+            assert read['content'] == 'abc' and read['next_offset'] == 3
+            assert [e['operation'] for e in asked] == ['files.roots', 'files.list', 'files.read']
+            # Core judges for itself: another person's folder, a path outside, a narrower scope, an agent.
+            for args, status in (({'attachment_id': lane.foreign['attachment_id'], 'path': 'hello'}, 404),
+                                 ({'attachment_id': aid, 'path': '../lane.env'}, 400)):
+                assert (await routes.files_read(lane.request(args))).status == status
+            narrow = {**lane.claims, 'scope': {'may_touch': ['/elsewhere/**']}}
+            assert value(await routes.files_roots(lane.request(user=narrow)))['items'] == []
+            assert (await routes.files_read(lane.request({'attachment_id': aid, 'path': 'hello'}, user=narrow))).status == 403
+            agent = await execution.proxy(lane.request(user={**lane.claims, 'token_type': 'agent', 'agent_id': 'x'}), 'files.roots', {})
+            assert agent.status == 404
+        finally:
+            data.chmod(0o700)

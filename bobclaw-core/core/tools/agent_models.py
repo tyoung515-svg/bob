@@ -2,7 +2,7 @@
 import time
 from aiohttp import web
 from langchain_core.tools import tool
-from pydantic import BaseModel, ConfigDict, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr
 from core.agent_models import SENTENCES, refuse
 from core.execution.models import Authority, ExecutionError, only
 
@@ -11,9 +11,11 @@ router = web.RouteTableDef()
 
 class ReadArgs(BaseModel):
     model_config = ConfigDict(extra='forbid')
+    refresh: StrictBool = False
 
 
-class ClearArgs(ReadArgs):
+class ClearArgs(BaseModel):
+    model_config = ConfigDict(extra='forbid')
     agent_id: StrictStr
     expected_revision: StrictInt
     request_key: StrictStr
@@ -34,7 +36,7 @@ async def call(operation, args):
         return {'error': {'code':'owner_required', 'detail':SENTENCES['owner_required']}}
     value, proof = bound
     try:
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=40)) as session:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=70)) as session:
             async with session.post(f'http://127.0.0.1:{config.PORT}/api/chat-agent-models/{operation}',
                     json={'context':value, 'vouch':proof, 'args':args}) as response:
                 return await response.json()
@@ -43,20 +45,20 @@ async def call(operation, args):
 
 
 @tool(args_schema=ReadArgs)
-async def agents_models() -> dict:
-    """Read every agent's model assignment, effective model, availability, choices and revision."""
-    return await call('get', {})
+async def agents_models(refresh: bool = False) -> dict:
+    """Agents' models, choices, revision; age and news of model lists. refresh rereads."""
+    return await call('get', {'refresh': True} if refresh else {})
 
 
 @tool(args_schema=SetArgs)
 async def agent_model_set(agent_id: str, backend: str, model: str, expected_revision: int, request_key: str) -> dict:
-    """When the owner asks, assign an agent an already runnable provider/model. Read agents_models first. Use a unique request key. Self changes apply next reply."""
+    """When the owner asks, assign an agent a runnable provider/model. Read agents_models first. Use a unique request key."""
     return await call('set', dict(agent_id=agent_id,backend=backend,model=model,expected_revision=expected_revision,request_key=request_key))
 
 
 @tool(args_schema=ClearArgs)
 async def agent_model_clear(agent_id: str, expected_revision: int, request_key: str) -> dict:
-    """When the owner asks, clear an agent's assignment so it uses the lane default. Conversation choices still win."""
+    """When the owner asks, clear an agent's assignment: it uses the lane default. Conversation choices still win."""
     return await call('clear', dict(agent_id=agent_id,expected_revision=expected_revision,request_key=request_key))
 
 
@@ -66,7 +68,7 @@ async def command(request):
     from core.tools.workflow_context import valid
     from core.execution.api import SERVICE_KEY, lane_id, policy_epoch, check_resources
     from core.execution.owner import owner_mapping, check_epoch
-    from core.agent_models import change, view
+    from core.agent_models import change, read
     from core.faces.registry import get_registry
     from core.lane_config import catalog
     from api.server import ROUTER_KEY
@@ -87,11 +89,15 @@ async def command(request):
         if service is None:
             refuse('agent_models_unavailable',503)
         await check_resources(service.store.pool,auth,{'conversation_id':value['conversation_id']})
-        choices = await catalog(request.app[ROUTER_KEY])
         operation = request.match_info['operation']
         args = body.get('args')
+        if operation == 'get' and args == {'refresh': True}:
+            from core.model_lists import refresh
+            args = {}
+            await refresh()
+        choices = await catalog(request.app[ROUTER_KEY])
         if operation == 'get' and args == {}:
-            result = view(choices,get_registry())
+            result = read(choices,get_registry())
         elif operation in {'set','clear'}:
             result = change(operation,args,{'kind':'assistant_chat','owner':auth.owner,
                 'agent_id':'assistant','conversation_id':value['conversation_id']},choices,get_registry())

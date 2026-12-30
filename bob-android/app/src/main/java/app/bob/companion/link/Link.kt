@@ -355,6 +355,11 @@ class Link(private val context: Context, private val scope: CoroutineScope, val 
         }
     }
 
+    /** Where Bob's server is, as far as this device knows. No website may go there. */
+    fun serverAddresses(): Set<Pair<java.net.InetAddress,Int>> = config.ids("direct").mapNotNull { address ->
+        runCatching { java.net.InetAddress.getByName(address.substringBeforeLast(':').removePrefix("[").removeSuffix("]").substringBefore('%')) to address.substringAfterLast(':').toInt() }.getOrNull()
+    }.toSet()
+
     // A relay can give way to a direct path some time after hello.
     private suspend fun rememberDirect(c: Connection) {
         if (config.flag("local") || c !== connection) return

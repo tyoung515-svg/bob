@@ -26,12 +26,18 @@ interface WorkLink {
     val role: String
     suspend fun call(path: String, method: String, body: RowData?): RowData
     suspend fun save(name: String, data: RowData)
+    suspend fun read(name: String): RowData? = null
+    suspend fun names(prefix: String): List<String> = emptyList()
+    suspend fun remove(name: String) {}
 }
 private class PhoneWorkLink(val link: Link) : WorkLink {
     override val online get() = link.status.value == Status.Connected
     override val role get() = link.role.value
     override suspend fun call(path: String, method: String, body: RowData?) = link.call(path,method,body).jsonObject
     override suspend fun save(name: String, data: RowData) = withContext(Dispatchers.IO) { link.vault.savePaired(name,data) }
+    override suspend fun read(name: String) = withContext(Dispatchers.IO) { link.vault.read(name) as? RowData }
+    override suspend fun names(prefix: String) = withContext(Dispatchers.IO) { link.vault.names(prefix) }
+    override suspend fun remove(name: String) = withContext(Dispatchers.IO) { link.vault.delete(name) }
 }
 
 internal fun RowData.uniquePage(): RowData {
@@ -140,6 +146,9 @@ class WorkStore(val client: BobClient, val scope: CoroutineScope, saved: RowData
     var run by mutableStateOf<RowData?>(null)
     var preview by mutableStateOf<RowData?>(null)
     var file by mutableStateOf<RowData?>(null)
+    /** The app whose sheet is open, and the one that has just opened in the browser. */
+    var about by mutableStateOf<RowData?>(null)
+    var chosen by mutableStateOf(empty)
     var detail by mutableStateOf<RowData?>(null)
     var selected by mutableStateOf(LocalDate.now())
     var month by mutableStateOf(false)
@@ -184,6 +193,7 @@ class WorkStore(val client: BobClient, val scope: CoroutineScope, saved: RowData
     private val online get() = transport?.online != false
     private val writable get() = online && (transport == null || transport.role == "approve")
     val reminders = real?.let { ReminderClock(it,scope) }
+    internal val typed = TypedPages(this,transport)
 
     init {
         if (real != null) real.projects.value = pages["/projects"]?.items("items").orEmpty()
@@ -196,6 +206,7 @@ class WorkStore(val client: BobClient, val scope: CoroutineScope, saved: RowData
         clockChanged()
         available.value = offers
         save()
+        typed.flushAll()
         if ("calendar.list" in offers) reminders?.refresh()
         if ("projects.board" in offers) load("/projects")
         if ("tasks.list" in offers) load("/tasks")
@@ -203,12 +214,12 @@ class WorkStore(val client: BobClient, val scope: CoroutineScope, saved: RowData
 
     fun event(work: Boolean) {
         if (work && "calendar.list" in available.value) reminders?.refresh()
-        (active + listOfNotNull("/tasks".takeIf { work && "tasks.list" in available.value }, "/projects".takeIf { "projects.board" in available.value })).distinct().forEach { path ->
+        (active + listOfNotNull("/tasks".takeIf { work && "tasks.list" in available.value }, "/library".takeIf { work && (it in pages || typed.deleted.isNotEmpty()) }, "/projects".takeIf { "projects.board" in available.value })).distinct().forEach { path ->
             if (scheduled.add(path)) scope.launch {
                 try {
                     reading[path]?.await()
                     delay(((last[path] ?: 0L) + 5000 - System.currentTimeMillis()).coerceIn(0,5000))
-                    if (path in active || path in listOf("/projects","/tasks")) load(path)
+                    if (path in active || path in listOf("/projects","/tasks","/library")) load(path)
                 } finally { scheduled.remove(path) }
             }
         }
@@ -293,6 +304,7 @@ class WorkStore(val client: BobClient, val scope: CoroutineScope, saved: RowData
                     is SampleBob -> client.projects.value = data.items("items")
                 }
                 pages[path] = data
+                if (path == "/library") typed.listed(data.items("items"))
                 errors.remove(path)
                 // Keep recent details without evicting the three main lists or today's saved copy.
                 if (pages.size > 48) pages.keys.filter { it !in active && it !in listOf("/projects","/tasks","/library",todayPath(LocalDate.now())) }
@@ -434,6 +446,8 @@ class WorkStore(val client: BobClient, val scope: CoroutineScope, saved: RowData
     fun leaveSheets() {
         preview = null
         file = null
+        about = null
+        chosen = empty
         run = null
         move = null
         detail = null
@@ -536,7 +550,7 @@ class WorkStore(val client: BobClient, val scope: CoroutineScope, saved: RowData
                     if (next != null && next.isNotEmpty()) { req = next; continue }
                     val step = if (req.str("rename").isNotBlank()) req.with("at" to System.currentTimeMillis())
                         else if (result.id("change_id").isBlank() || path == "/work/undo" || path.endsWith("/run")) empty
-                        else row("change_id" to result["change_id"],"label" to req["label"],"at" to System.currentTimeMillis())
+                        else row("change_id" to result["change_id"],"label" to result.str("note").ifBlank { req.str("label") },"at" to System.currentTimeMillis())
                     receipt(empty,step)
                     if (next == null) close(req)
                     message = when {
@@ -547,7 +561,8 @@ class WorkStore(val client: BobClient, val scope: CoroutineScope, saved: RowData
                     }
                     if (path.startsWith("/calendar") || path == "/work/undo") reminders?.refresh(true)
                     val refresh = active + listOfNotNull("/projects".takeIf { path.startsWith("/projects") || path.startsWith("/tasks") },
-                        "/tasks".takeIf { path.startsWith("/tasks") || path == "/work/undo" })
+                        "/tasks".takeIf { path.startsWith("/tasks") || path == "/work/undo" },
+                        "/library".takeIf { it in pages && (path.startsWith("/library") || path == "/work/undo") })
                     refresh.distinct().forEach { reading[it]?.await(); load(it)?.await() }
                     break
                 }

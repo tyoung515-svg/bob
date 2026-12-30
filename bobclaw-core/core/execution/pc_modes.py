@@ -51,13 +51,18 @@ async def follow(pool, owner, conversation, origin):
     await pool.execute("DELETE FROM pc_phone_follows WHERE last_read<clock_timestamp()-interval '30 days'")
 
 
+async def device_may_decide(pool, owner, origin):
+    if origin.get('channel') != 'app':
+        return True
+    from .api import lane_id
+    return bool(await pool.fetchval("""SELECT 1 FROM phone_devices WHERE lane=$1 AND owner=$2 AND id=$3
+            AND allowed_at IS NOT NULL AND removed_at IS NULL AND role='approve'""",
+            lane_id(), owner, int(origin['account_id_stated'])))
+
+
 async def followed(pool, owner, conversation, origin):
-    if origin.get('channel') == 'app':
-        from .api import lane_id
-        if not await pool.fetchval("""SELECT 1 FROM phone_devices WHERE lane=$1 AND owner=$2 AND id=$3
-                AND allowed_at IS NOT NULL AND removed_at IS NULL AND role='approve'""",
-                lane_id(), owner, int(origin['account_id_stated'])):
-            return False
+    if not await device_may_decide(pool, owner, origin):
+        return False
     return await pool.fetchval("""SELECT channel_followed($1,$2) AND EXISTS(
         SELECT 1 FROM pc_phone_follows WHERE owner=$1 AND conversation_id=$2::uuid
         AND pairing_generation=$3 AND last_read>clock_timestamp()-interval '30 days')""",
@@ -105,6 +110,10 @@ async def status(pool, lane, owner, epoch, conversation):
     if not report:
         return None, {}
     native = decoded(report['native_state'])
+    link = native.get('link')
+    if link:
+        # Over a server connection the mode is one for the whole PC, not one per conversation.
+        native = native | {'link': link} if link['on'] and not link['closed'] else native | {'enabled': False}
     local = native['conversations'].get(str(conversation), {})
     if report['observed_at'] < time.time() - PC_POLL_WINDOW_SECONDS:
         return None, {'last_folder': local.get('last_folder')}
@@ -119,6 +128,15 @@ async def record(pool, lane, owner, epoch, conversation, origin, mode, folder, *
     native, local = await status(pool, lane, owner, epoch, conversation)
     if native is None:
         raise ExecutionError('pc_app_disconnected', 409)
+    link = native.get('link')
+    if link:
+        from .pc_link import refusal, stored
+        entry = await stored(pool, lane, owner)
+        # A paused PC may be resumed from the phone that may decide.
+        problem = refusal(entry | {'link': entry['link'] | {'paused_by': None}}, epoch)
+        if problem:
+            raise ExecutionError(problem[0], 409)
+        folder = None if mode == 'off' else link['start_folder']
     if not native['enabled']:
         raise ExecutionError('pc_phone_switch_off', 403)
     if confirmation:
@@ -171,9 +189,11 @@ async def confirm(pool, lane, owner, epoch, conversation, origin, native, local,
     return dict(row)
 
 
-async def sync(pool, auth, value):
+async def sync(pool, auth, value, link=None):
     """Optional poll extension. Its failures are isolated from the native request queue."""
     native = snapshot(value)
+    if link:
+        native['link'] = link
     scope = value.get('scope')
     if ((scope is None and native['conversations'])
             or (scope is not None and scope != canonical([auth.lane, auth.owner, auth.credential_epoch]))):

@@ -19,7 +19,7 @@ The life of a parked item:
 
 Parking never widens authority: an approved action still runs only through the
 existing Builder executor with its preimage and workspace checks, and a PC
-request still needs the Windows app's signed claim.
+request still needs the PC app's signed claim.
 """
 from __future__ import annotations
 
@@ -64,6 +64,8 @@ def resume_context(tool, args, authority, conversation_id, **extra):
     """What a later wake needs to continue where the turn parked. No secrets."""
     from core.tools import delegate
     from . import chat_records
+    from .pc_context import current as pc_current
+    from .timer_context import caller
     parent = delegate.parent_turn.get() or {}
     authority = authority or {}
     return {
@@ -72,7 +74,7 @@ def resume_context(tool, args, authority, conversation_id, **extra):
         'model': parent.get('model_override'), 'request_id': chat_records.request_id.get(),
         'tool': tool, 'tool_call_id': parent.get('tool_call_id'), 'args_digest': digest(args),
         'authority_scope': digest(authority.get('scope') or {}),
-        'credential_epoch': authority.get('credential_epoch'), **extra,
+        'credential_epoch': authority.get('credential_epoch'), 'caller': caller(pc_current.get()), **extra,
     }
 
 
@@ -129,6 +131,26 @@ async def park(pool, kind, row_id, context, *, now=None):
     return dict(row) if row is not None else None
 
 
+async def adopt(pool, lane):
+    """At the start of Bob: cards that were open when he ended. No reply waits for them any more, so they are parked."""
+    now = time.time()
+    async with pool.acquire() as conn, conn.transaction():
+        rows = await conn.fetch('''UPDATE builder_approvals SET parked_at=$2,expires_at=$3 WHERE lane=$1 AND state='pending'
+            AND parked_at IS NULL AND decision_key IS NULL AND resume_context IS NOT NULL AND expires_at>$2 RETURNING id''',
+            lane, now, park_deadline(now))
+        for row in rows:
+            await _emit_builder_card(conn, row['id'])
+    return len(rows)
+
+
+async def owe(pool, kind, row_id, context, outcome='allowed'):
+    """Wake the chat for an item that is already done: the reply that did it cannot go on."""
+    now = time.time()
+    await pool.execute(f'''UPDATE {TABLES[kind]} SET parked_at=$2,resume_context=$3::jsonb,park_outcome=$4,wake_due_at=$2
+        WHERE id=$1 AND parked_at IS NULL''', row_id, now, canonical(context), outcome)
+    return await deliver_soon(pool, kind, row_id)
+
+
 def compact(result, limit=RESULT_NOTE_BYTES):
     """A bounded copy of a receipt for the wake note; the full receipt stays stored."""
     if result is None or len(canonical(result).encode()) <= limit:
@@ -162,6 +184,11 @@ def _approval_note(row, outcome):
         'voided': 'Your parked {op}{target} was voided: {why} Nothing ran.',
         'failed': 'The owner approved your parked {op}{target}, but it did not run: {why}',
     }
+    if outcome == 'allowed' and row.get('decision_key', '') is None:
+        sentences['allowed'] = 'Your {op}{target} ran without asking; its result is attached. Go on with the work.'
+    if outcome == 'failed' and row.get('kind') == 'command' and isinstance(result, dict) and result.get('exit_code'):
+        sentences['failed'] = ('The owner approved your parked {op}{target}. It ran and ended with exit code '
+                               + str(result['exit_code']) + '; its output is attached.')
     why = ((result or {}).get('detail') or ((result or {}).get('error') or {}).get('code') or '') if isinstance(result, dict) else ''
     text = sentences.get(outcome, 'Your parked {op}{target} ended: ' + str(outcome) + '.').format(
         op=row['summary'], target=(' ' + str(target)[:200]) if target else '', why=why)
@@ -189,8 +216,8 @@ def _pc_note(row, outcome):
     result = (receipt or {}).get('payload', {}).get('result') if isinstance(receipt, dict) else None
     phone = decoded(row.get('phone_decision')) or {}
     texts = {
-        'done': 'The owner allowed your parked PC request and the Windows app ran it. Its receipt is attached.',
-        'failed': 'The owner allowed your parked PC request; the Windows app reported that it failed.',
+        'done': 'The owner allowed your parked PC request and the PC app ran it. Its receipt is attached.',
+        'failed': 'The owner allowed your parked PC request; the PC app reported that it failed.',
         'denied': 'The owner denied your parked PC request' + (' in ' + str(phone['channel']).title() if phone.get('channel') else '') + '. Nothing ran.',
         'auto_denied': 'Your parked PC request was not answered in time and was denied automatically. Nothing ran.',
         'voided': 'Your parked PC request was voided because the sign-in or the PC task changed. Nothing ran.',
@@ -199,6 +226,12 @@ def _pc_note(row, outcome):
     }
     text = texts.get(outcome, 'Your parked PC request ended: ' + str(outcome) + '.')
     return text, {'operation': row['operation'], 'state': row['state'], 'result': compact(result)}
+
+
+def _answered(kind, row, outcome):
+    """The owner decided this item. It did not just run out, and nothing else closed it."""
+    return (row['decision_key'] is not None if kind == 'approval' else row['answer'] is not None if kind == 'question'
+            else outcome in {'done', 'failed', 'denied', 'unknown'})
 
 
 async def _row(conn, kind, row_id):
@@ -250,8 +283,11 @@ async def deliver(pool, kind, row_id, *, now=None):
                     note['answer'], note['answer_truncated'] = note['answer'][:1000], True
                 summary = canonical(note)
             async with conn.transaction():
+                scope = WakeScope(lane, owner, conversation, epoch)
+                if _answered(kind, row, outcome):
+                    await WakeStore().owner_answered(conn, scope)
                 await WakeStore().enqueue_event(
-                    conn, WakeScope(lane, owner, conversation, epoch),
+                    conn, scope,
                     source_key=f'parked:{kind}:{row_id}', source_kind=kind, source_id=row_id,
                     source_revision=1, refs={'id': row_id, 'outcome': outcome}, summary=summary)
         except Exception as exc:
@@ -326,6 +362,10 @@ async def sweep(pool, lane, *, now=None, limit=50):
 
 async def run_sweeper(pool, lane, *, interval=60):
     """Core's background loop. One failing pass never stops the next."""
+    try:
+        await adopt(pool, lane)
+    except Exception:
+        log.warning('Cards that were open before the restart were not kept', exc_info=True)
     while True:
         try:
             await sweep(pool, lane)
@@ -333,6 +373,13 @@ async def run_sweeper(pool, lane, *, interval=60):
             raise
         except Exception:
             log.warning('Parked-wait sweep failed; the next pass retries', exc_info=True)
+        try:
+            from .pc_link import tidy
+            await tidy(pool, lane)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.warning('Old texts of PC steps were not cleaned', exc_info=True)
         await asyncio.sleep(interval)
 
 

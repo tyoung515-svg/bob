@@ -28,8 +28,10 @@ FACES = ('assistant', 'builder', 'fixer', 'orchestrator', 'planner', 'researcher
 # requires the small core to send less than binding every tool directly.
 # FB F7: + ~2300 chars for the universal compute tools (calc, units, datetime_calc, count).
 # The owner's date and time zone: + ~350.
-BUDGETS = dict(assistant=31400, planner=26000, builder=20000, fixer=15000, orchestrator=17000,
-               researcher=13500, reviewer=14000)
+# memory_notebook beside memory_recall: + ~850 for every agent that has recall.
+# Fixer sends changes to Bob himself to the Assistant: + ~300.
+BUDGETS = dict(assistant=32400, planner=26200, builder=20000, fixer=15900, orchestrator=17700,
+               researcher=14100, reviewer=14000)
 
 
 def sent_chars(messages, bound):
@@ -113,6 +115,38 @@ async def test_guide_discovery_and_stopping_explanations(configured):
 
 
 @pytest.mark.asyncio
+async def test_fixer_sends_changes_to_bob_himself_to_the_assistant(configured):
+    _, registry = configured
+    fixer = registry.get_system_prompt('fixer')
+    assert ("You never change or repair Bob's own program. If asked to, do not try: say in one sentence "
+            "that only the Assistant can do that, and point the user to the Assistant in the Agents list. "
+            "Repair of the user's own projects stays your work.") in fixer
+    assistant = registry.get_system_prompt('assistant')
+    assert 'only the Assistant can do that' not in assistant
+    assert 'run bob-self on the owner\'s PC with pc_run' in assistant
+
+
+@pytest.mark.asyncio
+async def test_changing_bob_starts_on_the_server_owners_pc_and_others_get_a_plain_answer(configured):
+    _, registry = configured
+    for face in ('assistant', 'planner'):
+        prompt = registry.get_system_prompt(face)
+        assert 'run bob-self on the owner\'s PC with pc_run' in prompt
+        assert 'If it is not there, only the server\'s owner can change Bob.' in prompt
+        assert 'not something you can do in this build' not in prompt
+    text = (await render('changing-bob', registry=registry, face_id='assistant'))['content']
+    for words in ('Only the owner of this Bob server can change Bob', 'A finished job is not installed.',
+                  'cancel the timer', '"Passed" is only what `bob-self` says.', 'Never say "installed" before `bob-self` says so.',
+                  'Only this click counts', 'exactly as printed, alone in its command', 'set the timer that `bob-self` prints'):
+        assert words in text
+    # A newer Claude Code on the server and Bob's own program are two different jobs.
+    assert 'for a newer one of those see the end' in text and '`bob-self program update codex <version>`' in text
+    text = (await render('models', registry=registry, face_id='assistant'))['content']
+    for words in ('call agents_models with refresh=true', '`bob-self program update claude <version>`', 'which asks for a click (changing-bob topic)'):
+        assert words in text
+
+
+@pytest.mark.asyncio
 async def test_role_authority_and_native_invocation_identity(configured):
     _, registry = configured
     readonly = {'bob_guide', 'web_search', 'web_fetch', 'memory_recall',
@@ -121,7 +155,7 @@ async def test_role_authority_and_native_invocation_identity(configured):
     # Every face may ask to use this PC (native per-agent/per-task grant decides).
     from core.tools.pc_tools import PC_TOOL_NAMES
     assert set(registry.get_face('researcher').allowed_tools) == readonly
-    assert set(registry.get_allowed_tools('researcher')) == readonly | set(PC_TOOL_NAMES) | {'result_read', 'skill_list', 'skill_view', 'calc', 'units', 'datetime_calc', 'count'}
+    assert set(registry.get_allowed_tools('researcher')) == readonly | set(PC_TOOL_NAMES) | {'memory_notebook', 'result_read', 'skill_list', 'skill_view', 'calc', 'units', 'datetime_calc', 'count'}
     assert set(registry.get_allowed_tools('reviewer')) == {'bob_guide', 'fs_list', 'fs_read', 'fs_search', 'result_read', 'skill_list', 'skill_view',
                                                            'calc', 'units', 'datetime_calc', 'count'} | set(PC_TOOL_NAMES)
     with pytest.raises(PermissionError):

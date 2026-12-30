@@ -5,7 +5,7 @@ for(const key of ['window','document','HTMLElement','Event','MouseEvent','Keyboa
 global.IS_REACT_ACT_ENVIRONMENT=true;
 const eventModule=require.resolve('@tauri-apps/api/event');
 let receive;
-require.cache[eventModule]={id:eventModule,filename:eventModule,loaded:true,exports:{listen:async(_,callback)=>{receive=callback;return ()=>{};}}};
+require.cache[eventModule]={id:eventModule,filename:eventModule,loaded:true,exports:{listen:async(name,callback)=>{if(name==='portal://event')receive=callback;return ()=>{};}}};
 const React=require('react'),{act}=React,{createRoot}=require('react-dom/client');
 global.requestAnimationFrame=fn=>setTimeout(fn,0);
 const PortalApp=require('../src/portal/PortalApp.tsx').default;
@@ -97,7 +97,7 @@ check(3,async()=>{
   await frame({type:'chunk',seq:1,content:'First'});
   assert.equal(el.scrollTop,600);
   // A keyboard or selection scroll can move by just one pixel before a chunk.
-  el.scrollTop=599;
+  document.body.dispatchEvent(new window.KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true}));el.scrollTop=599;
   await frame({type:'chunk',seq:2,content:' next'});
   await flush(()=>el.dispatchEvent(new Event('scroll')));
   assert.equal(el.scrollTop,599);

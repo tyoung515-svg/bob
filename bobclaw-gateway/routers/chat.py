@@ -23,6 +23,10 @@ from core.execution.models import ExecutionError
 # core.permissions is on PYTHONPATH (the gateway runs with PYTHONPATH=bobclaw-core);
 # auth_routes.py imports Scope the same way. Used to vouch the agent scope to core (P3).
 from core.permissions import scope_vouch
+from core.tools.pc_tools import WINDOW_FACES
+from core.work.store import Work
+from core.work.views import Views
+from core.work.words import about_app
 from redis_client import get_redis
 
 logger = logging.getLogger(__name__)
@@ -421,6 +425,19 @@ def index_after_turn(pool, conversation_id, user_id):
         task.add_done_callback(_INDEX_TASKS.discard)
 
 
+async def _app_context(pool, conversation_id, owner, claims, face):
+    """What Bob knows about the app this chat is about. An outside agent may not read the Library."""
+    if pool is None or claims.get("token_type") == "agent":
+        return None
+    from channel_auth import is_app
+    try:
+        if found := await Views(Work(pool, lane_id(), owner)).chat_app(conversation_id):
+            app, named = found
+            return about_app(app, phone=is_app(claims), window=(face or "assistant") in WINDOW_FACES, named=named)
+    except Exception as exc:  # The reply matters more than this note.
+        logger.warning("The app of a chat could not be read (%s)", type(exc).__name__)
+
+
 async def _relay_chat_to_client(ws, conversation_id: str, payload: dict, conv_session: dict, pool, user_id: str = "admin", history: list[dict] | None = None, token_claims: dict | None = None, vetted_face_id: str | None = None) -> None:
     await run_conversation_turn(ws.send_json, conversation_id, payload, conv_session, pool,
                                 user_id, history, token_claims, vetted_face_id)
@@ -519,6 +536,8 @@ async def run_conversation_turn(emit, conversation_id, payload, conv_session, po
     }
 
     claims = token_claims or {}
+    if about := await _app_context(pool, conversation_id, user_id, claims, upstream_payload["face_id"]):
+        upstream_payload["project_instructions"] = "\n\n".join(filter(None, (project_context, about)))
     if claims.get('token_type') == 'channel' and conv_row:
         # Phone preferences are durable and shared with the portal. A
         # socket-local model from a different surface cannot shadow them.
@@ -588,8 +607,10 @@ async def run_conversation_turn(emit, conversation_id, payload, conv_session, po
         claims, authority = admission.wake_authority()
         upstream_payload.update(await chat_work_fields(
             claims, conversation_id, upstream_payload['face_id'], verified_owner=authority))
+        # Towards the PC a wake is no more than whoever set the timer or asked the question.
+        authority, began = await admission.wake_pc_authority(authority)
         upstream_payload.update(await chat_pc_fields(
-            claims, conversation_id, upstream_payload['face_id'], verified_owner=authority))
+            claims, conversation_id, upstream_payload['face_id'], verified_owner=authority, began=began))
     else:
         upstream_payload.update(await chat_work_fields(token_claims,conversation_id,upstream_payload['face_id']))
         upstream_payload.update(await chat_pc_fields(token_claims,conversation_id,upstream_payload['face_id']))

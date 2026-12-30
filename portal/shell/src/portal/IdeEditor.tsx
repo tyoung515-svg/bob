@@ -13,8 +13,8 @@ import { codeFont, codeInk } from './look/apply';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
-import { TERM_EVENT, errorText, readServerText } from './ide-client';
-import type { IdeClient, IdeEntry, IdeGit, TermFrame } from './ide-client';
+import { TERM_EVENT, baseName, errorText, folderPath, gitMark, readServerText } from './ide-client';
+import type { IdeClient, IdeEntry, IdeFile, IdeGit, TermFrame } from './ide-client';
 import type { Hello, ServerRoot } from './portal-protocol';
 
 (self as unknown as { MonacoEnvironment: monaco.Environment }).MonacoEnvironment = { getWorker: () => new EditorWorker() };
@@ -53,8 +53,30 @@ function readRecent(): string[] {
   }
 }
 
-function baseName(path: string): string {
-  return path.replace(/\/+$/, '').split('/').pop() || path;
+/** What an open file came from: its text on the disk, and whether that begins with the mark some Windows programs write. */
+type Opened = { stamp: string; seen: string; mark: string };
+const opened = ({ stamp, seen, content }: IdeFile): Opened => ({ stamp, seen, mark: content.startsWith('\uFEFF') ? '\uFEFF' : '' });
+/** Another text for an open file, in one step that Ctrl+Z takes back. Only the lines that differ move. */
+function showText(model: monaco.editor.ITextModel, content: string) {
+  // The line end that most lines have, as the editor decides when it opens a file.
+  const ends = content.split('\n').length - 1, windows = (content.split('\r\n').length - 1) * 2 > ends;
+  const eol = ends ? windows ? '\r\n' : '\n' : model.getEOL(), other = eol !== model.getEOL();
+  model.pushStackElement();
+  if (other) model.pushEOL(windows ? monaco.editor.EndOfLineSequence.CRLF : monaco.editor.EndOfLineSequence.LF);
+  const now = model.getValue(), text = content.replace(/^\uFEFF/, '').replace(/\r\n|\r|\n/g, eol);
+  let start = 0, end = 0;
+  // Undo counts characters: after other line ends it brings the text back right only when all of it was replaced.
+  if (!other) {
+    while (start < Math.min(now.length, text.length) && now[start] === text[start]) start++;
+    start = start && now.lastIndexOf('\n', start - 1) + 1;
+    while (end < Math.min(now.length, text.length) - start && now[now.length - 1 - end] === text[text.length - 1 - end]) end++;
+    const line = now.indexOf('\n', now.length - end);
+    end = line < 0 ? 0 : now.length - line - 1;
+  }
+  const from = model.getPositionAt(start), to = model.getPositionAt(now.length - end);
+  model.pushEditOperations([], [{ text: text.slice(start, text.length - end),
+    range: { startLineNumber: from.lineNumber, startColumn: from.column, endLineNumber: to.lineNumber, endColumn: to.column } }], () => null);
+  model.pushStackElement();
 }
 
 function TerminalView({ client, id, active }: { client: IdeClient; id: string; active: boolean }) {
@@ -141,12 +163,15 @@ const IdeEditor = forwardRef<IdeHandle, IdeProps>(function IdeEditor({ client, g
   const [serverChildren, setServerChildren] = useState<Record<string, IdeEntry[]>>({});
   const [serverExpanded, setServerExpanded] = useState<Set<string>>(new Set());
   const [serverMessage, setServerMessage] = useState('');
+  const [serverLook, setServerLook] = useState(0);
   const serverGeneration = useRef(generation);
   serverGeneration.current = generation;
   const serverAlive = useRef(true);
   const serverAttachment = useRef<string | null>(null);
   const serverAvailable = ['files.roots', 'files.list', 'files.read'].every((op) => operations?.[op]?.implemented && operations[op].readable);
   const [root, setRoot] = useState<string | null>(null);
+  const rootRef = useRef(root);
+  rootRef.current = root;
   const [recent, setRecent] = useState<string[]>(readRecent);
   const [typedPath, setTypedPath] = useState('');
   const [children, setChildren] = useState<Record<string, IdeEntry[]>>({});
@@ -175,6 +200,17 @@ const IdeEditor = forwardRef<IdeHandle, IdeProps>(function IdeEditor({ client, g
   const models = useRef(new Map<string, monaco.editor.ITextModel>());
   const originals = useRef(new Map<string, monaco.editor.ITextModel>());
   const saved = useRef(new Map<string, number>());
+  // The text on the disk that each open file came from, by path.
+  const known = useRef(new Map<string, Opened>());
+  // Where the text of an open file was replaced by the one on the disk. Ctrl+Z can go back past it: the text
+  // then comes from the older one again, so Save has to ask.
+  const reloads = useRef(new Map<string, { version: number; other: Opened; undone: boolean }[]>());
+  // Files that changed on the disk while they hold unsaved text. Asked: Save was pressed, so the person chooses.
+  const [differs, setDiffers] = useState<Record<string, { disk: IdeFile | null; asked: boolean }>>({});
+  const differsRef = useRef(differs);
+  differsRef.current = differs;
+  const writing = useRef(Promise.resolve());
+  const backToText = useRef(false);
   const tabsRef = useRef<Tab[]>([]);
   tabsRef.current = tabs;
   const activeTabRef = useRef<string | null>(null);
@@ -206,7 +242,7 @@ const IdeEditor = forwardRef<IdeHandle, IdeProps>(function IdeEditor({ client, g
       setServerMessage(result.items.length ? '' : 'No server project folders are registered for this account.');
     }).catch((error) => { if (alive) setServerMessage(errorText(error)); });
     return () => { alive = false; };
-  }, [client, source, generation, serverAvailable]);
+  }, [client, source, generation, serverAvailable, serverLook]);
 
   useEffect(() => {
     serverAlive.current = true;
@@ -262,7 +298,7 @@ const IdeEditor = forwardRef<IdeHandle, IdeProps>(function IdeEditor({ client, g
 
   async function openFolder(path: string) {
     setSource('pc');
-    const clean = path.trim().replace(/\/+$/, '') || '/';
+    const clean = folderPath(path);
     setMessage('');
     try {
       const entries = await client.listDir(clean);
@@ -320,6 +356,7 @@ const IdeEditor = forwardRef<IdeHandle, IdeProps>(function IdeEditor({ client, g
 
   function show(tab: Tab) {
     setActiveTab(tab.id);
+    activeTabRef.current = tab.id;
     if (tab.kind === 'head') {
       const original = originals.current.get(tab.id);
       const modified = models.current.get(`file:${tab.path}`);
@@ -340,8 +377,11 @@ const IdeEditor = forwardRef<IdeHandle, IdeProps>(function IdeEditor({ client, g
     const id = `file:${path}`;
     const existing = tabsRef.current.find((tab) => tab.id === id);
     if (existing) return show(existing);
+    // Its tab was closed while it is still compared: the text is here, maybe unsaved.
+    if (models.current.has(id)) return addTab({ id, title: baseName(path), kind: 'file', path, dirty: isDirty(id) });
     try {
       const file = await client.readFile(path);
+      if (models.current.has(id)) return;
       if (file.binary || file.too_large) {
         setMessage(`${baseName(path)}: ${file.binary ? 'binary file' : 'larger than 4 MB'} — not opened in the editor.`);
         return;
@@ -349,9 +389,19 @@ const IdeEditor = forwardRef<IdeHandle, IdeProps>(function IdeEditor({ client, g
       const model = monaco.editor.createModel(file.content, undefined, monaco.Uri.file(path));
       models.current.set(id, model);
       saved.current.set(id, model.getAlternativeVersionId());
+      known.current.set(path, opened(file));
       model.onDidChangeContent(() => {
-        const dirty = model.getAlternativeVersionId() !== saved.current.get(id);
-        setTabs((list) => list.map((tab) => (tab.id === id && tab.dirty !== dirty ? { ...tab, dirty } : tab)));
+        const version = model.getAlternativeVersionId();
+        const passed = (reloads.current.get(path) ?? []).filter((at) => (at.undone ? version === at.version : version < at.version));
+        // Back past several: the oldest one tells where the text comes from. Forward: the last one.
+        for (const at of passed[0]?.undone ? passed : passed.reverse()) {
+          const now = known.current.get(path);
+          known.current.set(path, at.other);
+          if (now) at.other = now;
+          at.undone = !at.undone;
+        }
+        const dirty = isDirty(id);
+        setTabs((list) => (list.some((tab) => tab.id === id && tab.dirty !== dirty) ? list.map((tab) => (tab.id === id ? { ...tab, dirty } : tab)) : list));
       });
       addTab({ id, title: baseName(path), kind: 'file', path, dirty: false });
     } catch (error) {
@@ -378,25 +428,125 @@ const IdeEditor = forwardRef<IdeHandle, IdeProps>(function IdeEditor({ client, g
     }
   }
 
-  const save = useCallback(
-    async (tabId: string | null) => {
-      const tab = tabsRef.current.find((item) => item.id === tabId);
-      const fileId = tab?.kind === 'head' ? `file:${tab.path}` : tab?.id;
-      const model = fileId ? models.current.get(fileId) : undefined;
-      if (tab?.kind === 'server' || tab?.kind === 'diff') return;
-      if (!tab?.path || !model || !fileId) return;
+  const isDirty = (id: string) => models.current.get(id)?.getAlternativeVersionId() !== saved.current.get(id);
+  const markDirty = (id: string) => setTabs((list) => list.map((tab) => (tab.id === id ? { ...tab, dirty: isDirty(id) } : tab)));
+
+  /** The question about this file is over, and so is the comparison with the disk. */
+  function settled(path: string) {
+    if (differsRef.current[path]) setDiffers(({ [path]: _, ...rest }) => rest);
+    const compare = `disk:${path}`, original = originals.current.get(compare);
+    if (!original) return;
+    setTabs((list) => list.filter((tab) => tab.id !== compare));
+    if (activeTabRef.current === compare) addTab({ id: `file:${path}`, title: baseName(path), kind: 'file', path, dirty: isDirty(`file:${path}`) });
+    diffEditor.current?.setModel(null);
+    originals.current.delete(compare);
+    original.dispose();
+  }
+
+  function takeDisk(path: string, disk: IdeFile) {
+    const id = `file:${path}`, model = models.current.get(id);
+    if (!model) return;
+    const before = known.current.get(path);
+    showText(model, disk.content);
+    known.current.set(path, opened(disk));
+    const version = model.getAlternativeVersionId();
+    if (before) reloads.current.set(path, [...(reloads.current.get(path) ?? []).filter((at) => !at.undone), { version, other: before, undone: false }]);
+    saved.current.set(id, version);
+    markDirty(id);
+    settled(path);
+  }
+
+  /** The disk holds something else than what was opened. Nothing unsaved here: show it. Else the person chooses. True: this is news. */
+  function changedOnDisk(path: string, disk: IdeFile | null, asked: boolean): boolean {
+    if (disk && !disk.binary && !disk.too_large && !isDirty(`file:${path}`)) {
+      takeDisk(path, disk);
+      setMessage(`${baseName(path)} changed on the disk. You see the new text.`);
+      return true;
+    }
+    const before = differsRef.current[path];
+    if (before && before.disk?.stamp === disk?.stamp && (before.asked || !asked)) return false;
+    setDiffers((all) => ({ ...all, [path]: { disk, asked: asked || !!all[path]?.asked } }));
+    originals.current.get(`disk:${path}`)?.setValue(disk?.content ?? '');
+    return true;
+  }
+
+  /** `over`: the text on the disk that the person has seen and gives up. */
+  function save(tabId: string | null, over?: { disk: IdeFile | null }) {
+    const tab = tabsRef.current.find((item) => item.id === tabId);
+    const path = tab?.path, id = `file:${path}`;
+    const model = models.current.get(id);
+    if (!path || !model || tab?.kind === 'server' || tab?.kind === 'diff') return;
+    // One after the other, so that a second Ctrl+S goes over what the first one wrote.
+    writing.current = writing.current.then(async () => {
+      if (models.current.get(id) !== model) return;
+      const version = model.getAlternativeVersionId();
       try {
-        await client.writeFile(tab.path, model.getValue());
-        saved.current.set(fileId, model.getAlternativeVersionId());
-        setTabs((list) => list.map((item) => (item.id === fileId ? { ...item, dirty: false } : item)));
-        setMessage(`Saved ${tab.path}`);
-        if (root) void refreshGit(root);
+        const answer = await client.writeFile(path, (known.current.get(path)?.mark ?? '') + model.getValue(),
+          (over ? over.disk : known.current.get(path))?.stamp ?? null);
+        if (models.current.get(id) !== model) return;
+        if (!answer.saved) return void changedOnDisk(path, answer.disk, true);
+        if (answer.disk) known.current.set(path, opened(answer.disk));
+        saved.current.set(id, version);
+        markDirty(id);
+        backToText.current = !!over;
+        settled(path);
+        setMessage(`Saved ${path}`);
+        if (rootRef.current) void refreshGit(rootRef.current);
       } catch (error) {
         setMessage(errorText(error));
       }
-    },
-    [client, root, refreshGit],
-  );
+    });
+  }
+
+  // A pressed button goes away with its question. Then the keys, Ctrl+Z first of all, belong to the text again.
+  useEffect(() => {
+    if (!backToText.current) return;
+    backToText.current = false;
+    editor.current?.focus();
+  });
+
+  function keepDisk(path: string, disk: IdeFile | null) {
+    if (disk && !disk.binary && !disk.too_large) {
+      backToText.current = true;
+      takeDisk(path, disk);
+      setMessage(`${baseName(path)}: you kept the one on the disk. Ctrl+Z brings your text back.`);
+      return;
+    }
+    for (const tab of tabsRef.current.filter((item) => item.path === path && item.kind !== 'server')) closeTab(tab.id, true);
+  }
+
+  function compareDisk(path: string, disk: IdeFile) {
+    const id = `disk:${path}`, model = models.current.get(`file:${path}`);
+    if (!model) return;
+    if (!originals.current.has(id)) originals.current.set(id, monaco.editor.createModel(disk.content, model.getLanguageId()));
+    addTab({ id, title: `${baseName(path)} ↔ On the disk`, kind: 'head', path, dirty: false });
+  }
+
+  // Bob, a command or another program may change an open file. Look every two seconds while this is on the screen.
+  useEffect(() => {
+    let alive = true, timer: ReturnType<typeof setTimeout>;
+    const look = async () => {
+      const files = [...known.current].map(([path, { stamp, seen }]) => ({ path, stamp, seen }));
+      if (files.length && document.visibilityState !== 'hidden' && !editorHost.current?.closest('.ide-slot[hidden]')) {
+        try {
+          const found = await client.filesChanged(files);
+          let news = false;
+          for (const { path, stamp } of alive ? files : []) {
+            // Saved or closed while Bob looked: the answer is old.
+            if (known.current.get(path)?.stamp !== stamp) continue;
+            const now = found.find((file) => file.path === path);
+            if (now && now.disk?.stamp !== stamp) { if (changedOnDisk(path, now.disk, false)) news = true; continue; }
+            if (now?.disk) known.current.set(path, opened(now.disk));
+            settled(path);
+          }
+          if (news && rootRef.current) void refreshGit(rootRef.current);
+        } catch { /* looked at again soon; Save looks for itself */ }
+      }
+      if (alive) timer = setTimeout(look, 2000);
+    };
+    timer = setTimeout(look, 2000);
+    return () => { alive = false; clearTimeout(timer); };
+  }, [client]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -407,31 +557,41 @@ const IdeEditor = forwardRef<IdeHandle, IdeProps>(function IdeEditor({ client, g
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [save, activeTab]);
+  });
 
-  function closeTab(id: string) {
+  function closeTab(id: string, sure = false) {
     const tab = tabsRef.current.find((item) => item.id === id);
-    if (tab?.dirty && closeArmed !== id) {
+    const next = tabsRef.current.filter((item) => item.id !== id);
+    // The text of a file lives until its last tab is closed.
+    const file = tab?.path && tab.kind !== 'server' && !next.some((item) => item.path === tab.path && item.kind !== 'server') ? tab.path : null;
+    if (!sure && tab && file && isDirty(`file:${file}`) && closeArmed !== id) {
       setCloseArmed(id);
       setMessage(`${tab.title} has unsaved changes: press × again to discard them, or Ctrl+S to save.`);
       return;
     }
     setCloseArmed(null);
-    const next = tabsRef.current.filter((item) => item.id !== id);
     setTabs(next);
-    if (tab?.kind !== 'file' || !next.some((item) => item.kind === 'head' && item.path === tab.path)) {
-      models.current.get(id)?.dispose();
-      models.current.delete(id);
-    }
-    originals.current.get(id)?.dispose();
-    originals.current.delete(id);
-    if (activeTab === id) {
+    tabsRef.current = next;
+    if (activeTabRef.current === id) {
       const last = next[next.length - 1];
       if (last) show(last);
       else {
         setActiveTab(null);
         editor.current?.setModel(null);
       }
+      if (last?.kind !== 'head') diffEditor.current?.setModel(null);
+    }
+    originals.current.get(id)?.dispose();
+    originals.current.delete(id);
+    const model = tab?.kind === 'server' || tab?.kind === 'diff' ? id : file && `file:${file}`;
+    if (model) {
+      models.current.get(model)?.dispose();
+      models.current.delete(model);
+    }
+    if (file) {
+      known.current.delete(file);
+      reloads.current.delete(file);
+      setDiffers(({ [file]: _, ...rest }) => rest);
     }
   }
 
@@ -491,15 +651,21 @@ const IdeEditor = forwardRef<IdeHandle, IdeProps>(function IdeEditor({ client, g
     const epoch = generation;
     const id = `server:${attachment}:${path}`;
     const existing = tabsRef.current.find((tab) => tab.id === id);
-    if (existing) return show(existing);
+    if (existing) show(existing);
     try {
       const file = await readServerText(client, attachment, path, () => serverAlive.current && epoch === serverGeneration.current && attachment === serverAttachment.current);
       if (epoch !== serverGeneration.current || attachment !== serverAttachment.current) return;
-      // Another click may have finished the same read while this one waited.
-      if (models.current.has(id)) return;
+      const note = `Read-only server file · ${serverRoot.label}. Saving, terminals and agent file context are unavailable for this tab.`;
+      const model = models.current.get(id);
+      if (model) {
+        // Opened before: Bob may have changed it on the server since.
+        if (model.getValue() !== file.content) model.setValue(file.content);
+        setTabs((list) => list.map((tab) => (tab.id === id ? { ...tab, note } : tab)));
+        return;
+      }
+      if (existing) return;
       models.current.set(id, monaco.editor.createModel(file.content, undefined, monaco.Uri.parse(`bob-server://${attachment}/${path}`)));
-      addTab({ id, title: `${baseName(path)} (server)`, kind: 'server', path, dirty: false,
-        note: `Read-only server file · ${serverRoot.label} · revision ${file.revision}. Saving, terminals and agent file context are unavailable for this tab.` });
+      addTab({ id, title: `${baseName(path)} (server)`, kind: 'server', path, dirty: false, note });
     } catch (error) {
       if (serverAlive.current && epoch === serverGeneration.current && attachment === serverAttachment.current) setServerMessage(errorText(error));
     }
@@ -530,22 +696,13 @@ const IdeEditor = forwardRef<IdeHandle, IdeProps>(function IdeEditor({ client, g
     });
   }
 
-  function gitMark(path: string): string | null {
-    if (!git?.repo || !git.top) return null;
-    const rel = path.startsWith(`${git.top}/`) ? path.slice(git.top.length + 1) : null;
-    if (!rel) return null;
-    const code = git.changes[rel];
-    if (code) return code.includes('?') ? 'U' : code.trim().slice(0, 1) || 'M';
-    return null;
-  }
-
   function renderTree(path: string, depth: number) {
     const entries = children[path];
     if (!entries) return <p className="ide-loading" style={{ paddingLeft: `calc(var(--gap-12) + ${depth} * var(--gap-12))` }}>…</p>;
     return (
       <ul className="ide-tree">
         {entries.map((entry) => {
-          const mark = entry.dir ? null : gitMark(entry.path);
+          const mark = entry.dir ? null : gitMark(git, entry.path);
           return (
             <li key={entry.path}>
               <button
@@ -574,6 +731,8 @@ const IdeEditor = forwardRef<IdeHandle, IdeProps>(function IdeEditor({ client, g
     onContext?.(currentPath);
   }, [currentPath, onContext]);
   const changed = git?.repo ? Object.keys(git.changes).length : 0;
+  const differ = currentPath ? differs[currentPath] : undefined;
+  const comparing = current?.id === `disk:${currentPath}`;
 
   return (
     <div className={`ide${termOpen ? ' with-term' : ''}`}>
@@ -589,10 +748,11 @@ const IdeEditor = forwardRef<IdeHandle, IdeProps>(function IdeEditor({ client, g
         </select></label>
         {source === 'server' ? <div className="ide-start">
           {serverMessage && <p role="status">{serverMessage}</p>}
+          {serverAvailable && (serverMessage || !serverRoot) && <button type="button" onClick={() => setServerLook((n) => n + 1)}>Look again</button>}
           {serverRoots.length > 0 && <label>Server project <select aria-label="Server project" value={serverRoot?.attachment_id ?? ''} onChange={(event) => chooseServerRoot(event.target.value)}>
             <option value="">Choose a project…</option>{serverRoots.map((item) => <option key={item.attachment_id} value={item.attachment_id}>{item.label}</option>)}
           </select></label>}
-          {serverRoot && <><button type="button" className="ide-root" onClick={() => void listServer('')}>{serverRoot.label} · read-only ↻</button>{renderServerTree('', 0)}</>}
+          {serverRoot && <><button type="button" className="ide-root" onClick={() => { for (const dir of new Set(['', ...serverExpanded])) void listServer(dir); }}>{serverRoot.label} · read-only ↻</button>{renderServerTree('', 0)}</>}
         </div> : root ? (
           <>
             <button type="button" className="ide-root" onClick={() => void listDir(root).then(() => refreshGit(root))} title={`${root} — click to refresh`}>
@@ -655,6 +815,25 @@ const IdeEditor = forwardRef<IdeHandle, IdeProps>(function IdeEditor({ client, g
           ))}
         </div>
         {current?.note && <p className="ide-note">{current.note}</p>}
+        {differ && currentPath && (differ.asked || comparing ? (
+          <div className="ide-note ide-choice" role="alert">
+            <p>
+              {comparing ? 'Lines with − are on the disk, lines with + are yours. '
+                : `${baseName(currentPath)} ${differ.disk ? 'changed on the disk since you opened it' : 'is no longer on the disk'}. `}
+              {differ.disk ? 'Which one do you want to keep?' : 'Do you want to keep your text?'}
+            </p>
+            <button type="button" onClick={() => save(activeTab, differ)}>Keep mine</button>
+            <button type="button" onClick={() => keepDisk(currentPath, differ.disk)}>{differ.disk ? 'Keep the one on disk' : 'Close it'}</button>
+            {!comparing && differ.disk && !differ.disk.binary && !differ.disk.too_large && (
+              <button type="button" onClick={() => compareDisk(currentPath, differ.disk!)}>Compare</button>
+            )}
+          </div>
+        ) : (
+          <p className="ide-note" role="status">
+            {baseName(currentPath)} {differ.disk ? 'changed on the disk. Your unsaved text is still here, and Save asks which one to keep.'
+              : 'is no longer on the disk. Your text is still here, and Save can write it again.'}
+          </p>
+        ))}
         <div className="ide-editors">
           <div ref={editorHost} className="ide-editor" hidden={current?.kind === 'head'} />
           <div ref={diffHost} className="ide-editor" hidden={current?.kind !== 'head'} />
@@ -717,7 +896,7 @@ const IdeEditor = forwardRef<IdeHandle, IdeProps>(function IdeEditor({ client, g
               ⎇ {git.branch || 'detached'} · {changed} change{changed === 1 ? '' : 's'}
             </span>
           )}
-          {message && <span className="msg-line">{message}</span>}
+          {message && <span className="msg-line" title={message}>{message}</span>}
           <span className="right">
             {cursor}
             {!termOpen && (

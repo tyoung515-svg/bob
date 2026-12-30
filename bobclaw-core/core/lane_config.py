@@ -21,9 +21,6 @@ import shlex
 import shutil
 import tomllib
 
-from core.backends.openai_codex_models import effort_levels, enrolled_models
-
-
 from core.backends.provider_failure import ModelChoiceError, unavailable_code
 
 
@@ -167,6 +164,7 @@ class LaneConfiguration:
     values: dict[str, str] = field(repr=False)
     backends: dict[str, LaneBackend]
     default_backend: str | None
+    list_stamp: tuple | None = None
 
     def owned_path(self, value: str) -> Path | None:
         candidate = Path(value).expanduser()
@@ -199,8 +197,9 @@ class LaneConfiguration:
                     raise LaneConfigurationError(reason, failure_code=unavailable_code(backend, reason))
                 row = replace(row, available=True, reason=None)
         if execution_mode() == 'worker' and backend == 'claude_code':
+            from core.worker.programs import claude_names
             reason = claude_unavailable_reason(self)
-            row = LaneBackend(row.backend, row.kind, row.model, not reason, reason, row.models)
+            row = LaneBackend(row.backend, row.kind, row.model, not reason, reason, claude_names())
         if not row.available:
             raise LaneConfigurationError(f"needs provider {backend}: {row.reason}",
                                          failure_code=unavailable_code(backend, row.reason))
@@ -306,11 +305,12 @@ def read_lane(root: Path, *, values: dict | None = None) -> LaneConfiguration:
         # Claude enrollment is root-published sanitized status, without a core
         # read grant to the subscription credential. Turn readiness is separate.
         if execution_mode() == 'worker' and backend == 'claude_code':
-            from core.worker.claude import MODELS
+            from core.worker.programs import claude_names
+            models = claude_names()
             model = values.get('CLAUDE_CODE_MODEL')
-            if values.get('CLAUDE_SIGNED_IN') == 'true' and model in MODELS:
+            if values.get('CLAUDE_SIGNED_IN') == 'true' and model in models:
                 reason = claude_unavailable_reason(lane)
-                lane.backends[backend] = LaneBackend(backend, 'cli', model, not reason, reason, tuple(MODELS))
+                lane.backends[backend] = LaneBackend(backend, 'cli', model, not reason, reason, models)
             continue
         if execution_mode() == "worker" and backend != "codex_code":
             continue
@@ -374,19 +374,9 @@ def read_lane(root: Path, *, values: dict | None = None) -> LaneConfiguration:
             # HTTP does not execute the CLI profile; broken/missing executables
             # or CLI-only provider settings do not disable ChatGPT transport.
             http_reason = "entitlement_lapsed" if "openai_codex" in disabled else None
-            try:
-                visible = json.loads(values.get("OPENAI_CODEX_MODELS", "[]"))
-                if not isinstance(visible, list):
-                    visible = []
-            except ValueError:
-                visible = []
-            models = enrolled_models(visible, http_model)
-            try:
-                efforts = json.loads(values.get('OPENAI_CODEX_REASONING_EFFORTS', '{}'))
-            except ValueError:
-                efforts = {}
-            efforts = {slug: effort_levels(levels) for slug, levels in efforts.items()
-                       if slug in models and isinstance(levels, list)} if isinstance(efforts, dict) else {}
+            from core.model_lists import openai_binding, stamp
+            lane.list_stamp = stamp(root)
+            models, efforts = openai_binding(root, values, http_model)
             lane.backends["openai_codex"] = LaneBackend(
                 "openai_codex", "cloud", http_model, not http_reason, http_reason,
                 models, efforts)
@@ -408,6 +398,12 @@ def read_lane(root: Path, *, values: dict | None = None) -> LaneConfiguration:
 def claude_observations(lane):
     from core.backends.claude_state import load
     return load(lane.root, lane.values.get('CLAUDE_AUTH_GENERATION', ''))
+
+
+def reported_models(observed):
+    """Exact names from real answers, unless a different Claude Code gave them."""
+    from core.worker.programs import installed
+    return observed.get('models', {}) if observed.get('program') == installed('claude')['version'] else {}
 
 
 def claude_unavailable_reason(lane):
@@ -477,7 +473,20 @@ def get_lane() -> LaneConfiguration:
     # Public readers see regenerated metadata even before a deferred lane restart.
     if os.environ.get('BOB_SETTINGS_ID') and os.environ.get('BOB_SERVICE_ROLE') != 'core':
         return read_lane(root)
-    return _cached_lane(root)
+    lane = _cached_lane(root)
+    follow_model_list(lane)
+    return lane
+
+
+def follow_model_list(lane):
+    """A newly read ChatGPT list applies at once; nothing else in the cached lane moves."""
+    from core.model_lists import openai_binding, stamp
+    row = lane.backends.get('openai_codex')
+    if row is None or (found := stamp(lane.root)) == lane.list_stamp:
+        return
+    lane.list_stamp = found
+    models, efforts = openai_binding(lane.root, lane.values, row.model)
+    lane.backends['openai_codex'] = replace(row, models=models, reasoning_efforts=efforts)
 
 
 def require_backend(backend: str, model: str | None = None) -> None:
@@ -557,19 +566,20 @@ async def catalog(router) -> list[dict]:
         else:
             lane.backends.pop("local", None)
     if execution_mode() == 'worker' and 'claude_code' in lane.backends:
+        from core.worker.programs import claude_names
         row = lane.backends['claude_code']
         reason = claude_unavailable_reason(lane)
-        lane.backends['claude_code'] = LaneBackend(row.backend, row.kind, row.model, not reason, reason, row.models)
+        lane.backends['claude_code'] = LaneBackend(row.backend, row.kind, row.model, not reason, reason, claude_names())
     rows = [lane.backends[b].row() for b in sorted(lane.backends)
             if b not in {'codex_code', 'claude_code'} or lane.backends[b].model]
     for row in rows:
         if row['backend'] == 'claude_code' and execution_mode() == 'worker':
             try:
                 observed = claude_observations(lane)
-                row['provider_reported_model'] = observed.get('models', {}).get(row['model'])
+                row['provider_reported_model'] = reported_models(observed).get(row['model'])
                 row['subscription_status'] = observed.get('status', 'signed_in')
                 from core.model_choices import with_choices
-                row.update(with_choices(row, observations=observed.get('models', {})))
+                row.update(with_choices(row, observations=reported_models(observed)))
             except (OSError, ValueError):
                 row['subscription_status'] = 'unknown'
     return rows

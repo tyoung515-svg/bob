@@ -1,0 +1,12 @@
+#!/bin/sh
+# Every name of the compiler. Its helper libraries are for the compiler alone, so they are not in the system's list.
+here=/opt/bob/.venv/workshop/cc
+name=${0##*/}
+export LD_LIBRARY_PATH="$here/private${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+case $name in
+    cc | gcc) set -- "--sysroot=$here" "-B$here/usr/bin/x86_64-linux-gnu-" "$@"; name=gcc-13 ;;
+    c++ | g++) set -- "--sysroot=$here" "-B$here/usr/bin/x86_64-linux-gnu-" "$@"; name=g++-13 ;;
+    cpp) set -- "--sysroot=$here" "$@"; name=cpp-13 ;;
+    ld) set -- "--sysroot=$here" "$@" ;;
+esac
+exec "$here/usr/bin/x86_64-linux-gnu-$name" "$@"

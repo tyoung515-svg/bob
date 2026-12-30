@@ -12,7 +12,8 @@ from langchain_core.messages import HumanMessage
 from core import lane_config as lc
 from core.model_choices import with_choices, validate_pin
 from core.backends.openai_codex import OpenAICodexClient, ChatOpenAICodex
-from core.worker.claude import MODELS
+from core.worker.programs import claude_names, installed
+MODELS = claude_names()
 from core.worker.claude_turn_contract import invocation, validate_start
 from test_openai_codex_auth import auth_lane, NOW
 from test_openai_codex_transport import sse, text_item
@@ -40,14 +41,17 @@ def test_provider_shapes_preserve_old_client_fields(backend, kind, selected, mod
 @pytest.mark.asyncio
 async def test_claude_aliases_labels_and_stage_default(lane, monkeypatch):
     configure(lane, CLAUDE_SIGNED_IN='true', CLAUDE_CODE_MODEL='opus')
-    monkeypatch.setattr(lc, 'claude_observations', lambda _: {
+    monkeypatch.setattr(lc, 'claude_observations', lambda _: {'program': installed('claude')['version'],
         'models': {'opus': 'claude-opus-5-5', 'sonnet': 'claude-sonnet-full'}})
     row, = await lc.catalog(SimpleNamespace(discover=AsyncMock(side_effect=AssertionError('no probe'))))
     assert row['models'] == list(MODELS)
     assert [c['model'] for c in row['choices'] if c['default']] == ['opus']
     labels = {c['model']: c['label'] for c in row['choices']}
-    assert labels['opus'] == 'opus · claude-opus-5-5'
-    assert labels['sonnet'] == 'sonnet · claude-sonnet-full'
+    # What a real answer reported wins; the program's own list names the rest.
+    assert labels['opus'] == 'Opus (now Opus 5.5)'
+    assert labels['sonnet'] == 'Sonnet (now claude-sonnet-full)'
+    assert labels['haiku'] == 'Haiku (now Haiku 5.5)' and labels['default'] == 'Account default'
+    assert labels['claude-opus-5-6'] == 'Opus 5.6'
     for alias in MODELS:
         assert lc.get_lane().require('claude_code', alias).model == 'opus'
     # BU22 uses the same offered aliases for per-agent workflow assignments.

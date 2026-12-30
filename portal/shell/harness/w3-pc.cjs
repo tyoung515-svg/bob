@@ -4,7 +4,7 @@ for(const key of ['window','document','HTMLElement','Event','MouseEvent','Keyboa
 global.IS_REACT_ACT_ENVIRONMENT=true;
 const eventModule=require.resolve('@tauri-apps/api/event');
 let receive;
-require.cache[eventModule]={id:eventModule,filename:eventModule,loaded:true,exports:{listen:async(_,callback)=>{receive=callback;return ()=>{};}}};
+require.cache[eventModule]={id:eventModule,filename:eventModule,loaded:true,exports:{listen:async(name,callback)=>{if(name==='portal://event')receive=callback;return ()=>{};}}};
 const React=require('react'),{act}=React,{createRoot}=require('react-dom/client');
 global.requestAnimationFrame=fn=>setTimeout(fn,0);
 const PortalApp=require('../src/portal/PortalApp.tsx').default;

@@ -79,7 +79,7 @@ root `docker-compose.yml`. They do not describe upgrading the full runtime image
      /opt/bob-source/scripts/source-lane.py migrate
    ```
 
-   From 0.99.1 to 0.99.2 this adds 15 migrations; that step was tested on an empty native
+   From 0.99.1 to 0.99.2 this adds 17 migrations; the step with the first 15 was tested on an empty native
    install (section 3). Run it again to confirm unchanged files
    are skipped. It applies `init.sql` and
    every sorted migration, recording filename/hash in `bob_runtime_migrations`.

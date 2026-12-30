@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
@@ -28,6 +29,8 @@ db = turns.db
 core = turns.core
 
 iroh = pytest.importorskip("iroh")
+PHONE = Path(__file__).resolve().parents[2] / "bobclaw-phone"
+sys.path.insert(0, str(PHONE))
 from bobclaw_phone.door import Door
 from bobclaw_phone.wire import ALPN, load_key, read, write
 
@@ -236,7 +239,7 @@ async def test_route_matrix(server, mode, monkeypatch):
         *((method, "/" + name + suffix) for name in ("tasks", "calendar", "library")
           for method, suffix in (("GET", ""), ("POST", ""), ("PATCH", "/{id}"), ("DELETE", "/{id}"))),
         ("GET", "/today"), ("GET", "/decided"), ("POST", "/work/undo"),
-        ("PATCH", "/projects/{project_id}/board"), ("POST", "/calendar/{id}/run"),
+        ("PATCH", "/projects/{project_id}/board"), ("POST", "/projects/{project_id}/merge"), ("POST", "/calendar/{id}/run"),
         ("GET", "/library/{id}/picture"), ("PUT", "/library/{id}/picture"),
         ("GET", "/projects"), ("GET", "/projects/{project_id}"),
         ("POST", "/projects"), ("POST", "/projects/{project_id}"), ("DELETE", "/projects/{project_id}"), ("POST", "/projects/{project_id}/restore"),
@@ -632,7 +635,8 @@ os.environ["BOB_CHANNEL_LANE"] = "test"
 with door_main.suppress(asyncio.CancelledError):
     asyncio.run(door_main.main())
 '''
-    result = subprocess.run([sys.executable, "-c", program, ending], capture_output=True, text=True, timeout=20)
+    result = subprocess.run([sys.executable, "-c", program, ending], capture_output=True, text=True, timeout=20,
+                            cwd=PHONE)
     assert result.stdout == "closed\n"
     assert (result.returncode == 0) is (ending == "sigterm")
 

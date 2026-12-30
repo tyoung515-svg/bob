@@ -26,8 +26,8 @@ internal fun RowData.initialFields(selected: LocalDate, now: ZonedDateTime = Zon
     val time = if (start.length > 10) start.moment().atZone(zone).toLocalTime() else next.toLocalTime()
     val plan = old.obj("agent")
     val reminder = old.id("remind").toIntOrNull()
-    return row("title" to old.str("name",old.str("title")).oneLine(),"notes" to old.str("notes"),
-        "date" to day,"time" to time,"timed" to (start.length > 10 || entry && old.isEmpty()),
+    return row("title" to old.str("name",old.str("title")).oneLine(),"notes" to old.str(if (str("type")=="library") "summary" else "notes"),
+        "url" to old.str("url"),"date" to day,"time" to time,"timed" to (start.length > 10 || entry && old.isEmpty()),
         "zone" to zone.id,"minutes" to old.num("minutes",60),"repeat" to old.str("repeat","none"),
         "every" to old.num("every",1).toString(),"until" to old.str("until"),
         "amount" to reminder?.toLong()?.let { kotlin.math.abs(it) }?.toString(),"unit" to 1,"after" to ((reminder ?: 0)<0),
@@ -74,6 +74,10 @@ internal fun RowData.formErrors(f: RowData): Map<String,String> = buildMap {
     if (f.str("title").isBlank()) put("title",if (project) "Give it a name." else "Give it a title.")
     if (f.str("title").trim().length > 200) put("title","Use up to 200 characters.")
     if (f.str("notes").length > 10000) put("notes","Use up to 10,000 characters.")
+    if (str("type")=="library") {
+        if (f.str("notes").length > 500) put("notes","Use up to 500 characters.")
+        if (f.str("url").isNotBlank() && webAddress(f.str("url"))==null) put("url","This is not a web address. Paste the whole link.")
+    }
     if (str("type")!="calendar") return@buildMap
     f.endError()?.let { put("end",it) }
     if (f.str("repeat")!="none") {
@@ -88,13 +92,14 @@ internal fun RowData.formErrors(f: RowData): Map<String,String> = buildMap {
             if (f.str("task").isBlank()) put("task","Say what to do.")
         }
         if (f.str("task").length > 20000) put("task","Use up to 20,000 characters.")
-        if (f.str("calls").toIntOrNull() == null) put("calls","Enter the maximum calls.")
+        if (f.str("calls").toIntOrNull() == null) put("calls","Enter the maximum steps.")
     }
 }
 internal fun RowData.fields(f: RowData): RowData {
     val old = obj("original")
     val title = f.str("title").trim()
     if (str("type")=="projects") return if (old.isEmpty()) row("name" to title,"board_column" to f["stage"]) else row("name" to title)
+    if (str("type")=="library") return row("name" to title,"summary" to f.str("notes"),"url" to webAddress(f.str("url")))
     val calendar = str("type")=="calendar"
     val key = if (calendar) "start" else "due"
     val zone = ZoneId.of(f.str("zone"))

@@ -317,9 +317,12 @@ async def test_new_guide_topic_is_identical_over_mcp(lane,monkeypatch):
     mcp=build_server(MCPConfig('test-credential','http://gateway',['assistant']))
     tools={t.name:t for t in mcp._tool_manager.list_tools()}
     assert {t.name for t in INSPECTION_TOOLS}<=set(tools)
-    assert json.loads(await tools['bob_guide'].fn('extending-bob','assistant'))==expected
+    page=json.loads(await tools['bob_guide'].fn('extending-bob','assistant'))
+    assert (page['text'],page['more'],page['face'])==(expected['content'],None,'assistant')
+    page={'path':'game.txt','content':'one line','redacted':False,'size':8,'next_offset':8,'truncated':False}
+    monkeypatch.setattr(Response,'text',AsyncMock(return_value=json.dumps(page)))
     out=json.loads(await tools['project_files_read'].fn(project_id='project',path='game.txt'))
-    assert out==expected
+    assert out=={'path':'game.txt','size':8,'text':'one line','more':None}
     restricted=build_server(MCPConfig('test-credential','http://gateway',['reviewer']))
     assert not ({t.name for t in INSPECTION_TOOLS}&{t.name for t in restricted._tool_manager.list_tools()})
 

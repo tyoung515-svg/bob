@@ -73,6 +73,8 @@ async def builder(pg, tmp_path, monkeypatch):
     project, conversation = uuid.uuid4(), uuid.uuid4()
     await pg.execute("INSERT INTO projects(id,user_id,name) VALUES($1,$2,'Fixture')", project, 'owner')
     await pg.execute('INSERT INTO conversations(id,user_id,project_id) VALUES($1,$2,$3)', conversation, 'owner', project)
+    # These tests are about cards: this person chose "New chats start in: Ask first".
+    monkeypatch.setattr('core.builder.store.START', 'approve')
     root = tmp_path / 'projects' / str(project)
     root.mkdir(parents=True)
     folders = tmp_path / 'project-folders.json'
@@ -202,6 +204,7 @@ async def test_builder_parked_preimage_change_refuses_and_reports(builder):
     (h.root / 'notes.txt').write_text('v1')
     token = turn_id.set('t-pre')
     try:
+        await h.service.tool(h.auth, h.conversation, 'fs_read', {'path': 'notes.txt'})
         result = await asyncio.wait_for(h.service.tool(h.auth, h.conversation, 'fs_write',
                                                        {'path': 'notes.txt', 'content': 'v2'}), 10)
     finally:
@@ -214,6 +217,7 @@ async def test_builder_parked_preimage_change_refuses_and_reports(builder):
     [event] = await wake_events(h.pg, h.conversation_id)
     assert event['summary']['outcome'] == 'failed'
     assert event['summary']['result']['error']['code'] == 'builder_preimage_changed'
+    assert 'Nothing was written' in event['summary']['text']
 
 
 async def test_fault_wake_enqueue_fails_result_is_kept_and_the_sweep_delivers(builder, monkeypatch):

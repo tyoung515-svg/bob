@@ -1,13 +1,13 @@
 // One instance per authenticated server/person pair. No subscriptions or
 // polling of its own. The shell supplies connection and calendar events.
 import type { PortalClient } from './portal-client';
-import { isTransportFault, toPortalError, type LiveFrame, type PageQuery, type Unchanged } from './portal-protocol';
+import { isTransportFault, toPortalError, type LiveFrame, type PageQuery, type Priority, type Unchanged } from './portal-protocol';
 import type * as W from './work-protocol';
 import { atMinute, dayIn, entryState, occurrences, plusDays, remindAt, taskState, todayAtMinute } from './work-time';
 import { scopeKey } from './work-import';
 export { workFiles } from './work-import';
 
-type Client = Pick<PortalClient, 'projectList' | 'projectFull' | 'projectBoard' | 'taskList' | 'taskCreate' |
+type Client = Pick<PortalClient, 'projectList' | 'projectFull' | 'projectBoard' | 'projectUpdate' | 'projectMerge' | 'taskList' | 'taskCreate' |
   'taskChange' | 'taskDelete' | 'libraryList' | 'libraryCreate' | 'libraryChange' | 'libraryDelete' |
   'calendarList' | 'calendarCreate' | 'calendarChange' | 'calendarDelete' | 'calendarRun' | 'workUndo' |
   'today' | 'decidedList'>;
@@ -554,6 +554,16 @@ export class SharedWork {
     const apply = (d: Data) => ({ ...d, projects: moveCard(d.projects, id, move) });
     return this.write('projects.board', apply, c => c.projectBoard(id, move), r =>
       this.commit(d => ({ ...d, projects: apply(d).projects.map(p => p.id === id ? { ...p, ...r } : p) }), r.change_id));
+  }
+  async prioritize(id: string, priority: Priority | null) {
+    const apply = (d: Data) => ({ ...d, projects: d.projects.map(p => p.id === id ? { ...p, priority } : p) });
+    const send = (c: Client) => c.projectUpdate(id, { priority }) as Promise<{ project: { change_id?: number } }>;
+    const { project } = await this.write('projects.update', apply, send, r => this.commit(apply, r.project.change_id));
+    return { change_id: project.change_id ?? null };
+  }
+  merge(id: string, into: string) {
+    return this.write('projects.merge', d => d, c => c.projectMerge(id, into), r =>
+      this.commit(d => ({ ...d, projects: replace(replace(d.projects, id, null), into, r.item) }), r.change_id));
   }
   run(id: string, date: string, runId?: string) {
     return this.write('calendar.run', d => d, c => c.calendarRun(id, date, runId), r => {

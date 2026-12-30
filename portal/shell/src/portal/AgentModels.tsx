@@ -1,6 +1,7 @@
 import { Avatar } from './AgentList';
 import { useEffect, useRef, useState } from 'react';
 import type { PortalClient } from './portal-client';
+import { readableModel } from './model-names';
 import { isDefiniteRefusal, portalMessage, toPortalError } from './portal-protocol';
 import type { AgentModels as ModelList, AgentModelPair, AgentModelSet, AgentModelClear, Catalog, Hello } from './portal-protocol';
 
@@ -106,8 +107,9 @@ export function AgentModels({ client, catalog, hello }: { client: PortalClient; 
   function modelName(pair: AgentModelPair) {
     const provider = data?.choices.find(row => row.backend === pair.backend);
     const choice = provider?.choices?.find(row => row.model === pair.model);
-    const name = choice?.label && choice.label !== pair.model ? `${choice.label} (${pair.model})` : pair.model;
-    return `${provider?.provider_label || provider?.label || pair.backend} / ${name}`;
+    const label = choice?.label || pair.model;
+    const slug = label.toLowerCase().startsWith(pair.model.toLowerCase()) ? '' : ` (${pair.model})`;
+    return `${provider?.provider_label || provider?.label || pair.backend} / ${readableModel(label)}${slug}`;
   }
   return <section className="set-card" aria-label="Agents">
     <h3>Agents</h3>
@@ -123,19 +125,21 @@ export function AgentModels({ client, catalog, hello }: { client: PortalClient; 
         const listed = data!.choices.some(provider => provider.backend === chosen.backend && provider.choices?.some(choice => choice.model === chosen.model));
         return <li key={agent.id} aria-busy={saving === agent.id}>
           <Avatar agent={{key:agent.id,name:agent.label}} size={30}/> <strong>{agent.label}</strong>
-          <p className="how">{modelName(chosen)}</p>
-          <p className="how">{agent.source === 'agent' ? 'Chosen for this agent' : 'Lane default'}</p>
-          {!agent.runnable && agent.reason && <p className="how">{agent.reason}</p>}
+          {chosen.backend === null ? <p className="how">No model connected yet</p> : <>
+            <p className="how">{modelName(chosen)}</p>
+            <p className="how">{agent.source === 'agent' ? 'Chosen for this agent' : 'Uses the default model'}</p>
+            {!agent.runnable && agent.reason && <p className="how">{agent.reason}</p>}
+          </>}
           <label className="how" htmlFor={`agent-model-${agent.id}`}>Model for {agent.label}</label>
           <select id={`agent-model-${agent.id}`} value={value} disabled={busy || !!pending} onChange={event => choose(agent.id, event.target.value)}>
-            <option value="">Use the lane default</option>
+            <option value="">Use the default model</option>
             {agent.assignment && !listed && <option value={value} disabled>{modelName(agent.assignment)}. {agent.reason || 'This model is not in the current list.'}</option>}
             {data!.choices.map(provider => <optgroup key={provider.backend} label={provider.provider_label || provider.label || provider.backend}>
               {(provider.choices ?? []).map(choice => {
                 const unavailable = !provider.available || choice.available === false;
                 const reason = choice.reason || provider.reason || provider.unavailable_reason || 'This model is unavailable.';
                 return <option key={choice.model} value={pairKey({ backend: provider.backend, model: choice.model })} disabled={unavailable}>
-                  {choice.label || choice.model}{unavailable ? `. ${reason}` : ''}
+                  {readableModel(choice.label || choice.model)}{unavailable ? `. ${reason}` : ''}
                 </option>;
               })}
             </optgroup>)}

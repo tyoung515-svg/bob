@@ -114,6 +114,7 @@ const button = label => [...document.querySelectorAll('button')].find(node =>
   node.textContent.trim() === label || node.getAttribute('aria-label') === label);
 const picker = () => document.getElementById('portal-chat-model');
 const effort = () => document.getElementById('portal-chat-effort');
+const { readableModel: shown } = require('../src/portal/model-names.ts');
 const currentModel = () => picker().selectedOptions[0].textContent;
 const status = () => document.querySelector('.effort-status')?.textContent;
 const reads = () => calls.filter(call => call.cmd === get);
@@ -184,7 +185,7 @@ async function modelFlow(experience) {
   reset();
   await mount(experience);
   assert.equal(picker().labels[0].querySelector('span').textContent, 'Model');
-  assert.equal(currentModel(), choices[1].label + ' · default');
+  assert.equal(currentModel(), shown(choices[1].label) + ' · default');
   assert.equal(effort().value, 'high');
   const unavailable = [...picker().options].find(option => option.value === selectModel(down));
   assert.ok(unavailable.disabled);
@@ -193,7 +194,7 @@ async function modelFlow(experience) {
 
   await pick(selectModel(claude), experience === 'pro' ? 'portal-model' : undefined);
   assert.equal(JSON.stringify(writes().at(-1).args.patch), '{"model":{"backend":"claude_code","model":"opus"}}');
-  assert.equal(currentModel(), choices[0].label);
+  assert.equal(currentModel(), shown(choices[0].label));
   assert.equal(effort().value, 'medium');
   assert.deepEqual([...effort().options].map(option => option.textContent), ['Default', 'Low', 'Medium', 'High', 'Extra high']);
   if (experience === 'pro') {
@@ -208,13 +209,13 @@ async function modelFlow(experience) {
 
   await pick('');
   assert.equal(JSON.stringify(writes().at(-1).args.patch), '{"model":null}');
-  assert.equal(currentModel(), choices[1].label + ' · default');
+  assert.equal(currentModel(), shown(choices[1].label) + ' · default');
   assert.equal(effort().value, 'high');
   stored.set(session.id, claude);
   let count = reads().length;
   await flush(() => window.dispatchEvent(new Event('focus')));
   assert.equal(reads().length, count + 1);
-  assert.equal(currentModel(), choices[0].label);
+  assert.equal(currentModel(), shown(choices[0].label));
   assert.equal(effort().value, 'medium');
   count = reads().length;
   await flush(() => button('Refresh models').click());
@@ -225,13 +226,13 @@ async function modelFlow(experience) {
   await pick(selectModel(gpt));
   assert.equal(reads().length, count + 1);
   assert.equal(status(), 'Changed elsewhere; showing the current setting.');
-  assert.equal(currentModel(), choices[1].label);
+  assert.equal(currentModel(), shown(choices[1].label));
   failure = 'invalid_pin';
   count = reads().length;
   await pick(selectModel(claude));
   assert.equal(reads().length, count);
   assert.equal(status(), 'Could not change model. Opus is no longer offered.');
-  assert.equal(currentModel(), choices[1].label);
+  assert.equal(currentModel(), shown(choices[1].label));
   failure = null;
   await pick(selectModel(claude));
   await type('Use the stored model');

@@ -34,7 +34,11 @@ pub struct Request {
     pub conversation_id: String,
     pub credential_epoch: i64,
 }
-/// FB F3: field shapes for the paged read, search and edit (the core validates the same).
+/// Every step Bob may ask of this PC. The last three exist only over a connection to a server.
+const OPERATIONS: &[&str] = &["pc.run", "pc.read", "pc.write", "pc.list", "pc.open", "pc.info", "pc.local", "pc.search", "pc.edit",
+    "pc.window", "pc.app", "pc.files"];
+
+/// Field shapes of the steps (the core validates the same).
 fn args_ok(op: &str, a: &Value) -> bool {
     let Some(o) = a.as_object() else { return false };
     let text = |k: &str| o.get(k).is_some_and(|v| v.is_string());
@@ -45,14 +49,23 @@ fn args_ok(op: &str, a: &Value) -> bool {
         "pc.read" => allowed(&["path", "offset", "limit"]) && text("path")
             && opt("offset", &int(1, u32::MAX as u64)) && opt("limit", &int(1, 2000)),
         "pc.search" => allowed(&["path", "pattern", "literal", "glob", "mode", "context", "case_insensitive", "offset", "limit"])
-            && text("path") && o["pattern"].as_str().is_some_and(|p| !p.is_empty() && p.len() <= 1000)
+            && text("path") && a["pattern"].as_str().is_some_and(|p| !p.is_empty() && p.len() <= 1000)
             && opt("literal", &|v| v.is_boolean()) && opt("case_insensitive", &|v| v.is_boolean())
             && opt("glob", &|v| v.as_str().is_some_and(|g| !g.is_empty() && g.len() <= 200))
             && opt("mode", &|v| matches!(v.as_str(), Some("content" | "files" | "count")))
             && opt("context", &int(0, 5)) && opt("offset", &int(0, u32::MAX as u64)) && opt("limit", &int(1, 2000)),
-        "pc.edit" => allowed(&["path", "old", "new", "replace_all"]) && text("path")
-            && o["old"].as_str().is_some_and(|s| !s.is_empty()) && text("new")
-            && opt("replace_all", &|v| v.is_boolean()),
+        "pc.edit" => {
+            let one = |e: &Value| e["old"].as_str().is_some_and(|s| !s.is_empty()) && e["new"].is_string() && (e["replace_all"].is_null() || e["replace_all"].is_boolean());
+            text("path") && match o.get("edits") {
+                None => allowed(&["path", "old", "new", "replace_all"]) && one(a),
+                Some(list) => allowed(&["path", "edits"]) && list.as_array().is_some_and(|l| (1..=crate::pc_text::MANY).contains(&l.len()) && l.iter().all(|e|
+                    e.as_object().is_some_and(|e| e.keys().all(|k| matches!(k.as_str(), "old" | "new" | "replace_all"))) && one(e))),
+            }
+        }
+        "pc.files" => allowed(&["action", "paths", "list", "to", "name"]) && text("action") && opt("list", &|v| v.is_string()) && opt("to", &|v| v.is_string())
+            && opt("name", &|v| v.is_string()) && opt("paths", &|v| v.as_array().is_some_and(|a| a.len() <= 200 && a.iter().all(Value::is_string))),
+        "pc.app" => allowed(&["action", "name", "id"]) && match a["action"].as_str() { Some("open") => text("name"), Some("close") => text("id"), _ => false },
+        "pc.window" => match a["action"].as_str() { Some("show") => text("page"), Some("close") => true, _ => false },
         _ => true,
     }
 }
@@ -60,7 +73,7 @@ impl Request {
     fn key(&self) -> String {
         TaskBinding::from(self).key()
     }
-    fn validate(&self) -> bool {
+    pub(crate) fn validate(&self) -> bool {
         let id = |s: &str| s.len() == 32 && s.bytes().all(|c| c.is_ascii_hexdigit());
         let label = |s: &str| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control);
         id(&self.id)
@@ -74,11 +87,7 @@ impl Request {
             && self.expires_at.is_finite()
             && self.args_sha256
                 == digest(&serde_json::to_vec(&json!([self.operation, self.args])).unwrap())
-            && matches!(
-                self.operation.as_str(),
-                "pc.run" | "pc.read" | "pc.write" | "pc.list" | "pc.open" | "pc.info" | "pc.local"
-                    | "pc.search" | "pc.edit"
-            )
+            && OPERATIONS.contains(&self.operation.as_str())
             && self.args.as_object().is_some_and(|o| o.len() <= if self.operation == "pc.search" { 9 } else { 5 })
             && args_ok(&self.operation, &self.args)
             && (self.operation != "pc.info" || self.args.as_object().is_some_and(|o| o.is_empty()))
@@ -89,13 +98,13 @@ impl Request {
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
-enum PhoneChannel {
+pub(crate) enum PhoneChannel {
     Telegram,
     Discord,
     App,
 }
 impl PhoneChannel {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Telegram => "Telegram",
             Self::Discord => "Discord",
@@ -105,22 +114,25 @@ impl PhoneChannel {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
-struct PhoneOrigin {
-    channel: PhoneChannel,
-    decided_at: f64,
+pub(crate) struct PhoneOrigin {
+    pub(crate) channel: PhoneChannel,
+    pub(crate) decided_at: f64,
 }
 
 #[derive(Clone, Debug, Deserialize)]
-struct PhoneDecision {
+pub(crate) struct PhoneDecision {
     decision: String,
     principal: String,
     account_id_stated: String,
+    /// What the phone showed when it was answered: the reason, the place and the folder.
+    #[serde(default)]
+    shown: Option<Value>,
     #[serde(flatten)]
     origin: PhoneOrigin,
 }
 
 #[derive(Clone, Debug, Deserialize)]
-struct DecisionRecord {
+pub(crate) struct DecisionRecord {
     id: String,
     task_id: String,
     args_sha256: String,
@@ -138,7 +150,7 @@ impl DecisionRecord {
         hex(&self.id, 32)
             && hex(&self.task_id, 32)
             && hex(&self.args_sha256, 64)
-            && matches!(self.operation.as_str(), "pc.run" | "pc.read" | "pc.write" | "pc.list" | "pc.open" | "pc.info" | "pc.local" | "pc.search" | "pc.edit")
+            && OPERATIONS.contains(&self.operation.as_str())
             && uuid::Uuid::parse_str(&self.conversation_id).is_ok()
             && label(&self.agent)
             && label(&self.phone_decision.principal)
@@ -148,10 +160,12 @@ impl DecisionRecord {
             && self.phone_decision.origin.decided_at <= self.expires_at
             && matches!(
                 (self.state.as_str(), self.phone_decision.decision.as_str()),
-                ("pending", "allow_once") | ("denied", "deny")
+                ("pending", "allow_once" | "allow_chat" | "allow_folder") | ("denied", "deny")
             )
     }
 
+    pub(crate) fn answer(&self) -> &str { &self.phone_decision.decision }
+    pub(crate) fn shown(&self) -> Option<&Value> { self.phone_decision.shown.as_ref() }
     fn matches(&self, r: &Request) -> bool {
         self.id == r.id
             && self.task_id == r.task_id
@@ -164,9 +178,11 @@ impl DecisionRecord {
 }
 
 #[derive(Clone, Copy)]
-enum Decision<'a> {
+pub(crate) enum Decision<'a> {
     AllowOnce,
     AllowTask,
+    /// Allow, and remember the folder: for this chat (false) or always (true).
+    AllowWide(bool),
     Deny,
     Automatic,
     PhoneOnce(&'a DecisionRecord),
@@ -176,6 +192,8 @@ impl Decision<'_> {
         match self {
             Self::AllowOnce => "allow_once",
             Self::AllowTask => "allow_task",
+            Self::AllowWide(false) => "allow_chat",
+            Self::AllowWide(true) => "allow_folder",
             Self::Deny => "deny",
             Self::Automatic => "automatic",
             Self::PhoneOnce(_) => "phone_once",
@@ -317,7 +335,7 @@ struct GrantOrigin {
 }
 
 #[derive(Default)]
-struct ModeSync {
+pub(crate) struct ModeSync {
     session: OnceLock<String>,
     revisions: HashMap<String, u64>,
     recent: HashMap<String, (u64, PathBuf)>,
@@ -334,13 +352,13 @@ impl ModeSync {
         self.revisions.get(conversation).copied().unwrap_or(0)
     }
 
-    fn bump(&mut self, conversation: &str) {
+    pub(crate) fn bump(&mut self, conversation: &str) {
         *self.revisions.entry(conversation.into()).or_default() += 1;
     }
 }
 
 impl Host {
-    fn mode_report(&self, enabled: bool) -> Value {
+    pub(crate) fn mode_report(&self, enabled: bool) -> Value {
         let active = self.grants.values().filter(|grant| {
             grant.active(now()) && grant.task.owner_assistant()
                 && self.phone_scope.as_deref() == Some(grant.task.scope().as_str())
@@ -367,13 +385,20 @@ impl Host {
             }));
         }
         // Prefer older bounded records only after live grants and recent native choices.
-        let conversations: serde_json::Map<_, _> = conversations.into_iter().take(50).collect();
+        // Before Bob has said who is signed in, nobody can tell whose chats these are: he refuses such a list.
+        let conversations: serde_json::Map<_, _> = conversations.into_iter().take(if self.phone_scope.is_some() { 50 } else { 0 }).collect();
         let acks: HashMap<_, _> = self.mode_sync.acknowledgements.iter().take(50).collect();
         json!({"session": self.mode_sync.session(), "enabled": enabled,
                "conversations": conversations, "acks": acks, "scope": self.phone_scope})
     }
 
     fn remove_phone_grants(&mut self, ids: Option<&[Value]>) {
+        if ids.is_none() {
+            // Phone decisions are off: Yolo that a phone switched on ends with them.
+            if let Some(link) = self.link.as_mut().filter(|l| l.yolo.as_ref().is_some_and(|y| y.from.is_some())) {
+                link.yolo = None;
+            }
+        }
         self.grants.retain(|_, grant| !grant.origin.as_ref().is_some_and(|origin| {
             ids.is_none_or(|ids| ids.iter().any(|id| id == &origin.id))
         }));
@@ -422,6 +447,9 @@ impl Host {
             || decision.native_revision != self.mode_sync.revision(&task.conversation_id)
         {
             return false;
+        }
+        if self.link.is_some() {
+            return self.link_phone_mode(task.conversation_id.clone(), decision.mode(), decision.origin.channel, &decision.id);
         }
         if let Some(Some(mode)) = decision.mode() {
             let origin = GrantOrigin {
@@ -479,58 +507,79 @@ impl Grant {
         tick < self.until && Instant::now() < self.deadline
     }
 }
+/// The time by Bob's clock: over a server connection receipts are checked against it, and two
+/// computers never agree to the second.
 fn unix_time() -> Duration {
-    SystemTime::now()
+    let local = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
+        .unwrap_or_default();
+    match crate::pc_link::clock_ms() {
+        ahead if ahead >= 0 => local + Duration::from_millis(ahead as u64),
+        behind => local.saturating_sub(Duration::from_millis(behind.unsigned_abs())),
+    }
 }
 fn display_folder(path: &Path) -> String {
     let value = path.to_string_lossy();
     value.strip_prefix(r"\\?\").unwrap_or(&value).to_owned()
 }
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     unix_time().as_secs()
 }
+pub(crate) fn exact_time() -> f64 {
+    unix_time().as_secs_f64()
+}
 #[derive(Default)]
-struct Host {
-    pending: HashMap<String, Request>,
+pub(crate) struct Host {
+    /// Work over a server connection (pc_link.rs). None on "Bob on this PC" and when switched off.
+    pub(crate) link: Option<crate::pc_link::Live>,
+    pub(crate) pending: HashMap<String, Request>,
     grants: HashMap<String, Grant>,
-    ended: HashSet<String>,
+    pub(crate) ended: HashSet<String>,
     tainted: HashSet<String>,
-    running: HashMap<String, (String, Arc<AtomicBool>)>,
-    outcomes: HashMap<String, Value>,
-    phone_cards: HashMap<String, (PhoneOrigin, Option<String>)>,
+    pub(crate) running: HashMap<String, (String, Arc<AtomicBool>)>,
+    pub(crate) outcomes: HashMap<String, Value>,
+    pub(crate) phone_cards: HashMap<String, (PhoneOrigin, Option<String>)>,
     phone_review: HashMap<String, String>,
-    phone_pickup: HashSet<String>,
-    mode_sync: ModeSync,
+    pub(crate) phone_pickup: HashSet<String>,
+    pub(crate) mode_sync: ModeSync,
     phone_grant_running: HashMap<String, String>,
     receipt_authorization: bool,
-    phone_scope: Option<String>,
+    pub(crate) phone_scope: Option<String>,
     phone_outcome_scopes: HashMap<String, String>,
     /// The server's plain descriptions, by request ID. Shown only, never part of a decision.
-    request_about: Value,
+    pub(crate) request_about: Value,
     mode_about: Value,
-    session_generation: u64,
-    signer: Option<Signer>,
+    pub(crate) session_generation: u64,
+    pub(crate) signer: Option<Signer>,
     recovered_scopes: HashSet<String>,
+    /// Over a server connection: when each running step began, results Bob does not have yet (tries,
+    /// not before), changes the owner took back, steps that cannot run here, programs left by a crash.
+    pub(crate) started: HashMap<String, f64>,
+    pub(crate) unsent: HashMap<String, (u32, u64)>,
+    pub(crate) undone: HashMap<String, f64>,
+    pub(crate) refused: HashMap<String, String>,
+    pub(crate) left_running: Vec<Value>,
 }
 static HOST: OnceLock<Mutex<Host>> = OnceLock::new();
 static SIGNER_INIT: Mutex<()> = Mutex::new(());
-fn host() -> &'static Mutex<Host> {
+pub(crate) fn host() -> &'static Mutex<Host> {
     HOST.get_or_init(|| Mutex::new(Host::default()))
 }
-fn directory() -> PathBuf {
+pub(crate) fn directory() -> PathBuf {
     crate::portal::data_root().join("pc-receipts")
 }
-fn save(path: &Path, value: &Value) -> Result<(), String> {
+pub(crate) fn save(path: &Path, value: &Value) -> Result<(), String> {
     fs::create_dir_all(path.parent().ok_or("Missing receipt directory")?)
         .map_err(|_| "Cannot create native receipt directory")?;
     let temp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-    let mut file = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&temp)
-        .map_err(|_| "Cannot create native receipt")?;
+    let mut options = fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temp).map_err(|_| "Cannot create native receipt")?;
     file.write_all(&serde_json::to_vec_pretty(value).map_err(|_| "Invalid native receipt")?)
         .and_then(|_| file.sync_all())
         .map_err(|_| "Cannot persist native receipt")?;
@@ -560,24 +609,43 @@ fn save(path: &Path, value: &Value) -> Result<(), String> {
     fs::rename(temp, path).map_err(|_| "Cannot commit native receipt")?;
     Ok(())
 }
-fn settings_path() -> PathBuf {
+pub(crate) fn settings_path() -> PathBuf {
     crate::portal::data_root().join("pc-settings.json")
+}
+
+/// The settings as this run of Bob knows them. The file lies where a command of an agent can write
+/// too, so it is read once, at the start, and from then on only written.
+static SETTINGS: Mutex<Option<Value>> = Mutex::new(None);
+pub(crate) fn read_settings(path: &Path) -> Value {
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!({}),
+        Err(_) => Value::Null,
+    }
+}
+pub(crate) fn settings(path: &Path) -> Value {
+    if path != settings_path() { return read_settings(path); }
+    match SETTINGS.lock() {
+        Ok(mut kept) => kept.get_or_insert_with(|| crate::pc_link::checked_settings(read_settings(path))).clone(),
+        Err(_) => Value::Null,
+    }
+}
+/// Change one entry of the settings file and keep the others.
+pub(crate) fn merge_settings(path: &Path, key: &str, value: Value) -> Result<(), String> {
+    let mut all = Some(settings(path)).filter(Value::is_object).unwrap_or_else(|| json!({}));
+    all[key] = value;
+    all["seal"] = json!(crate::pc_link::seal(&all));
+    save(path, &all)?;
+    if path == settings_path() { if let Ok(mut kept) = SETTINGS.lock() { *kept = Some(all); } }
+    Ok(())
 }
 
 fn phone_scope(lane: &str, owner: &str, epoch: i64) -> String {
     json!([lane, owner, epoch]).to_string()
 }
 
-fn phone_approvals_enabled(path: &Path) -> bool {
-    match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
-            .ok()
-            .filter(Value::is_object)
-            .is_some_and(|settings| {
-                settings.get("phone_approvals").map_or(true, |value| value == true)
-            }),
-        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-    }
+pub(crate) fn phone_approvals_enabled(path: &Path) -> bool {
+    settings(path).as_object().is_some_and(|all| all.get("phone_approvals").map_or(true, |value| value == true))
 }
 
 fn signed(
@@ -634,6 +702,9 @@ impl Host {
     }
 
     fn phone_root(&self, r: &Request) -> Result<PathBuf, String> {
+        if let Some(link) = &self.link {
+            return link.phone_may(r);
+        }
         if r.operation == "pc.info" || r.operation == "pc.local" {
             return pc_policy::protected(&r.operation, &r.args, None)
                 .map_or_else(|| Ok(PathBuf::new()), |reason| Err(reason.into()));
@@ -687,6 +758,9 @@ impl Host {
         }
     }
     fn automatic(&self, r: &Request, tick: u64) -> bool {
+        if let Some(link) = &self.link {
+            return !self.ended.contains(&r.task_id) && link.free(r);
+        }
         if self.ended.contains(&r.task_id) || self.tainted.contains(&r.task_id) {
             return false;
         }
@@ -775,6 +849,8 @@ impl Host {
 }
 pub(crate) fn revoke_all() {
     if let Ok(mut h) = host().lock() {
+        // Over a server connection locking the window stops nobody; see pc_link::stop and end_yolo.
+        if h.link.is_some() { return; }
         for (_, cancel) in h.running.values() {
             cancel.store(true, Ordering::SeqCst);
         }
@@ -788,6 +864,7 @@ pub(crate) fn revoke_all() {
     }
 }
 pub(crate) fn revoke_conversation(conversation: &str) {
+    if crate::pc_link::is_on() { return crate::pc_link::stop(Some(conversation)); }
     if let Ok(mut h) = host().lock() {
         h.mode_sync.bump(conversation);
         let tasks: HashSet<_> = h.pending.values()
@@ -800,13 +877,15 @@ pub(crate) fn revoke_conversation(conversation: &str) {
         }
     }
 }
-fn native_action(
+pub(crate) fn native_action(
     state: &crate::portal::PortalState,
     id: &str,
     decision: Decision<'_>,
     root_override: Option<&str>,
 ) -> Result<Value, String> {
-    crate::portal::local_model_lane()?;
+    let link = crate::pc_link::is_on();
+    if crate::pc_link::closing() { return Err("Bob is closing.".into()); }
+    if link { crate::pc_link::ready_to_act()?; } else { crate::portal::local_model_lane()?; }
     {
         let h = host().lock().map_err(|_| "Native PC state is busy")?;
         let r = h.pending.get(id).ok_or("PC request is no longer pending")?;
@@ -815,7 +894,7 @@ fn native_action(
         }
     }
     // Enrollment may wait for WSL; never hold the grant/cancellation mutex then.
-    {
+    if !link {
         let _initializing = SIGNER_INIT
             .lock()
             .map_err(|_| "Native signer initialization failed")?;
@@ -831,10 +910,15 @@ fn native_action(
         }
     }
     perform_action(host(), &directory(), id, decision, root_override,
-        |op, frame| state.pc_call(op, frame, true))
+        |op, frame| {
+            // Only the Bob that asked hears what became of it.
+            if link { crate::pc_link::ready_to_act()?; }
+            let _turn = link.then(crate::pc_link::turn);
+            state.pc_call(op, frame, true)
+        })
 }
 
-fn perform_action(
+pub(crate) fn perform_action(
     host: &Mutex<Host>,
     receipts: &Path,
     id: &str,
@@ -842,7 +926,12 @@ fn perform_action(
     root_override: Option<&str>,
     call: impl Fn(&str, Value) -> Result<Value, String>,
 ) -> Result<Value, String> {
-    let (r, root, cancel, claim, authority) = {
+    // Read before the state is locked: a long command must not hold up Stop.
+    let look = host.lock().map_err(|_| "Native PC state is busy")
+        .map(|h| h.link.clone().zip(h.pending.get(id).cloned()))?;
+    let server = look.as_ref().map(|(link, _)| crate::pc_link::server_mark(&link.saved));
+    let fresh = look.map(|(link, r)| link.judge(&r));
+    let (r, root, args, cancel, claim, authority, _signal) = {
         let mut h = host.lock().map_err(|_| "Native PC state is busy")?;
         let r = h
             .pending
@@ -860,7 +949,15 @@ fn perform_action(
         {
             return Err("A native approval is required".into());
         }
-        let root = if let Decision::PhoneOnce(record) = decision {
+        if let Decision::PhoneOnce(record) = decision {
+            if !h.mode_sync.enabled || !h.phone_eligible(&r, record, receipts) {
+                return Err("This phone approval no longer matches an active PC request.".into());
+            }
+        }
+        let verdict = h.link_answer(&r, decision, receipts, fresh)?;
+        let root = if let Some(verdict) = &verdict {
+            verdict.root.clone()
+        } else if let Decision::PhoneOnce(record) = decision {
             if !h.mode_sync.enabled || !h.phone_eligible(&r, record, receipts) {
                 return Err("This phone approval no longer matches an active PC request.".into());
             }
@@ -878,7 +975,7 @@ fn perform_action(
                 .map(|g| g.root.clone())
                 .ok_or("Choose the task folder in the native card")?
         };
-        if r.operation != "pc.info" && r.operation != "pc.local" && !root.is_dir() {
+        if verdict.is_none() && r.operation != "pc.info" && r.operation != "pc.local" && !root.is_dir() {
             return Err("Choose an existing task folder".into());
         }
         let path = receipts.join(format!("{}.json", r.id));
@@ -892,8 +989,13 @@ fn perform_action(
         let claim = signed(&h, "pc.claim", &r, None, decision)?;
         let mut authority = json!({"decision":decision.name(),"decided_at_ms":unix_time().as_millis() as u64,"mode":h.grants.get(&r.key()).filter(|g|g.active(now())).map(|g|g.mode).unwrap_or(Mode::Approve),
             "grant_until":h.grants.get(&r.key()).map(|g|g.until),"agent":r.agent,"task_id":r.task_id,"task_folder":root});
+        if let Some(link) = &h.link {
+            use crate::pc_link::LinkMode;
+            authority["mode"] = json!(match link.mode() { LinkMode::Ask => Mode::Approve, LinkMode::Auto => Mode::Auto, LinkMode::Yolo => Mode::Yolo });
+        }
         if let Decision::PhoneOnce(record) = decision {
             authority["channel"] = json!(record.phone_decision.origin.channel);
+            authority["answer"] = json!(record.answer());
             authority["decided_at"] = json!(record.phone_decision.origin.decided_at);
             authority["decided_at_ms"] = json!((record.phone_decision.origin.decided_at * 1000.0) as u64);
         }
@@ -903,10 +1005,12 @@ fn perform_action(
             }
         }
         let cancel = Arc::new(AtomicBool::new(false));
+        let signal = crate::pc_link::signal(host, &r, &cancel);
         save(
             &path,
-            &json!({"request":r,"authorization":authority,"status":"unknown","stage":"claiming","time":now(),"note":"Crash or lost reply never authorizes replay"}),
+            &json!({"request":r,"authorization":authority,"status":"unknown","stage":"claiming","server":server,"time":now(),"time_ms":(exact_time() * 1000.0) as u64,"note":"Crash or lost reply never authorizes replay"}),
         )?;
+        h.started.insert(id.into(), exact_time());
         h.running
             .insert(id.into(), (r.task_id.clone(), cancel.clone()));
         if let Some(grant_id) = claim["payload"]["grant_decision_id"].as_str() {
@@ -931,7 +1035,8 @@ fn perform_action(
                 grant.actions.insert(action_key(&r));
             }
         }
-        (r, root, cancel, claim, authority)
+        let args = verdict.map(|v| match v.error { None => Ok(v.args), Some(why) => Err((why, v.more)) });
+        (r, root, args, cancel, claim, authority, signal)
     };
     let claim_result = call("pc.claim", claim.clone());
     // WSL reply latency cannot extend a host grant. Recheck after the signed
@@ -941,8 +1046,11 @@ fn perform_action(
             .lock()
             .map(|h| h.automatic(&r, now()))
             .unwrap_or(false);
-    let mut result = if !matches!(claim_result,Ok(ref v) if v["claimed"]==true&&v["request_id"]==r.id)
+    let claimed = matches!(claim_result,Ok(ref v) if v["claimed"]==true&&v["request_id"]==r.id);
+    let mut result = if !claimed && server.is_some()
     {
+        json!({"status":"failed","exit_code":null,"reason":"Bob did not confirm this step (the line was cut, or its task had ended), so nothing ran on this PC."})
+    } else if !claimed {
         json!({"status":"unknown","reason":"Native claim was not established. No PC action was dispatched; inspect the queue before proposing another action."})
     } else if r.expires_at <= unix_time().as_secs_f64() {
         json!({"status":"expired","reason":"The request expired before execution"})
@@ -951,12 +1059,19 @@ fn perform_action(
     } else if !automatic_current {
         json!({"status":"expired","reason":"The native PC grant ended before dispatch. Request a fresh native grant."})
     } else if matches!(decision, Decision::Deny) {
-        json!({"status":"denied","reason":"Denied in the native Windows app"})
-    } else if r.operation == "pc.edit" && edit_changed_since_card(&r) {
+        json!({"status":"denied","reason":"The owner said no in the PC app"})
+    } else if let Some(Err((why, more))) = &args {
+        let mut answer = json!({"status":"failed","exit_code":null,"reason":why});
+        for (key, value) in more.as_object().into_iter().flatten() { answer[key] = value.clone(); }
+        answer
+    } else if r.operation == "pc.edit" && edit_changed_since_card(&r, args.as_ref().and_then(|a| a.as_ref().ok()).unwrap_or(&r.args)) {
         json!({"status":"failed","exit_code":null,
                "reason":"preimage_conflict: the file changed after the approval card was shown. Read it again and request the edit again."})
     } else {
-        crate::pc_execute::execute(&r.id, &r.operation, &r.args, &root, receipts, cancel)
+        match &args {
+            Some(Ok(args)) => crate::pc_link::execute(&r, args, &root, receipts, cancel),
+            _ => crate::pc_execute::execute(&r.id, &r.operation, &r.args, &root, receipts, cancel),
+        }
     };
     result["agent"] = json!(r.agent);
     result["operation"] = json!(r.operation);
@@ -968,9 +1083,10 @@ fn perform_action(
     let frame = {
         let mut h = host.lock().map_err(|_| "Native PC state unavailable")?;
         h.running.remove(&r.id);
+        h.started.remove(&r.id);
         h.phone_grant_running.remove(&r.id);
-        if result["status"] == "unknown"
-            || result["reason"]
+        if h.link.is_none() && result["status"] == "unknown"
+            || h.link.is_none() && result["reason"]
                 .as_str()
                 .is_some_and(|s| s.starts_with("preimage_conflict"))
         {
@@ -979,47 +1095,101 @@ fn perform_action(
                 h.grants.remove(&r.key());
             }
         }
-        let mut wire = result.clone();
-        if serde_json::to_vec(&wire)
-            .map_err(|_| "Invalid native output")?
-            .len()
-            > 128 * 1024
-        {
-            if let Some(content) = wire["content"].as_str() {
-                wire["content"] = json!(content.chars().take(8192).collect::<String>());
-            }
-            if let Some(entries) = wire["entries"].as_array() {
-                wire["entries"] = json!(entries.iter().take(100).cloned().collect::<Vec<_>>());
-            }
-            wire["truncated_for_broker"] = json!(true);
-            wire["full_native_receipt"] = json!(path);
+        if let Some(why) = (server.is_some() && result["status"] == "stopped").then(|| crate::pc_link::ended_by(&h)).flatten() { result["reason"] = json!(why); }
+        if let Some(link) = h.link.as_mut().filter(|_| result["status"] == "done") {
+            let place = args.as_ref().and_then(|a| a.as_ref().ok())
+                .and_then(|a| a[if r.operation == "pc.run" { "cwd" } else { "path" }].as_str()).map(PathBuf::from);
+            if let Some(workspace) = link.workspace(&r, place.as_deref()) { result["workspace"] = workspace; }
         }
-        let frame = signed(&h, "pc.receipt", &r, Some((wire, &authority)), decision)?;
+        let frame = signed(&h, "pc.receipt", &r, Some((for_broker(&result, &path), &authority)), decision)?;
         save(
             &path,
             &json!({"request":r,"authorization":authority,"decision":decision.name(),"task_folder":root,"claim":claim,"signed_receipt":frame,
-            "public_blob":crate::pc_sign::hex(&h.signer.as_ref().unwrap().public_blob),"result":result,"time":now()}),
+            "public_blob":crate::pc_sign::hex(&h.signer.as_ref().unwrap().public_blob),"result":result,"server":server,"time":now(),"time_ms":(exact_time() * 1000.0) as u64}),
         )?;
         result["receipt_path"] = json!(path);
         add_phone_outcome(&mut result, &authority);
         h.remember_phone_scope(&r, &result);
-        h.outcomes.insert(r.id.clone(), result.clone());
+        h.outcomes.insert(r.id.clone(), crate::pc_link::stamped(&result));
         frame
     };
-    if claim_result.is_ok() {
+    // The connection changed while the step ran: the other Bob gets nothing. The result waits in its file.
+    let ours = server.is_none() || host.lock().is_ok_and(|h| crate::pc_link::belongs_here(&h, server.as_deref()));
+    if !ours {
+        result["server_receipt_recorded"] = json!(false);
+        if let Ok(mut h) = host.lock() { h.outcomes.insert(r.id.clone(), crate::pc_link::stamped(&result)); }
+    } else if !claimed && server.is_some() {
+        // Bob may have taken the claim although his answer was lost: he hears both, "it cannot run
+        // here" for a step that still waits, and the result for one that he believes is running.
+        if let Ok(mut h) = host.lock() {
+            h.refused.insert(r.id.clone(), result["reason"].as_str().unwrap_or("").into());
+            h.unsent.insert(r.id.clone(), (0, 0));
+        }
+    } else if claim_result.is_ok() {
         let recorded = matches!(call("pc.receipt", frame),Ok(ref value) if value["recorded"]==true && value["request_id"]==r.id);
         result["server_receipt_recorded"] = json!(recorded);
+        if recorded && server.is_some() { crate::pc_link::amend(receipts, &r.id, |saved| saved["recorded"] = json!(true)); }
         if let Ok(mut h) = host.lock() {
-            h.outcomes.insert(r.id.clone(), result.clone());
+            // The line was cut meanwhile: it goes again with every check until Bob has it.
+            if !recorded && server.is_some() { h.unsent.insert(r.id.clone(), (0, 0)); }
+            h.outcomes.insert(r.id.clone(), crate::pc_link::stamped(&result));
         }
     }
     Ok(result)
 }
+/// A result small enough to send. The whole one stays on this PC.
+fn for_broker(result: &Value, path: &Path) -> Value {
+    let size = |value: &Value| serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len());
+    let mut wire = result.clone();
+    // Kept here for the person. Bob wrote and moved these files himself; of a command he hears the first names.
+    if let Some(all) = wire.as_object_mut() {
+        match all.get("operation").and_then(Value::as_str) {
+            Some("pc.run") => if let Some(rows) = all.get_mut("changed").and_then(Value::as_array_mut) { rows.truncate(20); },
+            other => {
+                if other == Some("pc.write") { all.remove("diff"); }
+                all.remove("changed");
+                all.remove("changed_total");
+            }
+        }
+    }
+    if size(&wire) <= 128 * 1024 { return wire; }
+    wire["truncated_for_broker"] = json!(true);
+    wire["full_native_receipt"] = json!(path);
+    if let Some(entries) = wire["entries"].as_array() {
+        wire["entries"] = json!(entries.iter().take(100).cloned().collect::<Vec<_>>());
+    }
+    for kept in [8192, 1024] {
+        for key in ["content", "stdout", "stderr", "diff"] {
+            if let Some(text) = wire[key].as_str().filter(|text| text.len() > kept) {
+                wire[key] = json!(text.chars().take(kept).collect::<String>());
+            }
+        }
+        if size(&wire) <= 128 * 1024 { return wire; }
+    }
+    if let Some(all) = wire.as_object_mut() {
+        all.retain(|key, value| matches!(key.as_str(), "status" | "exit_code" | "agent" | "operation" | "request_id" | "task_id" | "conversation_id" | "truncated_for_broker") || size(value) <= 2048);
+    }
+    wire
+}
+/// The receipt of an earlier step, signed with the key of this run.
+pub(crate) fn receipt_again(h: &Host, saved: &Value, receipts: &Path) -> Option<Value> {
+    if !crate::pc_link::belongs_here(h, saved["server"].as_str()) { return None; }
+    let r: Request = serde_json::from_value(saved["request"].clone()).ok()?;
+    let result = Some(&saved["result"]).filter(|result| result.is_object())?;
+    let path = receipts.join(format!("{}.json", r.id));
+    signed(h, "pc.receipt", &r, Some((for_broker(result, &path), &saved["authorization"])), Decision::AllowOnce).ok()
+}
 
+/// What a step was about, for the list: the command or the path, not the contents.
+fn named_args(r: &Request) -> Value {
+    r.args.as_object().map(|all| all.iter().filter(|(key, _)| !matches!(key.as_str(), "content" | "old" | "new" | "edits"))
+        .map(|(key, value)| (key.clone(), value.clone())).collect::<serde_json::Map<_, _>>()).map_or(Value::Null, Value::Object)
+}
 fn add_phone_outcome(result: &mut Value, authority: &Value) {
     if authority["decision"] == "phone_once" {
         if let Ok(origin) = serde_json::from_value::<PhoneOrigin>(authority.clone()) {
             result["phone_approval"] = json!(origin);
+            if authority["answer"].is_string() { result["phone_approval"]["answer"] = authority["answer"].clone(); }
         }
     }
 }
@@ -1050,7 +1220,7 @@ fn request_scope(r: &Request, value: &Value) -> bool {
         && value["credential_epoch"] == r.credential_epoch
 }
 
-fn apply_queue(
+pub(crate) fn apply_queue(
     h: &mut Host,
     value: &Value,
     receipts: &Path,
@@ -1061,13 +1231,16 @@ fn apply_queue(
         .filter(|v| v.len() <= 50)
         .ok_or("Invalid PC queue")?;
     let mut native_rows = HashMap::new();
+    let order: Vec<&str> = rows.iter().filter_map(|row| row["id"].as_str()).collect();
     for raw in rows {
-        let r: Request =
-            serde_json::from_value(raw.clone()).map_err(|_| "Invalid native PC request")?;
-        if !r.validate() || !request_scope(&r, value) {
-            return Err("PC identity binding is invalid".into());
+        let row = serde_json::from_value::<Request>(raw.clone()).ok();
+        match row {
+            // Another lane, owner or sign-in: nothing of this answer is for this PC.
+            Some(r) if r.validate() && !request_scope(&r, value) => return Err("PC identity binding is invalid".into()),
+            Some(r) if r.validate() => { native_rows.insert(r.id.clone(), r); }
+            // One damaged or oversized step harms only itself, and its agent hears of it at once.
+            _ => refuse_row(h, raw),
         }
-        native_rows.insert(r.id.clone(), r);
     }
     let incoming_scope = match (
         value["lane"].as_str(),
@@ -1129,6 +1302,8 @@ fn apply_queue(
                 result["conversation_id"] = json!(r.conversation_id);
                 result["task_id"] = json!(r.task_id);
                 result["time"] = saved["time"].clone();
+                if saved["time_ms"].is_u64() { result["time_ms"] = saved["time_ms"].clone(); }
+                result["request_args"] = named_args(&r);
                 add_phone_outcome(&mut result, &saved["authorization"]);
                 if !h.outcomes.contains_key(&r.id) {
                     h.remember_phone_scope(&r, &result);
@@ -1172,13 +1347,19 @@ fn apply_queue(
         }
     }
     for r in native_rows.values() {
-        if r.expires_at <= now() as f64
-            || h.ended.contains(&r.task_id)
-            || h.outcomes.contains_key(&r.id)
-        {
+        if r.expires_at <= now() as f64 || h.running.contains_key(&r.id) {
             continue;
         }
-        if h.running.contains_key(&r.id) {
+        if h.ended.contains(&r.task_id) {
+            // This work was ended here and Bob did not hear it: he is told again, and the step is over.
+            if let Some(link) = h.link.as_mut() { link.saved.ends.insert(r.task_id.clone()); }
+            continue;
+        }
+        if let Some(known) = h.outcomes.get(&r.id) {
+            if h.link.is_some() {
+                let why = known["reason"].as_str().unwrap_or("This step is over on the PC already.").to_owned();
+                h.refused.insert(r.id.clone(), why);
+            }
             continue;
         }
         let receipt = receipts.join(format!("{}.json", r.id));
@@ -1196,6 +1377,9 @@ fn apply_queue(
                 if outcome.get("phone_approval").is_none() {
                     h.grants.remove(&r.key());
                 }
+            }
+            if h.link.is_some() {
+                h.refused.insert(r.id.clone(), "Bob on this PC was closed when it wanted to start this step, so it was not started.".into());
             }
             h.outcomes.insert(r.id.clone(), outcome);
             continue;
@@ -1265,8 +1449,9 @@ fn apply_queue(
         }
         h.phone_cards.insert(r.id.clone(), (origin, reason));
     }
-    let automatic = native_rows
-        .values()
+    let automatic = order
+        .iter()
+        .filter_map(|id| native_rows.get(*id))
         .filter(|r| {
             h.pending.contains_key(&r.id)
                 && !h.phone_cards.contains_key(&r.id)
@@ -1280,6 +1465,22 @@ fn apply_queue(
     Ok((automatic, phone))
 }
 
+/// A step that this PC cannot read. Only its number is trusted, to answer it.
+fn refuse_row(h: &mut Host, raw: &Value) {
+    if let Some(id) = raw["id"].as_str().filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())) {
+        if h.link.is_some() { h.refused.insert(id.into(), "It was damaged on the way, or it is too large.".into()); }
+    }
+}
+
+type WriteSeen = Option<(Value, Option<String>)>;
+/// What a write would do now, worked out once per request.
+pub(crate) fn write_preview(r: &Request, args: &Value) -> WriteSeen {
+    static CACHE: OnceLock<Mutex<HashMap<String, WriteSeen>>> = OnceLock::new();
+    let mut map = CACHE.get_or_init(Default::default).lock().ok()?;
+    if map.len() > 64 { map.clear(); }
+    map.entry(r.id.clone()).or_insert_with(|| crate::pc_execute::write_preview(args)).clone()
+}
+
 /// Per request: the diff shown on the card and the file's sha256 when it was computed.
 type EditSeen = (Option<String>, Option<String>);
 fn edit_cache() -> &'static Mutex<HashMap<String, EditSeen>> {
@@ -1288,27 +1489,28 @@ fn edit_cache() -> &'static Mutex<HashMap<String, EditSeen>> {
 }
 
 /// The diff an edit would make now, computed once per request (the card is polled).
-fn edit_preview(r: &Request) -> Option<String> {
+pub(crate) fn edit_preview(r: &Request, args: &Value) -> Option<String> {
     let mut map = edit_cache().lock().ok()?;
     if map.len() > 64 {
         map.clear();
     }
     map.entry(r.id.clone())
-        .or_insert_with(|| (crate::pc_execute::edit_preview(&r.args), crate::pc_execute::file_digest(&r.args)))
+        .or_insert_with(|| (crate::pc_execute::edit_preview(args), crate::pc_execute::file_digest(args)))
         .0
         .clone()
 }
 
 /// An approved edit runs only on the file the owner saw on its card.
-fn edit_changed_since_card(r: &Request) -> bool {
+fn edit_changed_since_card(r: &Request, args: &Value) -> bool {
     let seen = edit_cache().lock().ok().and_then(|map| map.get(&r.id).map(|(_, digest)| digest.clone()));
     match seen {
-        Some(Some(digest)) => crate::pc_execute::file_digest(&r.args).as_deref() != Some(digest.as_str()),
+        Some(Some(digest)) => crate::pc_execute::file_digest(args).as_deref() != Some(digest.as_str()),
         _ => false,
     }
 }
 
 fn queue_view(h: &Host) -> Value {
+    if h.link.is_some() { return h.link_view(); }
     let mode_grants: Vec<_> = h.grants.values().filter(|grant| grant.active(now()) && grant.task.owner_assistant()
         && h.phone_scope.as_deref() == Some(grant.task.scope().as_str()))
         .map(|grant| json!({"conversation_id": grant.task.conversation_id, "mode": grant.mode,
@@ -1321,7 +1523,7 @@ fn queue_view(h: &Host) -> Value {
             card["phone_approval"] = json!({"channel":origin.channel,"decided_at":origin.decided_at,"review_reason":reason});
         }
         if r.operation == "pc.edit" && card["protected_reason"].is_null() {
-            card["preview"] = json!(edit_preview(r));
+            card["preview"] = json!(edit_preview(r, &r.args));
         }
         card
     }).collect();
@@ -1360,12 +1562,40 @@ struct PollStamp {
 }
 static LAST_POLL: Mutex<Option<PollStamp>> = Mutex::new(None);
 
+pub(crate) fn run_phone_decisions(state: &Arc<crate::portal::PortalState>, phone: Vec<DecisionRecord>) {
+    for record in phone {
+        let state = state.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let approval = native_action(&state, &record.id, Decision::PhoneOnce(&record), None);
+            state.pc_changed();
+            if let Ok(mut h) = host().lock() {
+                h.phone_pickup.remove(&record.id);
+                if approval.is_err() && !h.outcomes.contains_key(&record.id)
+                    && !h.running.contains_key(&record.id)
+                {
+                    if let Some(r) = h.pending.get(&record.id) {
+                        let reason = h.phone_root(r).err().or_else(|| approval.err().filter(|_| h.link.is_some())).unwrap_or_else(|| {
+                            "This PC could not prepare the step.".into()
+                        });
+                        h.phone_review.insert(record.id.clone(), reason.clone());
+                        h.phone_cards
+                            .insert(record.id, (record.phone_decision.origin, Some(reason)));
+                    }
+                }
+            }
+        });
+    }
+}
+
 fn poll(state: &Arc<crate::portal::PortalState>, background: bool) -> Result<Value, String> {
     let (automatic, phone) = {
         // Actions on this PC only exist when Bob runs on this PC. On a server connection there is
         // nothing to ask for, which is an empty list and not a failed check.
+        crate::pc_link::settle();
         if !crate::portal::connected_to_this_pc()? {
-            return Ok(json!({"requests": [], "outcomes": {}, "tasks": []}));
+            // Over a server connection its own loop does the work; this only shows the state.
+            let h = host().lock().map_err(|_| "Native PC state unavailable")?;
+            return Ok(if h.link.is_some() { h.link_view() } else { json!({"requests": [], "outcomes": {}, "tasks": []}) });
         }
         crate::portal::local_model_lane()?;
         let mut last = LAST_POLL
@@ -1430,27 +1660,7 @@ fn poll(state: &Arc<crate::portal::PortalState>, background: bool) -> Result<Val
         };
         jobs
     };
-    for record in phone {
-        let state = state.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            let approval = native_action(&state, &record.id, Decision::PhoneOnce(&record), None);
-            if let Ok(mut h) = host().lock() {
-                h.phone_pickup.remove(&record.id);
-                if approval.is_err() && !h.outcomes.contains_key(&record.id)
-                    && !h.running.contains_key(&record.id)
-                {
-                    if let Some(r) = h.pending.get(&record.id) {
-                        let reason = h.phone_root(r).err().unwrap_or_else(|| {
-                            "Windows could not prepare the native claim.".into()
-                        });
-                        h.phone_review.insert(record.id.clone(), reason.clone());
-                        h.phone_cards
-                            .insert(record.id, (record.phone_decision.origin, Some(reason)));
-                    }
-                }
-            }
-        });
-    }
+    run_phone_decisions(state, phone);
     let state = state.clone();
     let run_automatic = move || {
         for id in automatic {
@@ -1466,11 +1676,12 @@ fn poll(state: &Arc<crate::portal::PortalState>, background: bool) -> Result<Val
     Ok(queue_view(&h))
 }
 
-#[cfg(windows)]
 pub(crate) fn start_background_poll(
     state: Arc<crate::portal::PortalState>,
     closing: &'static AtomicBool,
 ) {
+    crate::pc_link::start(state.clone(), closing);
+    if cfg!(not(windows)) { return; }
     // The Windows webview may throttle timers while hidden. Share its poll
     // clock so a healthy foreground timer does not generate a second feed read.
     std::thread::spawn(move || {
@@ -1505,13 +1716,17 @@ pub async fn pc_decide(
     let decision = match decision.as_str() {
         "allow_once" => Decision::AllowOnce,
         "allow_task" => Decision::AllowTask,
+        "allow_chat" => Decision::AllowWide(false),
+        "allow_folder" => Decision::AllowWide(true),
         "deny" => Decision::Deny,
         "automatic" => Decision::Automatic,
         _ => return Err("Invalid native PC decision".into()),
     };
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        native_action(&state, &request_id, decision, Some(&task_folder))
+        let done = native_action(&state, &request_id, decision, Some(&task_folder));
+        if crate::pc_link::is_on() { crate::pc_link::look_again(); }
+        done
     })
     .await
     .map_err(|_| "PC action failed")?
@@ -1526,7 +1741,7 @@ pub fn pc_phone_approvals(
     let path = settings_path();
     if let Some(enabled) = enabled {
         let mut h = host().lock().map_err(|_| "Native PC state unavailable")?;
-        save(&path, &json!({"phone_approvals":enabled}))
+        merge_settings(&path, "phone_approvals", json!(enabled))
             .map_err(|_| "Could not save phone approvals on this PC.")?;
         if h.mode_sync.enabled != enabled {
             h.mode_sync.session.take();
@@ -1547,7 +1762,9 @@ pub fn pc_set_mode(
     yolo_acknowledged: bool,
 ) -> Result<Value, String> {
     crate::runtime::main_window(&window)?;
+    crate::pc_link::settle();
     let mut h = host().lock().map_err(|_| "Native PC state unavailable")?;
+    if h.link.is_some() { return Err("The mode for this PC is set in Settings, This PC.".into()); }
     let r = h
         .pending
         .get(&request_id)
@@ -1647,6 +1864,12 @@ mod tests {
             ("pc.edit", json!({"path":file,"old":"one","new":"two","replace_all":true}), true),
             ("pc.edit", json!({"path":file,"old":"","new":"two"}), false),
             ("pc.edit", json!({"path":file,"old":"one"}), false),
+            ("pc.edit", json!({"path":file,"edits":[{"old":"one","new":"two"},{"old":"a","new":"","replace_all":true}]}), true),
+            ("pc.edit", json!({"path":file,"edits":[]}), false),
+            ("pc.edit", json!({"path":file,"edits":[{"old":"one"}]}), false),
+            ("pc.edit", json!({"path":file,"edits":[{"old":"one","new":"two","path":"b"}]}), false),
+            ("pc.edit", json!({"path":file,"old":"one","new":"two","edits":[{"old":"one","new":"two"}]}), false),
+            ("pc.edit", json!({"path":file,"edits":vec![json!({"old":"one","new":"two"}); 201]}), false),
         ] {
             assert_eq!(with(&base, op, args.clone()).validate(), valid, "{op} {args}");
         }
@@ -1667,11 +1890,11 @@ mod tests {
         let outside = with(&base, "pc.search", json!({"path":std::env::temp_dir(),"pattern":"one"}));
         assert!(!h.automatic(&outside, now()));
         // The card preview shows the diff the edit would make.
-        assert!(edit_preview(&edit).unwrap().contains("-one\n+two\n"));
+        assert!(edit_preview(&edit, &edit.args).unwrap().contains("-one\n+two\n"));
         // An approved edit refuses to run on a file that changed after its card was shown.
-        assert!(!edit_changed_since_card(&edit));
+        assert!(!edit_changed_since_card(&edit, &edit.args));
         fs::write(&file, "one\nchanged by someone else\n").unwrap();
-        assert!(edit_changed_since_card(&edit));
+        assert!(edit_changed_since_card(&edit, &edit.args));
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

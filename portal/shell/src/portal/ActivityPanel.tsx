@@ -21,7 +21,7 @@ export function ActivityPanel({
   visibleActivity, live, wakeLive, waking, selectedAgent, sessionTitle, openConversation, navLocked,
   sessionState, routingOpen, setRoutingOpen, pins, modelEntryLabel, research, face, setFace,
   connectModel, renderModelPicker, locked, storedRouting, setResearch, pin, sentPin, activity,
-  pendingHere, invoke
+  pendingHere, invoke, pcServer, openPcSettings
 }: ActivityPanelProps) {
   const {look} = useLook();
   const sections: Record<string,React.ReactNode> = {
@@ -75,7 +75,7 @@ export function ActivityPanel({
     </>,
     pc: <>
       <PcAccess invoke={invoke} scope={pcScope} queue={pcQueue} refresh={refreshPc} conversationId={conversation?.id} />
-      <PcModeRow queue={pcQueue} conversationId={conversation?.id} invoke={invoke} refresh={refreshPc} />
+      <PcModeRow queue={pcQueue} conversationId={conversation?.id} invoke={invoke} refresh={refreshPc} server={pcServer} onSettings={openPcSettings} />
     </>,
     routing: <>
       <details id="model-routing" className="pin-bar" open={routingOpen} onToggle={(e) => setRoutingOpen(e.currentTarget.open)}>

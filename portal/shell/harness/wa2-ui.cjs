@@ -16,7 +16,7 @@ const {WorkflowSketch}=require('../src/portal/WorkflowSketch.tsx');
 const {LibraryView}=require('../src/portal/LibraryView.tsx');
 const {TasksCalendar}=require('../src/portal/TasksCalendar.tsx');
 const {definitionSketch,workflowDrafts}=require('../src/portal/workflow-library.ts');
-const {newApp,sketchText}=require('../src/portal/library.ts');
+const {newApp,newNode,newSketch,sketchText}=require('../src/portal/library.ts');
 const {newEntry,ymd}=require('../src/portal/calendar.ts');
 const {createPortalClient}=require('../src/portal/portal-client.ts');
 const {ExperienceContext}=require('../src/portal/experience.ts');
@@ -146,7 +146,22 @@ async function calendarChecks(){
 }
 async function localLibraryChecks(){
   reset();const app=newApp('Local tool','tool');app.command='example';const launched=[];const libraryStore={apps:async()=>[app],saveApps:async()=>'',sketches:async()=>[],saveSketches:async rows=>{sketches=rows;return '';},launch:async(...args)=>{launched.push(args);return 123;}};
-  await mount(React.createElement(LibraryView,{client,store:libraryStore,boardStore:{load:async()=>({}),save:async()=>{}},onPlan:()=>{},onAsk:()=>{},onSendSketch:()=>{},onOpenFolder:()=>{},onOpenProjects:()=>{}}));await click([...document.querySelectorAll('.lib-item')].find(b=>b.textContent.includes(app.name)));await click(button('▶ Launch'));assert.deepEqual(launched,[[app.command,app.folder]]);await click(button('Workflows'));await selectDefinition(catalog.templates[0]);await click(button('Open as sketch'));assert.equal(sketches.length,1);assert.match(text(),/Sketch — run the saved definition/);assert.ok(sketches[0].definition_ref);await unmount();
+  async function openApp(store){
+    await mount(React.createElement(LibraryView,{client,store,boardStore:{load:async()=>({}),save:async()=>{}},onPlan:()=>{},onAsk:()=>{},onSendSketch:()=>{},onOpenFolder:()=>{},onOpenProjects:()=>{}}));
+    await click([...document.querySelectorAll('.lib-item')].find(b=>b.textContent.includes(app.name)));
+  }
+  for(const [count,label] of [[0,'0 steps'],[1,'1 step'],[2,'2 steps']]){
+    const sketch=newSketch('Local workflow');
+    sketch.nodes=Array.from({length:count},(_,i)=>newNode('agent',i*200,0));
+    await openApp({...libraryStore,apps:async()=>[{...app,sketch_id:sketch.id}],sketches:async()=>[sketch]});
+    const link=button(sketch.name);
+    assert.equal(link.nextElementSibling.textContent,label);
+    await click(link);
+    assert.equal(document.querySelector('.lib-sketch-row small').textContent.split(' · ')[0],label);
+    await unmount();
+  }
+  await openApp(libraryStore);
+  await click(button('▶ Launch'));assert.deepEqual(launched,[[app.command,app.folder]]);await click(button('Workflows'));await selectDefinition(catalog.templates[0]);await click(button('Open as sketch'));assert.equal(sketches.length,1);assert.match(text(),/Sketch — run the saved definition/);assert.ok(sketches[0].definition_ref);await unmount();
 }
 async function appChecks(){
   reset();const faces=['assistant','builder'].map(id=>({id,name:id[0].toUpperCase()+id.slice(1)}));let sessions=[{id:'assistant-a',face_id:'assistant',title:'Assistant planning'}];let messages=[];const extra=[];
